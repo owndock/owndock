@@ -117,6 +117,7 @@ func TestCommunityMongoKernelCompatibilityCheck(t *testing.T) {
 		wantError bool
 	}{
 		{name: "supported long term kernel", version: "5.15.0-generic"},
+		{name: "matching minor and patch", version: "6.8.8-generic"},
 		{name: "supported previous kernel", version: "6.18.12-linuxkit"},
 		{name: "affected first kernel", version: "6.19.0-linuxkit", wantError: true},
 		{name: "affected later six series", version: "6.22.4", wantError: true},

@@ -1,18 +1,18 @@
 # MongoDB 运行基线
 
-OwnDock 使用官方 MongoDB Go Driver v2.8.0。开发和 CI 的服务端基线固定为 MongoDB 8.3.13，测试镜像为：
+OwnDock 使用官方 MongoDB Go Driver v2.8.0。开发和 CI 的服务端基线固定为 MongoDB 8.3.18，测试镜像为：
 
 ```text
-mongo:8.3.13-noble@sha256:8b4c6e2dc240ee37161808e3fedd0de3f128b38ec7d371a572a83d0bde0983ab
+mongo:8.3.18-noble@sha256:ac2c450993fad94bef1f29ce542544177aa677d7d3aae2301060f08a533eb52f
 ```
 
 禁止使用 `mongo:latest`、`mongo:8` 或 `mongo:8.3` 等浮动 tag。版本升级必须同时更新镜像 digest、集成测试和发布说明。
 
-MongoDB 8.3.13 的 Feature Compatibility Version（FCV）固定为 `8.3`。社区版初始化会在 Replica Set 选出 Primary 后幂等执行 `setFeatureCompatibilityVersion`，随后回读并核对精确值；集成测试也会从固定镜像读取同一 FCV。修改 Server 镜像或 FCV 属于独立数据库升级操作，不能依赖新镜像默认值，也不能与普通应用发布隐式绑定。
+MongoDB 8.3.18 的 Feature Compatibility Version（FCV）固定为 `8.3`。社区版初始化会在 Replica Set 选出 Primary 后幂等执行 `setFeatureCompatibilityVersion`，随后回读并核对精确值；集成测试也会从固定镜像读取同一 FCV。修改 Server 镜像或 FCV 属于独立数据库升级操作，不能依赖新镜像默认值，也不能与普通应用发布隐式绑定。
 
-本次从 MongoDB 8.3.7 升至 8.3.13，FCV 保持 8.3。旧二进制在 Docker 内核 7.0.14-linuxkit 上主动退出。新版在相同内核上通过了三节点切换、认证和 TLS 验证。参阅 [MongoDB 8.3 发布说明](https://www.mongodb.com/docs/manual/release-notes/8.3/) 和 [内核兼容性说明](https://www.mongodb.com/docs/v8.3/administration/production-notes/)。
+此前从 MongoDB 8.3.7 升至 8.3.13，FCV 保持 8.3。旧二进制在 Docker 内核 7.0.14-linuxkit 上主动退出。新版在相同内核上通过了三节点切换、认证和 TLS 验证。参阅 [MongoDB 8.3 发布说明](https://www.mongodb.com/docs/manual/release-notes/8.3/) 和 [内核兼容性说明](https://www.mongodb.com/docs/v8.3/administration/production-notes/)。
 
-安装前运行 `sh deploy/check-mongodb-kernel.sh "$(docker info --format '{{.KernelVersion}}')"`。预检拒绝 Linux 6.19 至 7.0.13。按实际内核版本字符串判断，7.0.0-14-generic 仍会被拒绝。升级现有数据库前请先备份并在隔离环境验证恢复。不要将 MongoDB 7 的数据卷直接挂载给 8.3。Docker Desktop 验证不代表生产主机认证。
+安装前运行 `sh deploy/check-mongodb-kernel.sh "$(docker info --format '{{.KernelVersion}}')"`。预检拒绝 Linux 6.19 至 7.0.13。Ubuntu 7.0 内核与本机 Docker 内核一致时，从 /proc/version_signature 读取上游补丁版本。缺少有效签名时按原始内核版本检查。升级现有数据库前请先备份并在隔离环境验证恢复。不要将 MongoDB 7 的数据卷直接挂载给 8.3。Docker Desktop 验证不代表生产主机认证。
 
 OwnDock 的 BSON 存储契约由自身领域模型决定：资源 `_id` 使用不透明字符串，不使用 MongoDB ObjectID；时间统一按 UTC 解释，并接受 BSON DateTime 的毫秒精度；有符号和无符号计数都落为 BSON int64，因此持久化的 `uint64` 必须不超过 int64 上限，越界由编码器失败关闭；`nil` slice/map 保存为 null，已初始化但为空的 slice/map 保存为空 array/document；只有明确声明 `omitempty` 的可选字段才允许缺失。生产文档禁止 BSON `inline`，嵌套结构必须有显式字段名，避免新增字段静默碰撞。固定镜像集成测试直接核验这些类型、空值和往返行为，架构测试阻止生产模型引入 `inline`。
 

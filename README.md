@@ -17,7 +17,7 @@ OwnDock 是面向缺少专职平台团队的中小型公司的自托管应用交
 - 进程：控制面 `owndock`；主机侧 `owndock-agent`；隔离源码执行进程 `owndock-build-worker`；隔离镜像证据进程 `owndock-evidence-worker`；外部调度的一次性 `owndock-vulnerability-db-updater`
 - 可观测性：结构化 Access Log、HTTP 与统一 Worker Prometheus 指标、独立 Build Worker 健康/就绪端点；OpenTelemetry HTTP/Worker Trace 默认关闭，可通过 OTLP/HTTP 导出
 - 浏览器 API 安全：默认同源；可配置精确 HTTPS CORS Origin，拒绝通配符和 credentialed CORS；`/api/` 统一 `no-store` 并设置 API 安全响应头
-- MongoDB：官方 Go Driver v2.8.0；服务端测试基线 8.3.13，默认关闭
+- MongoDB：官方 Go Driver v2.8.0；服务端测试基线 8.3.18，默认关闭
 - 正式产品切片：本地 bootstrap/login/session、可选 OIDC Code + PKCE/nonce 单点登录与预配用户绑定、已认证密码轮换与其他 Session 原子撤销、一次性用户邀请、Owner 管理员会话治理、Project 成员绑定与即时撤权、可信代理来源识别和来源/实例共享入口限流、内置 RBAC、权限感知的 Organization 全局资源搜索、只读内置 Template 与 Application 快照、Organization Managed Host、一次性 Agent enrollment 与证书身份、Project、Project Application、Source Repository/Repository Credential 与只读连接探测、Build Configuration、三类 Build 触发入口、状态机、取消/重试与 Mongo queue/lease/fence、隔离 Build Worker 的固定 Git HTTPS/SSH 精确 Commit 检出、rootless BuildKit 构建与认证 Registry push、OwnDock Build 或外部 CI digest 双来源 Artifact、Registry manifest 完整性探测和生产者信任标记、Artifact Evidence 有界索引/授权下载 API、OCI Referrers 原生/Tag Schema 探测、Evidence Job queue/lease/generation fence、CycloneDX 1.6 SBOM、SLSA Provenance v1、固定 Trivy 漏洞扫描及原子数据库快照、精确漏洞 ID 的 Project/Artifact 限时豁免、Project/Environment 版本化 Deployment Policy 与不可变准入快照、幂等 Release 交接、development 显式自动部署、不可变 Release、Runtime Target、Runtime Inventory 安全查询、版本化告警维护窗口、基础审计和 MongoDB migration
 - 资源退役：Application 与 Environment 先关闭新工作入口，再由持久后台流程排空 Deployment、关闭容器 Terminal、清理精确运行槽位并释放 Agent watermark，同时保留不可变历史；详见 [docs/resource-retirement.md](docs/resource-retirement.md)
 - 已接受、待完成或待验收：其他 KMS 客户矩阵，以及 Evidence Worker 的客户等价出口矩阵；Git/Registry 品牌与客户网络兼容矩阵、首个受保护 Agent Tag 的公开发行证据、多主机升级/回滚系统验收，以及 enrollment/证书轮换/Terminal 的真实远程与浏览器安全验收
@@ -56,7 +56,7 @@ curl http://127.0.0.1:8000/metrics
 curl http://127.0.0.1:8000/api/v1/meta/version
 ```
 
-MongoDB 启用时从 `database.mongo.uri_env` 指定的环境变量或 `uri_file` 指定的受限 Secret 文件二选一读取连接串，默认开发变量名为 `OWNDOCK_MONGODB_URI`。启动会连接并 Ping，运行期 `/readyz` 会检查主节点可用性，停止时关闭连接池。开发与 CI 使用固定的 MongoDB 8.3.13 单节点 Replica Set，详见 [docs/mongodb.md](docs/mongodb.md)。
+MongoDB 启用时从 `database.mongo.uri_env` 指定的环境变量或 `uri_file` 指定的受限 Secret 文件二选一读取连接串，默认开发变量名为 `OWNDOCK_MONGODB_URI`。启动会连接并 Ping，运行期 `/readyz` 会检查主节点可用性，停止时关闭连接池。开发与 CI 使用固定的 MongoDB 8.3.18 单节点 Replica Set，详见 [docs/mongodb.md](docs/mongodb.md)。
 
 本地启用正式产品切片时，使用仓库提供的 loopback-only 开发配置，并通过环境变量提供 MongoDB URI 与一次性 bootstrap token：
 

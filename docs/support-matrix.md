@@ -20,10 +20,10 @@
 
 | 项目 | 首发选择 | 当前状态 | 认证出口条件 |
 | --- | --- | --- | --- |
-| Server/Worker 主机 | Ubuntu Server 24.04 LTS、systemd、cgroup v2；固定 MongoDB 8.3.13 要求 Docker Engine 内核低于 6.19 或至少为 7.0.14 | 认证候选 | 原生双架构发布门禁、安装/升级/回滚、重启与资源压力全部通过 |
+| Server/Worker 主机 | Ubuntu Server 24.04 LTS、systemd、cgroup v2；固定 MongoDB 8.3.18 要求 Docker Engine 内核低于 6.19 或至少为 7.0.14 | 认证候选 | 原生双架构发布门禁、安装/升级/回滚、重启与资源压力全部通过 |
 | CPU | `linux/amd64`、`linux/arm64` | 已锁定；远程证据待归档 | 两个平台使用同一正式 Tag 制品完成社区版和 Agent 门禁 |
 | Docker Engine | 29.6.1，启用 API 协商 | 认证候选 | 两台生产等价主机完成远程 mTLS、部署切换、入口流量、网络中断和升级回归 |
-| MongoDB Server | 8.3.13、FCV 8.3、Replica Set | 已锁定；生产拓扑待认证 | 客户等价存储完成备份恢复、Primary 故障转移、TLS/证书轮换和滚动维护 |
+| MongoDB Server | 8.3.18、FCV 8.3、Replica Set | 已锁定；生产拓扑待认证 | 客户等价存储完成备份恢复、Primary 故障转移、TLS/证书轮换和滚动维护 |
 | Managed ingress | Caddy 2.11.4 | 已锁定；真实公网待认证 | HTTP/1.1、HTTP/2、WebSocket、IPv4/IPv6、DNS/ACME、端口冲突和回滚全部通过 |
 
 ## 可观测性后端
@@ -49,7 +49,7 @@ Docker Engine 首发不声明一个未经验证的宽版本区间。29.6.1 是�
 
 Agent 安装包提供 `owndock-agentctl preflight`，生产安装和 enrollment 会在写入前重复执行。预检失败关闭地核对上表中的 OS、CPU、systemd、cgroup v2、Docker Engine 和本地 Unix Socket；回滚刻意不受预检阻断，避免主机环境漂移后失去恢复路径。
 
-社区版发布包同时包含 `deploy/preflight-community.sh` 与可单独回归的 `deploy/check-mongodb-kernel.sh`，必须在创建 Secret 和启动 Compose 前执行；它额外验证 Docker Compose v2 和 Docker Engine 内核，明确拒绝固定 MongoDB 8.3.13 已知不兼容的 Linux 6.19 至 7.0.13。该脚本与 Agent 预检使用同一首发候选版本，但不会把一次本机通过提升为“已认证”。
+社区版发布包同时包含 `deploy/preflight-community.sh` 与可单独回归的 `deploy/check-mongodb-kernel.sh`，必须在创建 Secret 和启动 Compose 前执行；它额外验证 Docker Compose v2 和 Docker Engine 内核，明确拒绝固定 MongoDB 8.3.18 已知不兼容的 Linux 6.19 至 7.0.13。该脚本与 Agent 预检使用同一首发候选版本，但不会把一次本机通过提升为“已认证”。
 
 ## 仓库锁定基线
 
@@ -57,7 +57,7 @@ Agent 安装包提供 `owndock-agentctl preflight`，生产安装和 enrollment 
 | --- | --- | --- |
 | Go | 1.26.12 | `go.mod` 与所有构建/发布工作流 |
 | Kratos | 2.9.2 | `go.mod` |
-| MongoDB | `mongo:8.3.13-noble@sha256:8b4c6e2dc240ee37161808e3fedd0de3f128b38ec7d371a572a83d0bde0983ab` | 社区 Compose、MongoDB 集成门禁 |
+| MongoDB | `mongo:8.3.18-noble@sha256:ac2c450993fad94bef1f29ce542544177aa677d7d3aae2301060f08a533eb52f` | 社区 Compose、MongoDB 集成门禁 |
 | MongoDB Go Driver | 2.8.0 | `go.mod` |
 | Docker 集成 Engine | `docker:29.6.1-dind@sha256:66d292e5c26bd33a6f6f61cacb880de2186339a524ecba1ce098dbbaceed6515` | 双 Engine/双 Agent 门禁 |
 | Managed ingress | `caddy:2.11.4-alpine@sha256:6aeddd44c3078b0f9a35206472a11420648a79c184603ef95957d0a20044cb2b` | Agent 安装包与 ingress 门禁 |

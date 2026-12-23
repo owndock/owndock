@@ -47,7 +47,7 @@ import (
 const (
 	pinnedRegistryIntegrationImage = "registry:3.0.0@sha256:6c5666b861f3505b116bb9aa9b25175e71210414bd010d92035ff64018f9457e"
 	pinnedBusyBoxIntegrationImage  = "busybox:1.37.0@sha256:9db7b59979c38555a39def84a31fb98b5296952f9e3afd4f6f11f05b07adfab0"
-	pinnedMongoIntegrationImage    = "mongo:8.3.13-noble@sha256:8b4c6e2dc240ee37161808e3fedd0de3f128b38ec7d371a572a83d0bde0983ab"
+	pinnedMongoIntegrationImage    = "mongo:8.3.18-noble@sha256:ac2c450993fad94bef1f29ce542544177aa677d7d3aae2301060f08a533eb52f"
 )
 
 type copyingRegistrySecretResolver struct{ value string }

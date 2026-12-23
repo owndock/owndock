@@ -265,8 +265,13 @@ jobs:
           if [[ "$(docker info --format '{{.ServerVersion}}')" != 29.6.1 ]]; then
             # GitHub-hosted Ubuntu runners ship a moving Engine version.
             test "${{ runner.environment }}" = github-hosted
+            key="$RUNNER_TEMP/docker.asc"
+            curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o "$key"
+            test "$(gpg --show-keys --with-colons "$key" | awk -F: '$1 == "fpr" {print $10; exit}')" = 9DC858229FC7DD38854AE2D88D81803C0EBFCD88
+            sudo install -m 0644 "$key" /etc/apt/keyrings/owndock-docker.asc
+            echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/owndock-docker.asc] https://download.docker.com/linux/ubuntu noble stable" | sudo tee /etc/apt/sources.list.d/owndock-docker.list
             sudo apt-get update -qq
-            sudo apt-get install -y --allow-downgrades docker-ce=5:29.6.1-1~ubuntu.24.04~noble docker-ce-cli=5:29.6.1-1~ubuntu.24.04~noble
+            sudo apt-get install -y --allow-downgrades docker-ce=5:29.6.1-1~ubuntu.24.04~noble docker-ce-cli=5:29.6.1-1~ubuntu.24.04~noble containerd.io docker-compose-plugin docker-buildx-plugin
             sudo systemctl restart docker
           fi
           test "$(docker info --format '{{.ServerVersion}}')" = 29.6.1

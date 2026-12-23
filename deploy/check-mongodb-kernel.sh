@@ -15,13 +15,27 @@ case "$version" in
     ''|*[!0-9A-Za-z._+-]*) fail "Docker kernel version is invalid" ;;
 esac
 
+# Ubuntu publishes the upstream patch level separately from its ABI.
+# Match MongoDB only for the local running kernel.
+case "$version" in
+    7.0.*)
+        if [ "$(uname -r)" = "$version" ] && [ -r /proc/version_signature ] &&
+            uname -v | grep -q Ubuntu; then
+            upstream=$(awk 'NR == 1 && NF == 3 && $1 == "Ubuntu" && $3 ~ /^7[.]0[.][0-9]+$/ { print $3 }' /proc/version_signature)
+            [ -z "$upstream" ] || version=$upstream
+        fi
+        ;;
+esac
 numeric=${version%%-*}
 major=${numeric%%.*}
 remainder=${numeric#*.}
 [ "$remainder" != "$numeric" ] || fail "Docker kernel version is invalid"
+case "$remainder" in
+    *.*) ;;
+    *) fail "Docker kernel version is invalid" ;;
+esac
 minor=${remainder%%.*}
 remainder=${remainder#*.}
-[ "$remainder" != "$minor" ] || fail "Docker kernel version is invalid"
 patch=${remainder%%.*}
 
 case "$major:$minor:$patch" in
@@ -30,7 +44,7 @@ esac
 [ -n "$major" ] && [ -n "$minor" ] && [ -n "$patch" ] || \
     fail "Docker kernel version is invalid"
 
-# MongoDB 8.3.13 recognizes the kernel fix starting with 7.0.14.
+# MongoDB 8.3.18 recognizes the kernel fix starting with 7.0.14.
 # A distribution ABI suffix is not a patch number.
 for part in "$major" "$minor" "$patch"; do
     case "$part" in
@@ -39,6 +53,6 @@ for part in "$major" "$minor" "$patch"; do
 done
 if { [ "$major" -eq 6 ] && [ "$minor" -ge 19 ]; } ||
     { [ "$major" -eq 7 ] && [ "$minor" -eq 0 ] && [ "$patch" -lt 14 ]; }; then
-    fail "MongoDB 8.3.13 is incompatible with Docker kernel $version. Use a kernel below 6.19 or at least 7.0.14"
+    fail "MongoDB 8.3.18 is incompatible with Docker kernel $version. Use a kernel below 6.19 or at least 7.0.14"
 fi
 exit 0
