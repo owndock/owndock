@@ -4,7 +4,7 @@ Artifact Evidence 是“这个镜像有哪些可验证材料”的安全目录�
 
 当前后端已实现 Evidence 领域模型、MongoDB 索引、元数据查询与授权下载 API，以及内部 Evidence Job 的原子领取、租约续期、generation fence 和事务发布协议。Build 发布 Artifact 时会在同一 MongoDB 事务中幂等创建 CycloneDX 1.6 SBOM、SLSA Provenance v1 和 Trivy 漏洞扫描 Job；Provenance Recipe 同时冻结精确 Commit、无秘密 Build Configuration 快照、Builder/BuildKit/frontend 身份、执行时间和最终 output digest，Evidence Worker 不回查可变配置。
 
-外部 CI 镜像使用同一个 Artifact/Evidence 模型，但信任边界不同：登记精确 digest 后，OwnDock 原子排入 SBOM、漏洞扫描以及当前 Project 适用的已有签名验证 Job；不会生成 OwnDock Build Provenance，也不会调用 OwnDock Signing Profile 代替第三方生产者签名。Artifact 的 `producer` 保持调用方声明，`producer_verification=declared`。OwnDock 后续生成的 SBOM 或漏洞报告只能证明“平台检查过这个 digest”，不能证明“平台构建了这个镜像”。登记流程与 API 见 [Artifact 与 Release 交接](artifacts.md)。
+外部 CI 镜像使用同一个 Artifact/Evidence 模型，但信任边界不同：登记精确 digest 后，OwnDock 原子排入 SBOM、漏洞扫描以及当前 Project 适用的已有签名验证 Job；不会生成 OwnDock Build Provenance，也不会调用 OwnDock Signing Profile 代替第三方生产者签名。Artifact 的 `producer` 保持调用方声明，`producer_verification=declared`。OwnDock 后续生成的 SBOM 或漏洞报告只能证明“平台检查过这个 digest”，不能证明“平台构建了这个镜像”。登记流程与 API 见 [Artifact 与 Release 交接](../delivery/artifacts.md)。
 
 独立 `owndock-evidence-worker` 已完成 MongoDB 队列、固定 Syft 启动验版、标准 in-toto Statement v1/SLSA Provenance v1 生成、ORAS Publisher、健康端点和有界指标装配。固定 Syft 1.50.0 镜像已在非 root、只读、无 capabilities 和资源上限下读取真实 htpasswd Registry；SBOM 与 Provenance 随后由 ORAS 认证发布，并可通过 Referrer 查询和授权 API 下载。错误密码失败关闭，Registry 密码只在单次拉取、发布或下载操作中存在并清零；证据、OCI manifest/blob、错误和 Registry 日志均通过秘密哨兵检查。
 
@@ -283,9 +283,9 @@ Evidence Worker 默认关闭。启用时配置 `runtime.evidence_worker.enabled:
 
 Registry Credential 仍只在 MongoDB 保存 `secret://production` 这样的引用。对应的执行环境变量是 `OWNDOCK_REGISTRY_PRODUCTION_PASSWORD`；别名中的连字符转换为下划线。Evidence Worker 用它完成私有镜像拉取和证据发布，Server 用它完成已授权的证据下载；两种进程都只在单次 Registry 操作中解析密码并随后清零，不会写入 Job、Evidence、响应或错误消息。部署时必须把同一别名的秘密安全注入需要下载能力的 Server 实例，不能通过 API 配置或回读密码。
 
-自建 Registry 使用企业 CA 时，通过 `product.registry_ca_cert_file` 给 Server、Build Worker 和 Evidence Worker 挂载同一份只读 PEM。Worker 启动时固定经过校验的内容，再用私有 `0600` 快照向 Syft、Trivy 和 Cosign 提供 `SSL_CERT_FILE`；不会关闭 TLS 或主机名校验。完整文件规则及 BuildKit/Docker daemon 的独立信任边界见 [Registry 连接与认证](registry-connections.md#自建-registry-的私有-ca)。
+自建 Registry 使用企业 CA 时，通过 `product.registry_ca_cert_file` 给 Server、Build Worker 和 Evidence Worker 挂载同一份只读 PEM。Worker 启动时固定经过校验的内容，再用私有 `0600` 快照向 Syft、Trivy 和 Cosign 提供 `SSL_CERT_FILE`；不会关闭 TLS 或主机名校验。完整文件规则及 BuildKit/Docker daemon 的独立信任边界见 [Registry 连接与认证](../delivery/registry-connections.md#自建-registry-的私有-ca)。
 
-需要经过企业出口访问 Registry 时，设置无凭据的 `product.registry_https_proxy`。生产 Evidence Worker Compose 应把它设为内部固定网关地址 `http://172.31.241.2:3128`，并在 `runtime.evidence_egress_gateway.allowed_destinations` 中逐项列出 Registry 与实际启用的 KMS `host:port`。Server/Build Worker 的内置 OCI 客户端以及 Evidence Worker 的 ORAS、Syft、Trivy、Cosign 都不继承宿主环境代理；工具进程的 `NO_PROXY` 会被清空，Registry 凭据不会成为代理凭据。BuildKit、Docker daemon 和漏洞库 Updater 是独立网络边界，必须分别配置，详见 [Registry 显式代理](registry-connections.md#显式-registry-https-代理)。
+需要经过企业出口访问 Registry 时，设置无凭据的 `product.registry_https_proxy`。生产 Evidence Worker Compose 应把它设为内部固定网关地址 `http://172.31.241.2:3128`，并在 `runtime.evidence_egress_gateway.allowed_destinations` 中逐项列出 Registry 与实际启用的 KMS `host:port`。Server/Build Worker 的内置 OCI 客户端以及 Evidence Worker 的 ORAS、Syft、Trivy、Cosign 都不继承宿主环境代理；工具进程的 `NO_PROXY` 会被清空，Registry 凭据不会成为代理凭据。BuildKit、Docker daemon 和漏洞库 Updater 是独立网络边界，必须分别配置，详见 [Registry 显式代理](../delivery/registry-connections.md#显式-registry-https-代理)。
 
 ```yaml
 product:
@@ -349,7 +349,7 @@ Worker 容器使用固定非 root UID/GID `65532`、只读根文件系统、无 
 
 ## 后续阶段
 
-签名公钥与 Vault Transit KMS 闭环、固定 Trivy 漏洞扫描、原子数据库更新、限时漏洞豁免、可选持续重扫和版本化 Deployment Policy 已经落地；策略会在创建 Deployment 前读取并完整校验证据正文，把实际策略版本、证据 digest、签名验证、漏洞观察值和命中豁免冻结为不可变快照。keyless 私有根真实 bundle 门禁已接入专用 CI 并等待首次远程结果；后续供应链阶段继续补齐其他 KMS provider 和客户网络矩阵。生产环境一旦启用强制策略，证据缺失、过期或无法验证必须失败关闭。详见 [Deployment Policy](deployment-policies.md)。
+签名公钥与 Vault Transit KMS 闭环、固定 Trivy 漏洞扫描、原子数据库更新、限时漏洞豁免、可选持续重扫和版本化 Deployment Policy 已经落地；策略会在创建 Deployment 前读取并完整校验证据正文，把实际策略版本、证据 digest、签名验证、漏洞观察值和命中豁免冻结为不可变快照。keyless 私有根真实 bundle 门禁已接入专用 CI 并等待首次远程结果；后续供应链阶段继续补齐其他 KMS provider 和客户网络矩阵。生产环境一旦启用强制策略，证据缺失、过期或无法验证必须失败关闭。详见 [Deployment Policy](../delivery/deployment-policies.md)。
 
 ## 漏洞扫描与重扫
 

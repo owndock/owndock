@@ -38,7 +38,7 @@ database:
 
 连接串从 `uri_env` 指定的环境变量，或从 `uri_file` 指定的绝对路径二选一读取；同时配置或都不配置会拒绝启动。文件必须是最多 8 KiB 的普通文件，不能是符号链接或允许 group/world 写入，且只能包含一个非空行。连接串不写入配置模板、日志或版本库；回归测试还会分别制造连接串解析失败、错误密码、错误 CA 和目标不可达，确保向上传递的启动错误不包含完整 URI、用户名或密码。Compose 基线使用文件型 Secret，并分离 root 初始化身份、仅可读写 `owndock` 数据库的应用身份，以及只挂载到 Mongo 容器的 `backup`/`restore` 操作身份。生产连接必须校验服务端证书并要求 TLS；证书和 CA 的签发、轮换与挂载仍由部署环境负责。生产环境还需要经过容量与故障转移验证的 Replica Set。
 
-单节点安装、备份和恢复边界见[社区版单节点安装与恢复](community-installation.md)。
+单节点安装、备份和恢复边界见[社区版单节点安装与恢复](../community-installation.md)。
 
 ## 生命周期
 
@@ -62,9 +62,9 @@ Build 保存完整 Commit SHA、触发 ref、触发来源和非秘密配置快�
 
 Build queue 直接复用 `builds` collection，不额外引入消息队列。Worker 通过单文档原子更新领取最早可执行记录，写入短时 `lease.owner/expires_at` 并递增 `lease.generation`；heartbeat 只有在 owner、generation、version 和未过期 lease 全部匹配时才能续期。失联后的新 Worker 接管会获得更大的 generation，旧 Worker 的状态、Artifact 或 Release 写入必须失败。状态转换与 Audit Event 在同一事务中提交；取消保留协作清理阶段，重试创建带 `source_build_id` 的新记录。
 
-Build 日志使用 `build_log_streams` 保存每个 Build 的总字节、下一序号、截断和到期元数据，使用 `build_log_chunks` 保存按 sequence 排序的脱敏文本。每块分配 sequence 与插入正文处于同一 Replica Set 事务；Project + Build + sequence 索引用于 cursor 增量读取，两个 collection 都有 TTL 索引。默认每 Build 10 MiB、每块 16 KiB、保留 7 天；达到上限后只把 stream 标记为 `truncated`，不继续增长。详见 [Build 日志与排障](build-logs.md)。
+Build 日志使用 `build_log_streams` 保存每个 Build 的总字节、下一序号、截断和到期元数据，使用 `build_log_chunks` 保存按 sequence 排序的脱敏文本。每块分配 sequence 与插入正文处于同一 Replica Set 事务；Project + Build + sequence 索引用于 cursor 增量读取，两个 collection 都有 TTL 索引。默认每 Build 10 MiB、每块 16 KiB、保留 7 天；达到上限后只把 stream 标记为 `truncated`，不继续增长。详见 [Build 日志与排障](../delivery/build-logs.md)。
 
-`artifact_evidence` 只保存绑定 Artifact/subject digest 的证据索引，包括 kind、媒体类型、格式版本、producer、OCI descriptor digest 和验证状态。完整 SBOM、Provenance、签名 bundle 或漏洞报告不嵌入 MongoDB。Project + Artifact + 创建时间支持稳定列表；Project + Artifact + kind + producer + format version + descriptor digest 只拒绝完全相同的证据，允许以后重新扫描并保留历史。持久化数据读取时重新执行领域校验，损坏 digest 或枚举值失败关闭。详见 [Artifact Evidence](artifact-evidence.md)。
+`artifact_evidence` 只保存绑定 Artifact/subject digest 的证据索引，包括 kind、媒体类型、格式版本、producer、OCI descriptor digest 和验证状态。完整 SBOM、Provenance、签名 bundle 或漏洞报告不嵌入 MongoDB。Project + Artifact + 创建时间支持稳定列表；Project + Artifact + kind + producer + format version + descriptor digest 只拒绝完全相同的证据，允许以后重新扫描并保留历史。持久化数据读取时重新执行领域校验，损坏 digest 或枚举值失败关闭。详见 [Artifact Evidence](../security/artifact-evidence.md)。
 
 `artifact_evidence_jobs` 保存 Evidence Worker 的有界执行状态，不保存报告正文。队列按状态、lease 到期时间和创建时间领取；Organization + Project + 请求幂等键防止同一次请求重复排队，同时允许使用新幂等键重试或重扫。Worker 接管时递增 generation，最终 Evidence 索引与 Job 成功状态在 MongoDB Replica Set 事务内共同提交，过期 generation 的事务失败并回滚。
 
@@ -76,7 +76,7 @@ Build Hook 保存平台、Build Configuration、精确允许 ref 和外部 `secr
 
 Owner 管理员会话接口先按 Organization 读取目标用户，再以目标 `user_id` 查询或删除 Session。单会话和全部会话撤销都在事务中写入管理员审计；跨 Organization 用户按不存在处理。当前 Owner 不能从管理员入口撤销自己的当前 Session 或批量撤销自己，避免误操作切断唯一管理入口。
 
-`ingress_rate_limits` 只保存来源/全局准入键的 SHA-256、窗口起点、计数、revision 和过期时间，不保存原始 IP、请求路径、header 或正文。Mongo 条件替换保证多个 Server 共享固定窗口；首发 baseline 的 TTL 索引清理过期窗口。保护状态无法读取或更新时请求失败关闭，具体代理信任与返回语义见[产品 API 入口保护](ingress-protection.md)。
+`ingress_rate_limits` 只保存来源/全局准入键的 SHA-256、窗口起点、计数、revision 和过期时间，不保存原始 IP、请求路径、header 或正文。Mongo 条件替换保证多个 Server 共享固定窗口；首发 baseline 的 TTL 索引清理过期窗口。保护状态无法读取或更新时请求失败关闭，具体代理信任与返回语义见[产品 API 入口保护](../ingress-protection.md)。
 
 `user_invitations` 保存 Organization、规范化邮箱、状态、版本、到期时间和一次性 Token SHA-256 哈希。接受时使用 status/version/expiry 条件更新，并在同一事务创建 Viewer 用户、Session 和审计；成功或撤销后移除 Token hash。Token hash 唯一索引阻止碰撞，active-only TTL 索引清理过期未使用邀请，不会删除 accepted/revoked 元数据。
 
@@ -108,7 +108,7 @@ Runtime Inventory 还使用 `runtime_inventory_counters` 为每个 Runtime Targe
 
 `runtime_inventory_current` 是可重建读取投影，不是另一份 Docker 事实来源；它保留最新安全资源摘要、presence、first/last seen、absent 时间和 generation。受管容器的 Project/Deployment 字段只在成功 Deployment 与候选 Label 的 Organization、Project、Application、Runtime Target 全部匹配后写入。首发 baseline 直接建立优化后的 Project/Host 稳定游标视图索引；集成测试会检查最终索引字段顺序，防止后续 migration 意外退化。`runtime_inventory_event_hints` 只保留 24 小时安全摘要，Event 只把调度提前，不能直接改 current presence。
 
-启动和事务写入时序见 [flows.md](flows.md)。
+启动和事务写入时序见 [flows.md](../engineering/flows.md)。
 
 ## 验证
 

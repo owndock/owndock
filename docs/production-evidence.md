@@ -2,7 +2,7 @@
 
 OwnDock 的仓库门禁只能证明实现和可重复的本机故障场景，不能替代客户等价拓扑。发布负责人完成外部验收后，必须运行 `make production-evidence`，把所有机器证据和经评审的操作报告绑定成一个不可覆盖的候选封包。缺少任何输入、候选版本或 commit 不一致、Server 镜像 digest 漂移、Webhook TLS 证书不一致、摘要被篡改，都会失败关闭。
 
-发布工作流会把同一实现构建为 `generate-production-evidence`，连同报告/附件生成器和验证器纳入精确 `COMMUNITY_SHA256SUMS` 并随 Release 分发，便于审计和归档后复现。正式 Release 创建前必须从干净的精确候选 Tag commit 运行仓库内 `make production-evidence`；受保护发布工作流会用自己刚构建的独立验证器重新计算全部输入并核对封包，不能把任意脏工作区生成结果直接当作认证。Release 发布后，客户应先按[发布安全](release-security.md)验证校验和与工作流身份，再使用该版本的 `generate-production-evidence` 或 `verify-production-evidence` 复现或审计同一流程。
+发布工作流会把同一实现构建为 `generate-production-evidence`，连同报告/附件生成器和验证器纳入精确 `COMMUNITY_SHA256SUMS` 并随 Release 分发，便于审计和归档后复现。正式 Release 创建前必须从干净的精确候选 Tag commit 运行仓库内 `make production-evidence`；受保护发布工作流会用自己刚构建的独立验证器重新计算全部输入并核对封包，不能把任意脏工作区生成结果直接当作认证。Release 发布后，客户应先按[发布安全](security/release-security.md)验证校验和与工作流身份，再使用该版本的 `generate-production-evidence` 或 `verify-production-evidence` 复现或审计同一流程。
 
 报告生成器、附件清单生成器和最终封包/复验回执生成器都要求显式、规范化的 `-output`。它们会在读取或散列外部证据前确认目标尚不存在且父目录是已存在的非符号链接目录；写入绑定到该目录的稳定句柄，并在结束时确认父目录路径和输出路径仍指向原 inode。最终通过独占创建写入 mode `0600` 文件，同时 `fsync` 文件和目录。写入、关闭、持久化或目录替换失败会经原目录句柄清理本次创建的残缺文件；已有报告、清单、封包或回执不会被覆盖。
 

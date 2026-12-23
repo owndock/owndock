@@ -157,13 +157,13 @@ stat -c '%d %n' /srv/owndock /srv/owndock/build-workspaces /srv/owndock/buildkit
 
 BuildKit 会从自己的私有 cache 执行固定 digest 的 Dockerfile frontend，因此 cache 文件系统不能使用 `noexec`；真实门禁会在 `noexec` 时失败。该挂载只属于 rootless BuildKit，不能与 Server、Agent、Runtime Target 或应用容器共享。工作区本身不执行仓库文件，可以按主机策略使用 `noexec`。
 
-自建 CA 为可选项。启用时必须把同一 CA bundle 只读挂载到 Server 与 Build Worker 的配置路径；文件必须是普通文件，不能使用 symlink。代理 URL 不允许包含认证信息，且只代理 HTTPS Git。完整配置和失败语义见 [Source Repository 与读取凭据](source-repositories.md)。
+自建 CA 为可选项。启用时必须把同一 CA bundle 只读挂载到 Server 与 Build Worker 的配置路径；文件必须是普通文件，不能使用 symlink。代理 URL 不允许包含认证信息，且只代理 HTTPS Git。完整配置和失败语义见 [Source Repository 与读取凭据](../delivery/source-repositories.md)。
 
 `lease_duration` 应明显大于数据库正常往返时间；Worker 每约三分之一租期发送一次 heartbeat。进程退出、网络中断或续租失败时，旧 generation 不再有权推进状态，租约到期后由其他 Worker 接管。
 
-日志的容量、脱敏和访问规则见 [Build 日志与排障](build-logs.md)。Build Worker 在 metrics 地址同时提供 `/livez`、MongoDB `/readyz` 和 `/metrics`；指标包含已领取 Build 的专用执行信号，以及 `worker="build"` 的统一轮询信号。完整指标、Trace 和告警语义见 [Worker 可观测性与告警](worker-observability.md)。该地址默认只监听容器/主机 loopback；如果改为可被 Prometheus 抓取的地址，必须由监控网络或防火墙保护，不能公开到互联网。
+日志的容量、脱敏和访问规则见 [Build 日志与排障](../delivery/build-logs.md)。Build Worker 在 metrics 地址同时提供 `/livez`、MongoDB `/readyz` 和 `/metrics`；指标包含已领取 Build 的专用执行信号，以及 `worker="build"` 的统一轮询信号。完整指标、Trace 和告警语义见 [Worker 可观测性与告警](worker-observability.md)。该地址默认只监听容器/主机 loopback；如果改为可被 Prometheus 抓取的地址，必须由监控网络或防火墙保护，不能公开到互联网。
 
-如果镜像已推送但进程在 Artifact 发布前中断，新 Worker 会直接使用已保存的 digest 完成 Artifact，不重新构建。Release 或自动 Deployment 协调临时失败时 Artifact 保持 `release_pending`，任意 Worker 后续只重试幂等交接；已创建目标不会重复。Application 退役时，资源 Worker 会把已创建 Release 的记录补齐为 `release_created`，或把没有 Release 的交接终结为 `release_skipped`。详见 [Artifact 与 Release 交接](artifacts.md)和[自动部署规则](automatic-deployments.md)。
+如果镜像已推送但进程在 Artifact 发布前中断，新 Worker 会直接使用已保存的 digest 完成 Artifact，不重新构建。Release 或自动 Deployment 协调临时失败时 Artifact 保持 `release_pending`，任意 Worker 后续只重试幂等交接；已创建目标不会重复。Application 退役时，资源 Worker 会把已创建 Release 的记录补齐为 `release_created`，或把没有 Release 的交接终结为 `release_skipped`。详见 [Artifact 与 Release 交接](../delivery/artifacts.md)和[自动部署规则](../delivery/automatic-deployments.md)。
 
 ## 构建与部署 Worker 镜像
 
@@ -176,7 +176,7 @@ make test-build-integration
 make test-build-security
 ```
 
-`test-build-security` 额外运行竞态、MongoDB 恢复、真实 Server 入口黑盒、工作区与 BuildKit cache 的内核硬配额耗尽、恶意 Dockerfile、容器网络故障和 OCI 制品秘密扫描。定时/手动 CI 会在原生 Ubuntu 24.04 amd64 和 arm64 Runner 上执行同一命令，并在日志中记录内核、cgroup、文件系统和 Docker 环境；当前证据与尚未完成的发布阻断项见 [Git-to-Deploy 安全验收](build-security-acceptance.md)。
+`test-build-security` 额外运行竞态、MongoDB 恢复、真实 Server 入口黑盒、工作区与 BuildKit cache 的内核硬配额耗尽、恶意 Dockerfile、容器网络故障和 OCI 制品秘密扫描。定时/手动 CI 会在原生 Ubuntu 24.04 amd64 和 arm64 Runner 上执行同一命令，并在日志中记录内核、cgroup、文件系统和 Docker 环境；当前证据与尚未完成的发布阻断项见 [Git-to-Deploy 安全验收](../validation/build-security-acceptance.md)。
 
 生产部署必须把 Worker 与出口网关镜像发布到受控 Registry，并分别以 `image@sha256:...` 的不可变引用设置 `OWNDOCK_BUILD_WORKER_IMAGE`、`OWNDOCK_EGRESS_GATEWAY_IMAGE`；不要部署浮动 tag。同一个无秘密网关镜像按 scope 分别读取 Build 或 Evidence 允许列表，两个实例不共享网络。BuildKit 镜像和 Dockerfile frontend 已在仓库中固定不可变 digest。先生成专用 mTLS 材料，并把配置中的 endpoint 与证书路径改成上面的 TCP 示例：
 
@@ -184,7 +184,7 @@ make test-build-security
 ./deploy/generate-buildkit-certs.sh /srv/owndock-buildkit-certs buildkit
 ```
 
-CA 私钥只用于后续签发和轮换，不能挂载进容器；Compose 只挂载 CA、Server 和 Worker 所需文件。Linux 上 BuildKit 与 Worker 都使用 UID/GID 1000，私钥保持 `0600` 且应由 UID 1000 读取。示例约束位于 [`deploy/build-worker.compose.yaml`](../deploy/build-worker.compose.yaml)：
+CA 私钥只用于后续签发和轮换，不能挂载进容器；Compose 只挂载 CA、Server 和 Worker 所需文件。Linux 上 BuildKit 与 Worker 都使用 UID/GID 1000，私钥保持 `0600` 且应由 UID 1000 读取。示例约束位于 [`deploy/build-worker.compose.yaml`](../../deploy/build-worker.compose.yaml)：
 
 ```bash
 OWNDOCK_BUILD_WORKER_IMAGE='registry.example.com/owndock/build-worker@sha256:...' \

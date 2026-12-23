@@ -163,4 +163,4 @@ Web 可使用 xterm 类渲染器，但 terminal 模块必须单独管理 WebSock
 - 两种语言 key 完整，颜色不是唯一状态提示，键盘可聚焦退出操作，关闭原因对屏幕阅读器可读。
 - 测试 artifact、console、网络采集、错误监控和截图不包含终端内容或秘密。
 
-后端状态、协议和安全实现详见[安全终端会话](terminal-sessions.md)；威胁模型与发布门禁见[终端威胁模型、安全指标与验收](terminal-security-acceptance.md)；字段以 [OpenAPI](../api/openapi.yaml) 为准。
+后端状态、协议和安全实现详见[安全终端会话](terminal-sessions.md)；威胁模型与发布门禁见[终端威胁模型、安全指标与验收](../validation/terminal-security-acceptance.md)；字段以 [OpenAPI](../../api/openapi.yaml) 为准。

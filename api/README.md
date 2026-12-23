@@ -1,6 +1,6 @@
 # API 契约
 
-本目录只存放 API 契约源文件和生成配置，不放业务实现。[`openapi.yaml`](./openapi.yaml) 是 OpenAPI 3.0.3 发布前契约。当前所有正式 operation 都是 pre-release：可以用于前后端联调，但在首个稳定版本前仍可能通过受控迁移调整。
+本目录只存放 API 契约源文件和生成配置，不放业务实现。[`openapi.yaml`](openapi.yaml) 是 OpenAPI 3.0.3 发布前契约。当前所有正式 operation 都是 pre-release：可以用于前后端联调，但在首个稳定版本前仍可能通过受控迁移调整。
 
 ## 契约规则
 
@@ -13,7 +13,7 @@
 
 当前使用手写 HTTP DTO，不从 OpenAPI 生成服务代码。只有出现正式 SDK、多语言客户端或 gRPC 契约需求时才评估生成工具，避免生成层反向控制领域模型。
 
-Agent 长连接使用独立 mTLS 端口和 NDJSON full-duplex 协议，不属于浏览器 REST API；协议见 [Agent Control Protocol v1](agent-control.md)，产品版本与协议版本的兼容/升级边界见[Agent 与 Server 版本兼容策略](../docs/agent-compatibility.md)。
+Agent 长连接使用独立 mTLS 端口和 NDJSON full-duplex 协议，不属于浏览器 REST API；协议见 [Agent Control Protocol v1](agent-control.md)，产品版本与协议版本的兼容/升级边界见[Agent 与 Server 版本兼容策略](../docs/operations/agent-compatibility.md)。
 
 ## 通用行为
 
@@ -24,8 +24,8 @@ Agent 长连接使用独立 mTLS 端口和 NDJSON full-duplex 协议，不属于
 - 除明确标注的 bootstrap、login 和 Agent enrollment exchange 外，正式业务接口使用 Bearer session；
 - Organization、Project 和资源所有权在后端校验，客户端提供的 ID 不能绕过范围限制。
 - 正式产品路由统一经过 MongoDB 共享的来源/实例两级入口限流；超过阈值返回 `429 rate_limited` 和 `Retry-After`，保护存储不可用时返回 `503 ingress_protection_unavailable`。反向代理来源识别规则见[产品 API 入口保护](../docs/ingress-protection.md)。
-- `/api/` 响应统一使用 `Cache-Control: no-store`。REST 身份只接受显式 Bearer Header，不读取用户 Session Cookie，也不启用 credentialed CORS；跨域浏览器只允许配置中的精确 HTTPS Origin。本地开发允许 loopback HTTP，详细规则见[浏览器接入 API](../docs/browser-api-security.md)。
-- API 的稳定 `error.code` 是多语言客户端的分支契约。后端按 `Accept-Language` 生成 `zh-CN` 或 `en-US` 安全文案，并通过 `Content-Language` 标明实际语言；缺失、无效或不支持的语言回退到 `en-US`。Web、CLI 和 SDK 都不应按 `message` 文本分支，详见[多语言与本地化](../docs/localization.md)。
+- `/api/` 响应统一使用 `Cache-Control: no-store`。REST 身份只接受显式 Bearer Header，不读取用户 Session Cookie，也不启用 credentialed CORS；跨域浏览器只允许配置中的精确 HTTPS Origin。本地开发允许 loopback HTTP，详细规则见[浏览器接入 API](../docs/security/browser-api-security.md)。
+- API 的稳定 `error.code` 是多语言客户端的分支契约。后端按 `Accept-Language` 生成 `zh-CN` 或 `en-US` 安全文案，并通过 `Content-Language` 标明实际语言；缺失、无效或不支持的语言回退到 `en-US`。Web、CLI 和 SDK 都不应按 `message` 文本分支，详见[多语言与本地化](../docs/engineering/localization.md)。
 
 统一错误结构：
 
@@ -119,13 +119,13 @@ Agent 长连接使用独立 mTLS 端口和 NDJSON full-duplex 协议，不属于
 | Audit | `GET /api/v1/audit-events/export` | 导出同一筛选范围内最多 1,000 条 NDJSON；导出行为本身写入审计，超限时要求缩小范围 |
 | Organization Settings | `GET/PATCH /api/v1/organization-settings` | 查询组织资料，或由 Owner 通过版本校验修改组织名称；修改与审计在同一事务提交 |
 
-该切片已具备内置 RBAC、范围校验、MongoDB Repository、事务审计和契约测试。社区版 Template 是无秘密的只读内置目录，Application 创建时只复制快照，不产生继承或自动同步；详见[Template 使用说明](../docs/templates.md)。Source Repository 支持受限 probe，但 API Server 不 checkout 源码；Build Configuration 保存受约束的版本化配方、Release 运行规格和可选 development 自动部署目标，路径、精确 ref、Registry 域名、平台、资源上限、环境阶段和 Project 所有权都在服务端验证。自动规则只有 Maintainer/Owner 可修改，staging/production 首版强制人工触发。手动、通用 Trigger Token 与平台 Webhook 都只读验证允许 ref、固定完整 Commit SHA、复制配置快照并创建 queued 记录。Trigger Token 固定配置范围，只显示一次且只存哈希；平台 Webhook 先对原始 body 验签，再按 delivery 长期去重。两类外部入口都不能覆盖仓库或构建目标。Build 状态机、取消/重试 API、Mongo 原子 claim、heartbeat、generation fence 和失联接管已经完成；lease 内部信息不回读。独立 Build Worker 已实现固定 Git 的 HTTPS/SSH 精确 Commit 检出、rootless BuildKit 构建和认证 Registry push；真实 digest 只在 fence 有效时形成 Artifact，Build 与 Artifact 原子提交，Release/自动 Deployment 失败只重试幂等交接而不重新构建。Build 日志已按序号、TTL 和容量上限保存，并在写入前流式脱敏；Viewer 以上可用 Build 绑定 cursor 增量读取。其客户规则见 [仓库说明](../docs/source-repositories.md)、[构建配方说明](../docs/build-configurations.md)、[Build 状态与重试](../docs/builds.md)、[Build 日志](../docs/build-logs.md)、[Artifact 与 Release](../docs/artifacts.md)、[自动部署规则](../docs/automatic-deployments.md)、[Build Worker](../docs/build-worker.md)、[Trigger Token](../docs/build-triggers.md)与[平台 Webhook](../docs/webhooks.md)。Runtime Inventory 只接受固定 Kind、Runtime Target、absent 开关、最大 200 条的页大小和不透明游标；未知或重复参数会被拒绝，不能提交 Docker endpoint、对象 ID 或任意 filter。direct/agent Docker Gateway 和受管 Worker 已实现但默认关闭；Agent 自动首次身份接入、双端 mTLS 连接/版本/心跳、类型化 probe/部署/Inventory 传输、抖动退避重连、本机 Docker 执行、secret-safe 结果缓存、持久切换水位和可恢复证书轮换已实现。Agent Server 与 Worker 同时启用时，Agent probe 和 Gateway 会配套注册；enrollment 与证书轮换已有真实进程响应丢失/重启恢复证据，多主机生产系统验收仍未完成。告警通知渠道只能先以禁用状态创建，并完成提供方对应的审计验证后才能启用；引用或实际目的地、Webhook HMAC、邮件 SMTP 传输身份变化都会使旧验证失效并阻止投递。Owner 辅助的本地密码恢复和安装级 OIDC 已进入公开契约。OIDC 不做 JIT 建号：Owner 必须先创建用户，首次登录才把已验证邮箱对应的用户绑定到稳定 issuer/subject；本地密码入口继续保留。邮件自助找回仍未加入。
+该切片已具备内置 RBAC、范围校验、MongoDB Repository、事务审计和契约测试。社区版 Template 是无秘密的只读内置目录，Application 创建时只复制快照，不产生继承或自动同步；详见[Template 使用说明](../docs/start/templates.md)。Source Repository 支持受限 probe，但 API Server 不 checkout 源码；Build Configuration 保存受约束的版本化配方、Release 运行规格和可选 development 自动部署目标，路径、精确 ref、Registry 域名、平台、资源上限、环境阶段和 Project 所有权都在服务端验证。自动规则只有 Maintainer/Owner 可修改，staging/production 首版强制人工触发。手动、通用 Trigger Token 与平台 Webhook 都只读验证允许 ref、固定完整 Commit SHA、复制配置快照并创建 queued 记录。Trigger Token 固定配置范围，只显示一次且只存哈希；平台 Webhook 先对原始 body 验签，再按 delivery 长期去重。两类外部入口都不能覆盖仓库或构建目标。Build 状态机、取消/重试 API、Mongo 原子 claim、heartbeat、generation fence 和失联接管已经完成；lease 内部信息不回读。独立 Build Worker 已实现固定 Git 的 HTTPS/SSH 精确 Commit 检出、rootless BuildKit 构建和认证 Registry push；真实 digest 只在 fence 有效时形成 Artifact，Build 与 Artifact 原子提交，Release/自动 Deployment 失败只重试幂等交接而不重新构建。Build 日志已按序号、TTL 和容量上限保存，并在写入前流式脱敏；Viewer 以上可用 Build 绑定 cursor 增量读取。其客户规则见 [仓库说明](../docs/delivery/source-repositories.md)、[构建配方说明](../docs/delivery/build-configurations.md)、[Build 状态与重试](../docs/delivery/builds.md)、[Build 日志](../docs/delivery/build-logs.md)、[Artifact 与 Release](../docs/delivery/artifacts.md)、[自动部署规则](../docs/delivery/automatic-deployments.md)、[Build Worker](../docs/engineering/build-worker.md)、[Trigger Token](../docs/delivery/build-triggers.md)与[平台 Webhook](../docs/delivery/webhooks.md)。Runtime Inventory 只接受固定 Kind、Runtime Target、absent 开关、最大 200 条的页大小和不透明游标；未知或重复参数会被拒绝，不能提交 Docker endpoint、对象 ID 或任意 filter。direct/agent Docker Gateway 和受管 Worker 已实现但默认关闭；Agent 自动首次身份接入、双端 mTLS 连接/版本/心跳、类型化 probe/部署/Inventory 传输、抖动退避重连、本机 Docker 执行、secret-safe 结果缓存、持久切换水位和可恢复证书轮换已实现。Agent Server 与 Worker 同时启用时，Agent probe 和 Gateway 会配套注册；enrollment 与证书轮换已有真实进程响应丢失/重启恢复证据，多主机生产系统验收仍未完成。告警通知渠道只能先以禁用状态创建，并完成提供方对应的审计验证后才能启用；引用或实际目的地、Webhook HMAC、邮件 SMTP 传输身份变化都会使旧验证失效并阻止投递。Owner 辅助的本地密码恢复和安装级 OIDC 已进入公开契约。OIDC 不做 JIT 建号：Owner 必须先创建用户，首次登录才把已验证邮箱对应的用户绑定到稳定 issuer/subject；本地密码入口继续保留。邮件自助找回仍未加入。
 
 告警通知支持签名 Webhook、Slack Incoming Webhook、TLS SMTP 邮件、PagerDuty Events API v2 与 Microsoft Teams Workflows Webhook。所有渠道只保存 `secret://` 引用、默认停用，并在启用前执行提供方对应的验证；Slack 仅接受官方 Hook 主机，Teams 仅接受微软官方 Workflow 域名及其签名 URL 结构并发送 Adaptive Card，邮件仅接受单个邮箱并要求安装级 TLS SMTP，PagerDuty 只向官方固定入口发送 Secret 中的 32 位路由密钥并用稳定 `dedup_key` 联动打开/恢复事件；Slack、Teams、邮件与 PagerDuty 验证都会产生一条可见测试消息或测试事件，PagerDuty 测试事件会立即恢复；通用 Webhook 继续使用精确 challenge echo 与可选 HMAC。
 
 告警规则通过 `no_data_state` 明确处理指标缺失。`keep_state` 是兼容默认值：不新建事件，也不会把未知状态误判为恢复；`alerting` 会为评估窗口无样本或指标数据源不可用打开带 `data_status=no_data|unavailable` 的独立事件。此类证据不返回伪造的 `observed=0`，指标恢复后才自动恢复事件。若恢复的首批可用数据已经持续越过普通阈值或 SLO 双窗口阈值，Evaluator 会在同一 MongoDB 事务中恢复缺数事件、打开带真实数值证据的新事件，并同时写入两条审计和通知 Outbox，避免跨副本接管时出现无活动事件的间隙。
 
-TerminalSession 控制面、同域 WSS、direct/Agent 容器 Docker exec 和主机 PTY/SSH Gateway 已加入公开契约。终端票据只通过短时、限定 connect path 的 Secure HttpOnly Cookie 下发，不进入 JSON 或 URL；真实远程主机与浏览器验收完成前仍按 pre-release 管理，详见[安全终端会话](../docs/terminal-sessions.md)和[容器与主机终端用户旅程](../docs/terminal-user-journey.md)。
+TerminalSession 控制面、同域 WSS、direct/Agent 容器 Docker exec 和主机 PTY/SSH Gateway 已加入公开契约。终端票据只通过短时、限定 connect path 的 Secure HttpOnly Cookie 下发，不进入 JSON 或 URL；真实远程主机与浏览器验收完成前仍按 pre-release 管理，详见[安全终端会话](../docs/operations/terminal-sessions.md)和[容器与主机终端用户旅程](../docs/operations/terminal-user-journey.md)。
 
 凭据正文不通过资源 API 保存：Git、Runtime、Registry、Environment Secret 与 Agent CA 都由受约束的外部秘密来源提供。公开响应也不回传 `secret://` 引用：Registry/Runtime Target 只显示是否配置，Environment 只显示变量名。
 

@@ -54,7 +54,7 @@ sequenceDiagram
 
 完整字段和错误码以 [OpenAPI](../api/openapi.yaml) 为准。
 
-`owndock-agentctl enroll` 只从 root 私有普通文件读取 token，不接受 token 参数或环境变量；它生成稳定 instance ID、Ed25519 私钥和 CSR，禁用代理与重定向，严格校验 HTTPS、证书链、clientAuth、有效期、密钥配对和固定 SPIFFE 身份。CSR 和私钥会在请求前先进入 `0600` pending，网络结果不确定时用原 token 和参数重跑会复用同一 CSR；响应持久化后，再原子安装只读 CA、单文件 identity bundle 和配置。`enroll --recover` 用于响应已经落入 pending、但本地配置提交中断的情况，不会再次使用 token。安装流程见 [Agent 安装、升级与回滚](agent-installation.md)，进程配置见 [Agent 运行与配置](agent.md)。
+`owndock-agentctl enroll` 只从 root 私有普通文件读取 token，不接受 token 参数或环境变量；它生成稳定 instance ID、Ed25519 私钥和 CSR，禁用代理与重定向，严格校验 HTTPS、证书链、clientAuth、有效期、密钥配对和固定 SPIFFE 身份。CSR 和私钥会在请求前先进入 `0600` pending，网络结果不确定时用原 token 和参数重跑会复用同一 CSR；响应持久化后，再原子安装只读 CA、单文件 identity bundle 和配置。`enroll --recover` 用于响应已经落入 pending、但本地配置提交中断的情况，不会再次使用 token。安装流程见 [Agent 安装、升级与回滚](operations/agent-installation.md)，进程配置见 [Agent 运行与配置](operations/agent.md)。
 
 Linux 系统门禁还会通过真实 `owndock-agent enroll` 进程验证两段恢复路径：bootstrap 服务收到请求后直接断开连接时，本机会保留请求阶段并在重试时发送完全相同的 CSR 和元数据；服务返回证书后，如果本地目标被符号链接安全检查拒绝，响应阶段会保留，删除不安全目标后可用 `enroll --recover` 在 token 已删除的情况下完成安装。测试同时检查 token 不进入 pending、配置、身份文件或日志。该流程已在隔离 Linux 容器中以 root 使用真实系统路径完整通过，并会继续由 GitHub Linux runner 执行。
 

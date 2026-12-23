@@ -106,7 +106,7 @@ sequenceDiagram
 
 ## 容器镜像验签
 
-从 Release 的 `CONTAINER_IMAGES.txt` 选择精确引用前，先按 [Agent 正式发布与制品验签](release-security.md)相同的工作流身份验证 `CONTAINER_IMAGES.sigstore.json`。然后对每个镜像 digest 验证 Registry 中的签名：
+从 Release 的 `CONTAINER_IMAGES.txt` 选择精确引用前，先按 [Agent 正式发布与制品验签](security/release-security.md)相同的工作流身份验证 `CONTAINER_IMAGES.sigstore.json`。然后对每个镜像 digest 验证 Registry 中的签名：
 
 ```bash
 cosign verify \

@@ -39,15 +39,15 @@ dist/owndock-agent_0.1.0_linux_amd64.tar.gz.sha256
 sudo ./owndock-agentctl preflight
 ```
 
-成功时只输出操作系统版本、CPU、Docker Engine/API 和布尔能力的 JSON，不输出主机名、Socket 内容、身份或凭据路径。不满足精确首发矩阵时安装会在创建账号或写入系统目录前失败；已安装版本的回滚不受预检阻断，以免在环境漂移时失去恢复路径。正式支持与认证状态见[支持与认证矩阵](support-matrix.md)。
+成功时只输出操作系统版本、CPU、Docker Engine/API 和布尔能力的 JSON，不输出主机名、Socket 内容、身份或凭据路径。不满足精确首发矩阵时安装会在创建账号或写入系统目录前失败；已安装版本的回滚不受预检阻断，以免在环境漂移时失去恢复路径。正式支持与认证状态见[支持与认证矩阵](../support-matrix.md)。
 
 构建默认嵌入完整 Git SHA 和该 commit 的稳定时间；打包器固定文件顺序、时间、所有者和权限。每个输入都经固定描述符有界双读和路径/身份/元数据复核，archive 摘要直接在压缩字节流写入时计算，避免检查后重新按路径打开；输出目录拒绝符号链接并在原子替换后同步。相同 commit、版本和目标架构会生成相同 archive；包内还保存 Agent 二进制自己的 SHA-256。外层 checksum 用于发现下载损坏，包内 checksum 在切换版本前再次验证二进制。
 
-SHA-256 只能验证文件与发布清单一致，不能单独证明发布者身份。正式 Tag 工作流会使用 GitHub OIDC 的 Sigstore keyless 身份签名统一清单，并精确绑定仓库、工作流和版本；客户必须先验签，再信任 checksum。完整步骤见[Agent 正式发布与制品验签](release-security.md)。本地 `make package-agent` 生成的 checksum 不等于正式发布签名。
+SHA-256 只能验证文件与发布清单一致，不能单独证明发布者身份。正式 Tag 工作流会使用 GitHub OIDC 的 Sigstore keyless 身份签名统一清单，并精确绑定仓库、工作流和版本；客户必须先验签，再信任 checksum。完整步骤见[Agent 正式发布与制品验签](../security/release-security.md)。本地 `make package-agent` 生成的 checksum 不等于正式发布签名。
 
 ## 首次安装
 
-先按[正式发布与制品验签](release-security.md)验证签名身份和下载文件，再解压：
+先按[正式发布与制品验签](../security/release-security.md)验证签名身份和下载文件，再解压：
 
 ```bash
 sha256sum -c owndock-agent_0.1.0_linux_amd64.tar.gz.sha256
@@ -93,7 +93,7 @@ sudo owndock-agentctl enroll \
 sudo owndock-agentctl enroll --recover
 ```
 
-恢复流程不再读取或重用 token，只验证本地 pending 中的证书链、私钥配对、有效期和固定 SPIFFE Organization/Host/Identity/instance，然后完成落盘。安装器随后通过 Agent 二进制读取并验证新配置，只取不含身份、端点或凭据路径的 `managed_ingress` 布尔状态：原 enrollment 选择了 `--enable-ingress` 时会恢复并启动 Gateway；未选择时则不会因恢复命令缺少原参数而改变授权。最后才启动 Agent。损坏、过期、权限过宽或符号链接形式的 token、pending、identity 或配置都会失败关闭。完整身份模型见[首次安全接入](agent-enrollment.md)。
+恢复流程不再读取或重用 token，只验证本地 pending 中的证书链、私钥配对、有效期和固定 SPIFFE Organization/Host/Identity/instance，然后完成落盘。安装器随后通过 Agent 二进制读取并验证新配置，只取不含身份、端点或凭据路径的 `managed_ingress` 布尔状态：原 enrollment 选择了 `--enable-ingress` 时会恢复并启动 Gateway；未选择时则不会因恢复命令缺少原参数而改变授权。最后才启动 Agent。损坏、过期、权限过宽或符号链接形式的 token、pending、identity 或配置都会失败关闭。完整身份模型见[首次安全接入](../agent-enrollment.md)。
 
 ## 启动主机可观测性 Collector
 

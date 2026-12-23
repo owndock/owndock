@@ -46,7 +46,7 @@ flowchart LR
     P -->|ready| C[可以创建 Build Configuration]
 ```
 
-Probe 只验证网络、TLS/SSH 身份、凭据和远端 ref，不 checkout 源码，也不执行仓库内容。SSH 场景还需要分别固定 Deploy Key 公钥指纹和 Git 主机公钥指纹。具体字段见 [Source Repository 使用说明](source-repositories.md)。
+Probe 只验证网络、TLS/SSH 身份、凭据和远端 ref，不 checkout 源码，也不执行仓库内容。SSH 场景还需要分别固定 Deploy Key 公钥指纹和 Git 主机公钥指纹。具体字段见 [Source Repository 使用说明](../delivery/source-repositories.md)。
 
 ## 第二步：创建构建配方
 
@@ -60,7 +60,7 @@ Build Configuration 绑定：
 - Release 运行规格；
 - 是否自动创建 Release，以及可选的 development 自动部署目标。
 
-它是一份可修改的“以后怎样构建”配置。每次触发时，OwnDock 都会复制不可变快照，因此修改配置不会改写历史 Build。详见 [Build Configuration 使用说明](build-configurations.md)。
+它是一份可修改的“以后怎样构建”配置。每次触发时，OwnDock 都会复制不可变快照，因此修改配置不会改写历史 Build。详见 [Build Configuration 使用说明](../delivery/build-configurations.md)。
 
 ## 第三步：选择触发方式
 
@@ -72,7 +72,7 @@ Build Configuration 绑定：
 | Trigger Token | 任意 Git 平台或外部自动化 | 已允许的 ref + 完整 Commit | 配方中的其他字段 |
 | 平台 Webhook | GitHub、GitLab、Gitea、Forgejo Push | 由已验签事件提供 ref + Commit | 仓库读取权限和配方 |
 
-Webhook 是“门铃”，Repository Credential 是“仓库钥匙”。配置了 Webhook 并不代表 OwnDock 能读取私有代码；配置了仓库凭据也不会让代码更新自动触发 Build。详见 [Trigger Token](build-triggers.md)和[平台 Webhook](webhooks.md)。
+Webhook 是“门铃”，Repository Credential 是“仓库钥匙”。配置了 Webhook 并不代表 OwnDock 能读取私有代码；配置了仓库凭据也不会让代码更新自动触发 Build。详见 [Trigger Token](../delivery/build-triggers.md)和[平台 Webhook](../delivery/webhooks.md)。
 
 首次接入建议先手动触发。确认 checkout、构建、push 和 Release 都成功后，再配置自动入口。
 
@@ -102,19 +102,19 @@ sequenceDiagram
     W->>M: generation fence 下创建 Artifact<br/>Build → succeeded
 ```
 
-页面或客户端应同时展示：状态、阶段、完整 Commit SHA、触发来源、配置版本、开始/结束时间、安全失败类别和增量日志。日志使用 Build 绑定的不透明 cursor 轮询；进入终态后停止轮询，不把日志正文写入浏览器持久存储或分析平台。详见 [Build](builds.md)和[Build 日志](build-logs.md)。
+页面或客户端应同时展示：状态、阶段、完整 Commit SHA、触发来源、配置版本、开始/结束时间、安全失败类别和增量日志。日志使用 Build 绑定的不透明 cursor 轮询；进入终态后停止轮询，不把日志正文写入浏览器持久存储或分析平台。详见 [Build](../delivery/builds.md)和[Build 日志](../delivery/build-logs.md)。
 
 ## 第五步：理解 Artifact 和 Release
 
 成功 push 后，OwnDock 使用 Registry 返回的 digest 创建 Artifact。它不会用 `latest` 作为可追踪身份。
 
-如果配方启用 `auto_create_release`，Artifact 会幂等创建唯一 Release；协调暂时失败时，Artifact 保持 `release_pending`，恢复后只重试交接，不重新读取 Git、不重建镜像、不重复 push。详见 [Artifact 与 Release](artifacts.md)。
+如果配方启用 `auto_create_release`，Artifact 会幂等创建唯一 Release；协调暂时失败时，Artifact 保持 `release_pending`，恢复后只重试交接，不重新读取 Git、不重建镜像、不重复 push。详见 [Artifact 与 Release](../delivery/artifacts.md)。
 
 ## 第六步：部署
 
 默认流程由人选择 Release、Environment 和 Runtime Target，再创建 Deployment。只有 Maintainer/Owner 显式配置的 `development` 目标可以在 Release 形成后自动创建普通 Deployment；`staging` 和 `production` 首版始终需要人工触发。
 
-自动和手动 Deployment 使用同一套目标就绪检查、幂等、审计、健康门禁、取消、失败重试和运行时 fencing。自动路径不是绕过部署安全的第二套执行器。详见 [自动部署规则](automatic-deployments.md)和[Deployment Worker](worker.md)。
+自动和手动 Deployment 使用同一套目标就绪检查、幂等、审计、健康门禁、取消、失败重试和运行时 fencing。自动路径不是绕过部署安全的第二套执行器。详见 [自动部署规则](../delivery/automatic-deployments.md)和[Deployment Worker](../engineering/worker.md)。
 
 ## 页面如何串起来
 
@@ -158,4 +158,4 @@ Cancel、Retry 和 Rollback 都创建或推进明确的操作记录，不覆盖�
 
 ## 当前开放边界
 
-当前版本仍是 pre-release。构建出口已经采用无直连 Build Boundary 与精确目标网关，并通过真实绕过/故障恢复门禁；目标内核/文件系统和多主机故障矩阵尚未全部关闭。真实 Server 入口黑盒扫描、工作区与 BuildKit cache 的独立硬配额和真实耗尽恢复门禁也已经落地。启用前先运行 [Git-to-Deploy 安全验收](build-security-acceptance.md)并根据自己的 Git、Registry、内核、文件系统和网络环境完成外部兼容验证。
+当前版本仍是 pre-release。构建出口已经采用无直连 Build Boundary 与精确目标网关，并通过真实绕过/故障恢复门禁；目标内核/文件系统和多主机故障矩阵尚未全部关闭。真实 Server 入口黑盒扫描、工作区与 BuildKit cache 的独立硬配额和真实耗尽恢复门禁也已经落地。启用前先运行 [Git-to-Deploy 安全验收](../validation/build-security-acceptance.md)并根据自己的 Git、Registry、内核、文件系统和网络环境完成外部兼容验证。

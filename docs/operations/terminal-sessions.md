@@ -217,7 +217,7 @@ MongoDB 保存会话目标引用、操作者、连接方式、来源 IP、User-A
 
 OwnDock 基础版不保存命令、stdin、stdout、stderr、环境变量、Shell history 或完整底层错误。审计能回答“谁在何时进入哪个受管目标、持续多久、如何结束”，但不会形成一个新的业务秘密仓库。
 
-`/metrics` 只按固定的终端类型、连接模式和关闭原因统计当前连接数、累计连接数、关闭次数与连接时长。Organization、Project、用户、会话、主机、Runtime Target 和 Deployment ID 都不会成为 Prometheus 标签。完整指标和发布门禁见[终端威胁模型、安全指标与验收](terminal-security-acceptance.md)。
+`/metrics` 只按固定的终端类型、连接模式和关闭原因统计当前连接数、累计连接数、关闭次数与连接时长。Organization、Project、用户、会话、主机、Runtime Target 和 Deployment ID 都不会成为 Prometheus 标签。完整指标和发布门禁见[终端威胁模型、安全指标与验收](../validation/terminal-security-acceptance.md)。
 
 ## API 摘要
 
@@ -231,4 +231,4 @@ OwnDock 基础版不保存命令、stdin、stdout、stderr、环境变量、Shel
 | `POST /api/v1/terminal-sessions/{session_id}:terminate` | 幂等终止会话 |
 | `GET /api/v1/terminal-sessions/{session_id}:connect` | 同域 WSS；使用限定路径的一次性 Cookie，不使用 URL ticket |
 
-完整字段和错误响应以 [OpenAPI](../api/openapi.yaml) 为准。
+完整字段和错误响应以 [OpenAPI](../../api/openapi.yaml) 为准。

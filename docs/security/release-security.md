@@ -87,7 +87,7 @@ chmod 0755 verify-owndock-agent-release
 
 脚本会再次离线验证签名，要求版本与文件名完全一致，只接受清单中固定的四个安全文件名，再比较 archive 的实际 SHA-256。任何签名身份不符、版本错配、重复/额外清单项、符号链接输入或制品篡改都会失败关闭。
 
-验签成功只证明下载制品与该 Tag 的正式发布一致。之后仍需按[Agent 安装、升级与回滚](agent-installation.md)执行安装和灰度验证。
+验签成功只证明下载制品与该 Tag 的正式发布一致。之后仍需按[Agent 安装、升级与回滚](../operations/agent-installation.md)执行安装和灰度验证。
 
 ## 隔离网络验签
 

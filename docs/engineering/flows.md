@@ -2,7 +2,7 @@
 
 本文用时序图说明 OwnDock 当前已实现的关键链路，以及首个端到端部署用例的目标链路。标题中的“已实现”表示代码、契约和测试已经存在；“目标”表示产品语义已经确定，但执行能力尚未接入，不能据此判断当前版本可以执行生产部署。
 
-TerminalSession 创建、一次性 Cookie、登录会话重新确认、WSS 和执行网关的分层时序见[安全终端会话](terminal-sessions.md)，Web 入口、连接状态、xterm 边界、客户错误解释和验收清单见[容器与主机终端用户旅程](terminal-user-journey.md)。其中控制面、同域 WSS，以及 direct/Agent 两种连接模式的容器 Docker exec 与主机 PTY/SSH Gateway 已实现；独立 Web 页面、真实远程主机故障和浏览器系统验收仍是目标链路。
+TerminalSession 创建、一次性 Cookie、登录会话重新确认、WSS 和执行网关的分层时序见[安全终端会话](../operations/terminal-sessions.md)，Web 入口、连接状态、xterm 边界、客户错误解释和验收清单见[容器与主机终端用户旅程](../operations/terminal-user-journey.md)。其中控制面、同域 WSS，以及 direct/Agent 两种连接模式的容器 Docker exec 与主机 PTY/SSH Gateway 已实现；独立 Web 页面、真实远程主机故障和浏览器系统验收仍是目标链路。
 
 ## 已实现：启动、Migration 与就绪
 
@@ -94,11 +94,11 @@ sequenceDiagram
     end
 ```
 
-登录尝试限制保存在 MongoDB，而不是单个 Server 进程内存中，因此多实例共享同一阈值。默认同一 normalized email 在 15 分钟窗口内允许 5 次尝试，第 6 次开始返回 `429 login_rate_limited`；正确登录会清理计数。记录只保存邮箱的 SHA-256 键、计数、窗口和过期时间，TTL 自动清理。它解决账号维度的密码猜测；正式产品路由另有应用级来源/实例两级共享限流，但仍不能替代反向代理/WAF 的连接层保护。代理信任和失败关闭时序见[产品 API 入口保护](ingress-protection.md)。
+登录尝试限制保存在 MongoDB，而不是单个 Server 进程内存中，因此多实例共享同一阈值。默认同一 normalized email 在 15 分钟窗口内允许 5 次尝试，第 6 次开始返回 `429 login_rate_limited`；正确登录会清理计数。记录只保存邮箱的 SHA-256 键、计数、窗口和过期时间，TTL 自动清理。它解决账号维度的密码猜测；正式产品路由另有应用级来源/实例两级共享限流，但仍不能替代反向代理/WAF 的连接层保护。代理信任和失败关闭时序见[产品 API 入口保护](../ingress-protection.md)。
 
 每次成功登录在创建新 Session 的同一事务中保留该用户最新的 `security.max_active_sessions` 个活跃 Session，默认 10 个；更早的 Session 会被撤销。用户可以通过 `GET /api/v1/auth/sessions` 查看不含 Token/hash 的 Session ID、创建/过期时间和当前会话标记，再通过 `DELETE /api/v1/auth/sessions/{session_id}` 撤销自己的任意 Session。删除条件同时固定 Session ID 与当前 User ID，不能用猜测到的 ID 撤销其他用户会话。
 
-Owner 还可以使用 `/api/v1/auth/users/{user_id}/sessions` 查看和紧急撤销同一 Organization 成员的会话；列表同样不含 Token/hash，撤销和管理员审计在同一事务中提交。完整时序见[本地用户邀请与会话治理](users-and-invitations.md)。
+Owner 还可以使用 `/api/v1/auth/users/{user_id}/sessions` 查看和紧急撤销同一 Organization 成员的会话；列表同样不含 Token/hash，撤销和管理员审计在同一事务中提交。完整时序见[本地用户邀请与会话治理](../start/users-and-invitations.md)。
 
 已登录用户通过 `PUT /api/v1/auth/password` 提交当前密码和新密码。服务端重新校验当前密码，并在一个 MongoDB 事务中以旧 password hash 作为并发条件写入新 Argon2id hash、递增用户的 Session revision、删除除当前 Session 外的所有 Session，并记录 `identity.password_changed` 审计。当前 Session 保留，避免成功响应丢失时将操作者锁在系统外；其他浏览器和自动化客户端的下一次请求立即失效。登录创建 Session 时也以读取到的 password hash 为条件锁定用户，因此与密码修改并发的旧密码登录不能在轮换提交后补写新 Session。忘记密码时，Owner 可为同 Organization 用户签发短效一次性重置链接；服务端只保存 Token 哈希，新签发会撤销旧链接。完成重置时原子消费 Token、写入新 Argon2id hash、撤销该用户全部 Session，并分别记录签发与完成审计。当前版本不提供邮件自助找回。
 
@@ -356,7 +356,7 @@ sequenceDiagram
     Note over A,API: 当前 Host 保持 offline；后续 mTLS hello 成功后才进入 online
 ```
 
-过期 token、携带不同 CSR/instance/版本/能力的重复兑换、Host 已禁用、跨 Host 绑定和无效 CSR 都会被拒绝。仅完全相同的请求可在 10 分钟内取回原 Identity 与证书，用来恢复 Server 已提交但响应丢失的情况；不会重复创建身份或审计。Owner 禁用 Host 时，当前数据库身份会被标记吊销，所有未消费 enrollment 立即过期。配置和客户可读说明见 [agent-enrollment.md](agent-enrollment.md)。
+过期 token、携带不同 CSR/instance/版本/能力的重复兑换、Host 已禁用、跨 Host 绑定和无效 CSR 都会被拒绝。仅完全相同的请求可在 10 分钟内取回原 Identity 与证书，用来恢复 Server 已提交但响应丢失的情况；不会重复创建身份或审计。Owner 禁用 Host 时，当前数据库身份会被标记吊销，所有未消费 enrollment 立即过期。配置和客户可读说明见 [agent-enrollment.md](../agent-enrollment.md)。
 
 ## 已实现基础：Agent mTLS 控制连接与在线状态
 
@@ -413,7 +413,7 @@ sequenceDiagram
     end
 ```
 
-完整 wire frame 与错误边界见 [Agent Control Protocol v1](../api/agent-control.md)。
+完整 wire frame 与错误边界见 [Agent Control Protocol v1](../../api/agent-control.md)。
 
 ## 已实现：手动触发与隔离源码检出
 
@@ -510,7 +510,7 @@ sequenceDiagram
     end
 ```
 
-原始 body、签名和 Secret 不写入 MongoDB。Handler 不执行 checkout 或 BuildKit，详细平台配置见 [Git 平台 Webhook](webhooks.md)。
+原始 body、签名和 Secret 不写入 MongoDB。Handler 不执行 checkout 或 BuildKit，详细平台配置见 [Git 平台 Webhook](../delivery/webhooks.md)。
 
 ## 已实现：Build 领取、失联接管与 fence
 
@@ -569,13 +569,13 @@ sequenceDiagram
     end
 ```
 
-运行规格和自动部署规则都来自触发时的 Build Configuration 快照，包括端口、Environment 配置键、CPU/内存、健康检查，以及最多 8 个 development Environment/Runtime Target 组合。自动路径复用普通 Deployment 用例；staging/production 仍强制人工触发。详细状态与手动 API 见 [Artifact 与 Release 交接](artifacts.md)，权限与重试见[自动部署规则](automatic-deployments.md)。
+运行规格和自动部署规则都来自触发时的 Build Configuration 快照，包括端口、Environment 配置键、CPU/内存、健康检查，以及最多 8 个 development Environment/Runtime Target 组合。自动路径复用普通 Deployment 用例；staging/production 仍强制人工触发。详细状态与手动 API 见 [Artifact 与 Release 交接](../delivery/artifacts.md)，权限与重试见[自动部署规则](../delivery/automatic-deployments.md)。
 
 ## 部分实现：从 Release 到 Docker Deployment
 
 下面链路已经具备基础实现：创建前 Runtime Target `ready` 门禁、queued Deployment、Project 范围校验、幂等回放、查询、取消、失败重试、回滚、MongoDB 持久化、Registry Credential、Release 运行规格、Environment 配置绑定、执行期 Secret Resolver、受管 Worker、按连接模式分派的 direct/agent Runtime Gateway、安全失败分类和状态审计。两条 Docker 路径都使用候选容器健康门禁、同 Deployment 的 lease generation fencing，以及跨 Deployment 的 cutover sequence；Agent 路径把远程切换拆为 stage、Server fence 和 activate，并把槽位最高 sequence 独立持久化。本地真实 Docker Engine 已覆盖 direct 健康切换、Agent 两阶段部署/取消，以及 mTLS Docker API 在切换窗口第二次重命名被拒绝或已生效但响应丢失时恢复旧稳定容器、清理候选并重试成功；单元回归已覆盖 Agent 重启、稳定容器缺失和延迟旧命令。物理远程 Engine、实际入口流量、双主机断线/过期 fence 与网络层延迟系统测试仍未完成，因此仍不是生产闭环。
 
-Release 端口仍只表示容器内部端口，不绑定每应用宿主端口。目标边界固定为 Agent managed HTTP/HTTPS 与显式 external 双模式；`ApplicationRoute` desired-state API/MongoDB、`ingress.prepare/commit/abort`、Agent committed/pending fence、固定 Caddy Gateway，以及 Server Host cutover transaction、Deployment `committing`/Route observation 原子提交、30 秒 drain 和精确 retire 已接通。Linux-kernel 容器门禁已用真实 Caddy/Engine 验证 HTTP/1.1、WebSocket、长响应、切换与回滚；Route 的 `pending` 状态仍不能作为流量门禁，这项证据也不替代原生 systemd、宿主 80/443、自动 HTTPS 和客户故障注入验收，详见 [Application ingress](application-ingress.md)。
+Release 端口仍只表示容器内部端口，不绑定每应用宿主端口。目标边界固定为 Agent managed HTTP/HTTPS 与显式 external 双模式；`ApplicationRoute` desired-state API/MongoDB、`ingress.prepare/commit/abort`、Agent committed/pending fence、固定 Caddy Gateway，以及 Server Host cutover transaction、Deployment `committing`/Route observation 原子提交、30 秒 drain 和精确 retire 已接通。Linux-kernel 容器门禁已用真实 Caddy/Engine 验证 HTTP/1.1、WebSocket、长响应、切换与回滚；Route 的 `pending` 状态仍不能作为流量门禁，这项证据也不替代原生 systemd、宿主 80/443、自动 HTTPS 和客户故障注入验收，详见 [Application ingress](../delivery/application-ingress.md)。
 
 ```mermaid
 sequenceDiagram
