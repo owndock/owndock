@@ -359,6 +359,28 @@ jobs:
             curl -fsS "$url/api/v1/meta/version" | jq -e --arg v "$1" '.version == $v'
             curl -fsS "$url/release.json" | jq -e --arg v "$1" '.version == $v'
           }
+          diagnose() {
+            set +e
+            local project service id
+            project=$(sudo cat "$state/project") || return
+            docker ps -a --filter "label=com.docker.compose.project=$project" --format '{{.Names}} {{.Status}}'
+            for service in server ops build-worker buildkit loki prometheus registry-edge; do
+              id=$(docker ps -aq --filter "label=com.docker.compose.project=$project" --filter "label=com.docker.compose.service=$service")
+              [[ -n "$id" ]] || continue
+              docker logs --tail 100 "$id" 2>&1 | grep -Eio 'permission denied|read-only file system|invalid configuration|operation not permitted|connection refused|no such file or directory|address already in use|context deadline exceeded|invalid argument|failed to start|invalid [a-zA-Z ]{1,30}|not found|unauthorized' | sort -u | sed "s/^/$service /"
+            done
+            for endpoint in "$url/readyz" "$url/" http://127.0.0.1:19757/v2/; do
+              curl -so /dev/null --max-time 3 -w "$endpoint %{http_code}\n" "$endpoint"
+            done
+            docker exec "$project-ops-1" bash -c 'for t in build-worker:9091/readyz loki:3100/ready prometheus:9090/-/ready; do
+              host=${t%:*}; path=${t#*:}
+              exec 3<>/dev/tcp/$host/${path%%/*} || continue
+              printf "GET /%s HTTP/1.0\r\nHost: %s\r\n\r\n" "${path#*/}" "$host" >&3
+              read -r status <&3
+              echo "$t $status"
+            done'
+          }
+          trap 'diagnose; exit 1' ERR
           install_env=(OWNDOCK_HTTP_PORT=19756)
           if [[ "$FULL" == true ]]; then
             # The previous manifest has already passed the signed checksum check.
