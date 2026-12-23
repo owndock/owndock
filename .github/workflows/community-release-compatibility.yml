@@ -341,7 +341,7 @@ jobs:
             docker pull "$ref"
             container=$(docker create --network none "$ref")
             docker cp "$container:/usr/share/nginx/html/." "$dir/html"
-            docker rm "$container"
+            docker rm --volumes "$container"
             jq -e --arg v "$version" '.version == $v' "$dir/html/release.json"
             git archive "refs/tags/v$version" deploy | tar -x -C "$dir"
             sh "$dir/deploy/package-community.sh" "$dir/html" "$dir/release"

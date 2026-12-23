@@ -16,7 +16,7 @@ done
 
 attempt=0
 while [ "$attempt" -lt 60 ]; do
-  if mongosh --quiet --host mongodb:27017 \
+  if mongosh --quiet 'mongodb://mongodb:27017/?directConnection=true&serverSelectionTimeoutMS=3000' \
     --username "$username" \
     --password "$password" \
     --authenticationDatabase admin \
@@ -42,7 +42,7 @@ test "$attempt" -lt 60
 
 attempt=0
 while [ "$attempt" -lt 60 ]; do
-  if mongosh --quiet --host mongodb:27017 \
+  if mongosh --quiet 'mongodb://mongodb:27017/?directConnection=true&serverSelectionTimeoutMS=3000' \
     --username "$username" \
     --password "$password" \
     --authenticationDatabase admin \
@@ -58,7 +58,7 @@ test "$attempt" -lt 60
 # Keep the storage feature set explicit instead of inheriting a value from an
 # existing data volume or a future image default. Changing this value is an
 # upgrade operation and must be reviewed together with the server image.
-mongosh --quiet --host mongodb:27017 \
+mongosh --quiet 'mongodb://mongodb:27017/?directConnection=true&serverSelectionTimeoutMS=3000' \
   --username "$username" \
   --password "$password" \
   --authenticationDatabase admin \
@@ -77,7 +77,7 @@ mongosh --quiet --host mongodb:27017 \
       current.featureCompatibilityVersion.version === expected ? 0 : 2);
   ' >/dev/null
 
-if ! mongosh --quiet --host mongodb:27017 \
+if ! mongosh --quiet 'mongodb://mongodb:27017/?directConnection=true&serverSelectionTimeoutMS=3000' \
   --username "$username" \
   --password "$password" \
   --authenticationDatabase admin \
@@ -89,13 +89,13 @@ if ! mongosh --quiet --host mongodb:27017 \
     '  user: "owndock-app",' \
     "  pwd: \"$app_password\"," \
     '  roles: [{role: "readWrite", db: "owndock"}]' \
-    '});' | mongosh --quiet --host mongodb:27017 \
+    '});' | mongosh --quiet 'mongodb://mongodb:27017/?directConnection=true&serverSelectionTimeoutMS=3000' \
       --username "$username" \
       --password "$password" \
       --authenticationDatabase admin >/dev/null
 fi
 
-if ! mongosh --quiet --host mongodb:27017 \
+if ! mongosh --quiet 'mongodb://mongodb:27017/?directConnection=true&serverSelectionTimeoutMS=3000' \
   --username "$username" \
   --password "$password" \
   --authenticationDatabase admin \
@@ -110,20 +110,20 @@ if ! mongosh --quiet --host mongodb:27017 \
     '    {role: "backup", db: "admin"},' \
     '    {role: "restore", db: "admin"}' \
     '  ]' \
-    '});' | mongosh --quiet --host mongodb:27017 \
+    '});' | mongosh --quiet 'mongodb://mongodb:27017/?directConnection=true&serverSelectionTimeoutMS=3000' \
       --username "$username" \
       --password "$password" \
       --authenticationDatabase admin >/dev/null
 fi
 
-mongosh --quiet --host mongodb:27017 \
+mongosh --quiet 'mongodb://mongodb:27017/?directConnection=true&serverSelectionTimeoutMS=3000' \
   --username owndock-app \
   --password "$app_password" \
   --authenticationDatabase owndock \
   --eval 'quit(db.getSiblingDB("owndock").runCommand({ping: 1}).ok === 1 ? 0 : 2)' \
   >/dev/null
 
-mongosh --quiet --host mongodb:27017 \
+mongosh --quiet 'mongodb://mongodb:27017/?directConnection=true&serverSelectionTimeoutMS=3000' \
   --username owndock-tools \
   --password "$tools_password" \
   --authenticationDatabase admin \

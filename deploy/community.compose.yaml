@@ -43,6 +43,20 @@ services:
     depends_on:
       mongodb-keyfile-init:
         condition: service_completed_successfully
+    # The official entrypoint switches to UID 999 before reading *_FILE.
+    # Keep host secrets at 0400. Stage only in container-local volatile memory.
+    tmpfs:
+      - /run/mongo-init:size=64k,mode=0700,noexec,nosuid,nodev
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        for name in mongodb-root-username mongodb-root-password; do
+          install -o 999 -g 999 -m 0400 "/run/secrets/$$name" "/run/mongo-init/$$name"
+        done
+        chown 999:999 /run/mongo-init
+        exec /usr/local/bin/docker-entrypoint.sh "$$@"
+      - mongo-init
     command:
       - mongod
       - --replSet
@@ -52,8 +66,8 @@ services:
       - --keyFile
       - /run/mongodb-keyfile/keyfile
     environment:
-      MONGO_INITDB_ROOT_USERNAME_FILE: /run/secrets/mongodb-root-username
-      MONGO_INITDB_ROOT_PASSWORD_FILE: /run/secrets/mongodb-root-password
+      MONGO_INITDB_ROOT_USERNAME_FILE: /run/mongo-init/mongodb-root-username
+      MONGO_INITDB_ROOT_PASSWORD_FILE: /run/mongo-init/mongodb-root-password
     volumes:
       - mongodb-data:/data/db
       - mongodb-keyfile:/run/mongodb-keyfile:ro
