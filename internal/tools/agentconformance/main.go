@@ -1532,7 +1532,21 @@ func (h *conformanceHandler) handleContainerTerminal(
 			[]byte{'x'},
 			agentprotocol.MaximumTerminalDataBytes,
 		)
-		for sequence := uint64(4); sequence < 260; sequence++ {
+		// The proxy, Docker Engine and PTY each buffer input. A fixed 8 MiB
+		// can fit entirely into Linux socket buffers on hosted machines.
+		// Bound both total payload and elapsed time including blocked writes.
+		deadline := time.Now().Add(20 * time.Second)
+		if err := controller.SetWriteDeadline(deadline); err != nil {
+			return err
+		}
+		const frameLimit = (64 << 20) / agentprotocol.MaximumTerminalDataBytes
+	flood:
+		for sequence := uint64(4); sequence < 4+frameLimit; sequence++ {
+			select {
+			case <-disconnected:
+				break flood
+			default:
+			}
 			serverSequence++
 			frame := agentprotocol.TerminalFrame{
 				SessionID: sessionID, Sequence: sequence,
@@ -1546,7 +1560,7 @@ func (h *conformanceHandler) handleContainerTerminal(
 			}
 		}
 		_ = controller.Flush()
-		timer := time.NewTimer(20 * time.Second)
+		timer := time.NewTimer(time.Until(deadline))
 		defer timer.Stop()
 		select {
 		case <-disconnected:
