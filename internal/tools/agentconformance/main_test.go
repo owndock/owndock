@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -597,5 +599,27 @@ func TestTerminalProbeSubmitsCommands(t *testing.T) {
 		if len(input) == 0 || input[len(input)-1] != '\n' {
 			t.Fatalf("unterminated input: %q", input)
 		}
+	}
+}
+
+func TestBlockedInputWaitsForMatchingTerminal(t *testing.T) {
+	var input bytes.Buffer
+	encode := json.NewEncoder(&input)
+	send := func(session, data string) {
+		t.Helper()
+		err := encode.Encode(agentFrame{Type: "terminal", Terminal: &agentprotocol.TerminalFrame{SessionID: session, Type: agentprotocol.TerminalFrameStdout, Data: []byte(data)}})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	send("other", "owndock-input-blocked")
+	send("expected", string(terminalProbeInput(false, true)))
+	if waitForBlockedTerminal(bufio.NewScanner(&input), "expected") == nil {
+		t.Fatal("accepted echoed command or another session")
+	}
+	send("expected", "owndock-in")
+	send("expected", "put-blocked")
+	if err := waitForBlockedTerminal(bufio.NewScanner(&input), "expected"); err != nil {
+		t.Fatal(err)
 	}
 }

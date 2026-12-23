@@ -1511,7 +1511,23 @@ func (h *conformanceHandler) handleContainerTerminal(
 		return err
 	}
 	if h.terminalInputFlood {
-		time.Sleep(time.Second)
+		// Do not fill the terminal until the shell has disabled echo and canonical
+		// input. Otherwise the line discipline can discard the test payload.
+		if err := controller.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+			return err
+		}
+		if err := waitForBlockedTerminal(scanner, sessionID); err != nil {
+			return err
+		}
+		if err := controller.SetReadDeadline(time.Time{}); err != nil {
+			return err
+		}
+		disconnected := make(chan struct{})
+		go func() {
+			defer close(disconnected)
+			for scanner.Scan() {
+			}
+		}()
 		payload := bytes.Repeat(
 			[]byte{'x'},
 			agentprotocol.MaximumTerminalDataBytes,
@@ -1530,12 +1546,6 @@ func (h *conformanceHandler) handleContainerTerminal(
 			}
 		}
 		_ = controller.Flush()
-		disconnected := make(chan struct{})
-		go func() {
-			for scanner.Scan() {
-			}
-			close(disconnected)
-		}()
 		timer := time.NewTimer(20 * time.Second)
 		defer timer.Stop()
 		select {
@@ -2147,7 +2157,29 @@ func terminalProbeInput(outputFlood, inputFlood bool) []byte {
 			"sleep 2; dd if=/dev/zero bs=32768 count=512 2>/dev/null\n",
 		)
 	} else if inputFlood {
-		terminalInput = []byte("sleep 30\n")
+		terminalInput = []byte("stty -echo -icanon && printf 'owndock-%s\\n' input-blocked && sleep 40\n")
 	}
 	return terminalInput
+}
+
+func waitForBlockedTerminal(scanner *bufio.Scanner, sessionID string) error {
+	marker := []byte("owndock-input-blocked")
+	var tail []byte
+	for scanner.Scan() {
+		var frame agentFrame
+		if err := json.Unmarshal(scanner.Bytes(), &frame); err != nil {
+			return errors.New("invalid terminal readiness frame")
+		}
+		if frame.Type != "terminal" || frame.Terminal == nil || frame.Terminal.SessionID != sessionID || frame.Terminal.Type != agentprotocol.TerminalFrameStdout {
+			continue
+		}
+		tail = append(tail, frame.Terminal.Data...)
+		if bytes.Contains(tail, marker) {
+			return nil
+		}
+		if len(tail) > len(marker) {
+			tail = tail[len(tail)-len(marker):]
+		}
+	}
+	return errors.New("terminal did not confirm blocked input")
 }

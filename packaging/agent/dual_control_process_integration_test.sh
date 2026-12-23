@@ -74,7 +74,10 @@ wait_for_file() {
     while [ "$attempt" -lt "$limit" ]; do
         [ -s "$path" ] && return
 		if [ -n "$server_pid" ] && ! kill -0 "$server_pid" >/dev/null 2>&1; then
-			fail "process stopped before writing $path"
+			if [ -f "$workspace/container-terminal-input-backpressure-server.log" ]; then
+                grep -E '^(terminal did not confirm blocked input|invalid terminal readiness frame|Agent blocked terminal input did not close its control stream|dual Agent conformance timed out)$' "$workspace/container-terminal-input-backpressure-server.log" >&2 || true
+            fi
+            fail "process stopped before writing $path"
 		fi
         attempt=$((attempt + 1))
         sleep 0.1
