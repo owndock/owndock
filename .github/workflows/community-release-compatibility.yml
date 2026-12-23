@@ -84,6 +84,14 @@ jobs:
           test "$(docker info --format '{{.CgroupVersion}}')" = 2
           docker info --format \
             'docker={{.ServerVersion}} os={{.OSType}} arch={{.Architecture}} cgroup={{.CgroupVersion}} storage={{.Driver}}'
+      - name: Check rootless BuildKit startup on the native host
+        if: inputs.full
+        shell: bash
+        run: |
+          set -euo pipefail
+          image=$(awk '/image: moby\/buildkit:/ {print $2}' deploy/community.full.compose.yaml)
+          [[ "$image" =~ ^moby/buildkit:v[0-9.]+-rootless@sha256:[0-9a-f]{64}$ ]]
+          docker run --rm --network none --security-opt seccomp=unconfined --security-opt apparmor=unconfined --security-opt systempaths=unconfined "$image" --version
       - name: Resolve adjacent published releases
         id: releases
         env:
@@ -367,6 +375,9 @@ jobs:
             for service in server ops build-worker buildkit loki prometheus registry-edge; do
               id=$(docker ps -aq --filter "label=com.docker.compose.project=$project" --filter "label=com.docker.compose.service=$service")
               [[ -n "$id" ]] || continue
+              if [[ "$service" == buildkit ]]; then
+                docker logs --tail 15 "$id" 2>&1 | grep -E 'rootlesskit|permission denied' | cut -d '?' -f1 | cut -c1-220
+              fi
               docker logs --tail 100 "$id" 2>&1 | grep -Eio 'permission denied|read-only file system|invalid configuration|operation not permitted|connection refused|no such file or directory|address already in use|context deadline exceeded|invalid argument|failed to start|invalid [a-zA-Z ]{1,30}|not found|unauthorized' | sort -u | sed "s/^/$service /"
             done
             for endpoint in "$url/readyz" "$url/" http://127.0.0.1:19757/v2/; do
@@ -378,6 +389,7 @@ jobs:
               printf "GET /%s HTTP/1.0\r\nHost: %s\r\n\r\n" "${path#*/}" "$host" >&3
               read -r status <&3
               echo "$t $status"
+              if [[ "$t" == loki:* ]]; then head -c 500 <&3; fi
             done'
           }
           trap 'diagnose; exit 1' ERR
