@@ -54,6 +54,8 @@ sudo /opt/owndock/v2/communityctl upgrade /srv/owndock "$NEXT_VERIFIED_IMAGE"
 
 ### 完整安装
 
+Ubuntu 24.04 启用用户命名空间限制时，候选安装器会为无特权 BuildKit 加载独立的 AppArmor 配置。请先安装提供 apparmor_parser 的 apparmor 软件包。配置保存在 /etc/apparmor.d/owndock-buildkit，仅构建容器使用。若该路径已有不同内容，安装会停止，保留原文件。无需关闭主机全局限制。卸载最后一个使用该配置的构建节点后，可用 sudo apparmor_parser -R /etc/apparmor.d/owndock-buildkit 卸载策略，再移除该文件。
+
 默认安装基础版。完整安装还包括 Git 构建节点、受限出站网关、双向 TLS BuildKit、Distribution Registry、Loki 和 Prometheus。准备三个已经验签的镜像摘要，仓库分别为 ghcr.io/owndock 下的 owndock、owndock-build-worker 和 owndock-egress-gateway。安装端需要 OpenSSL 3。构建目录和缓存使用有容量上限的内存文件系统，重启后重新构建缓存。请为数据库、构建和日志写入预留内存与磁盘。
 
 ```sh
@@ -151,7 +153,7 @@ local.owndock.aliyun 在登录后建立 SSH 反向隧道。远端只在回环地
 
 ## 完整安装接入 Agent
 
-使用完整安装模式时，设置 OWNDOCK_AGENT_PKI_DIR 为独立目录的绝对路径。准备以下四个 PEM 文件，权限设为 0600 或 0400。服务端证书须由该 CA 签发，SAN 要覆盖 Agent 使用的两个连接地址。
+使用完整安装模式时，设置 OWNDOCK_AGENT_PKI_DIR 为独立目录的绝对路径。准备以下四个 PEM 文件，权限设为 0600 或 0400。CA 证书的 Key Usage 必须包含 Certificate Sign（keyCertSign）。服务端证书须由该 CA 签发，SAN 要覆盖 Agent 使用的两个连接地址。
 
 - OWNDOCK_AGENT_CA_CERT_PEM
 - OWNDOCK_AGENT_CA_KEY_PEM

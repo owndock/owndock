@@ -46,6 +46,7 @@ var (
 		"deploy/empty-ca.crt",
 		"deploy/generate-buildkit-certs.sh",
 		"deploy/observability/community-prometheus.yaml",
+		"deploy/owndock-buildkit.apparmor",
 		"deploy/package-community.sh",
 		"deploy/registry/Caddyfile.community",
 		"docs/local-ops-validation.md",

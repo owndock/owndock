@@ -7,7 +7,7 @@
 | 自动构建和部署 | [添加仓库](delivery/source-repositories.md) → [接收推送](delivery/webhooks.md) → [自动部署](delivery/automatic-deployments.md) |
 | 接入主机 | [安装 Agent](operations/agent-installation.md) → [注册主机](agent-enrollment.md) |
 | 排查故障 | [构建日志](delivery/build-logs.md) · [监控和日志](product-observability-stack.md) · [终端](operations/terminal-user-journey.md) |
-| 升级和恢复 | [单节点恢复](community-installation.md) · [升级验证](local-ops-validation.md) · [发布条件](release-readiness.md) |
+| 升级和恢复 | [单节点恢复](community-installation.md) · [升级验证](local-ops-validation.md) · [发布条件](release-readiness.md) · [RC.10 验收记录](validation/rc10-acceptance.md) |
 | 参与开发 | [开发环境](engineering/development.md) · [运行测试](engineering/testing.md) · [API](../api/openapi.yaml) |
 
 ## 全部主题

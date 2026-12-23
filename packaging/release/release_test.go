@@ -291,6 +291,7 @@ func TestCommunityArchiveIncludesOperationalStacks(t *testing.T) {
 		"deploy/observability/community-prometheus.yaml",
 		"deploy/observability/loki.yaml",
 		"deploy/offsite-community.sh",
+		"deploy/owndock-buildkit.apparmor",
 		"deploy/package-community.sh",
 		"deploy/preflight-community.sh",
 		"deploy/prepare-community-secrets.sh",
