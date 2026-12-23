@@ -5,6 +5,11 @@ on:
     types: [published]
   workflow_dispatch:
     inputs:
+      online:
+        description: Also verify public signed Web and Server installation, online upgrade and rollback
+        required: false
+        type: boolean
+        default: false
       current_tag:
         description: Published release tag to validate
         required: true
@@ -64,7 +69,10 @@ jobs:
             echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/owndock-docker.asc] https://download.docker.com/linux/ubuntu noble stable" | sudo tee /etc/apt/sources.list.d/owndock-docker.list
             sudo apt-get update -qq
             sudo apt-get install -y --allow-downgrades docker-ce=5:29.6.1-1~ubuntu.24.04~noble docker-ce-cli=5:29.6.1-1~ubuntu.24.04~noble containerd.io docker-compose-plugin docker-buildx-plugin
-            sudo systemctl restart docker
+            sudo systemctl daemon-reload
+            sudo systemctl reset-failed docker.service docker.socket
+            sudo systemctl start docker.socket
+            sudo systemctl start docker.service || { sudo journalctl -u docker.service -n 30 --no-pager; exit 1; }
           fi
           test "$(docker info --format '{{.ServerVersion}}')" = 29.6.1
           test "$(docker info --format '{{.OSType}}')" = linux
@@ -304,3 +312,57 @@ jobs:
             printf -- '- Lifecycle: previous start → current upgrade → previous rollback passed\n'
             printf -- '- Persistence: login, backup, empty-volume restore, and secret scan passed\n'
           } >> "${GITHUB_STEP_SUMMARY}"
+      - name: Verify public Web and Server downloads, online upgrade and rollback
+        if: inputs.online && steps.releases.outputs.has_previous == 'true'
+        env:
+          OLD: ${{ steps.releases.outputs.previous_version }}
+          NEW: ${{ steps.releases.outputs.current_version }}
+          BASELINE: ${{ steps.images.outputs.previous_image }}
+          CANDIDATE: ${{ steps.images.outputs.current_image }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          lab=$(mktemp -d)
+          export DOCKER_CONFIG="$lab/docker"
+          mkdir "$DOCKER_CONFIG"
+          for version in "$OLD" "$NEW"; do
+            dir="$lab/$version"
+            mkdir "$dir"
+            identity="https://github.com/owndock/owndock-web/.github/workflows/release.yml@refs/tags/v$version"
+            verify=(--certificate-identity "$identity" --certificate-oidc-issuer https://token.actions.githubusercontent.com)
+            for file in WEB_IMAGE.txt WEB_IMAGE.sigstore.json; do
+              curl --proto '=https' --proto-redir '=https' -fsSL --max-time 90 "https://github.com/owndock/owndock-web/releases/download/v$version/$file" -o "$dir/$file"
+            done
+            cosign verify-blob "$dir/WEB_IMAGE.txt" --bundle "$dir/WEB_IMAGE.sigstore.json" "${verify[@]}"
+            ref=$(cat "$dir/WEB_IMAGE.txt")
+            [[ "$ref" =~ ^ghcr[.]io/owndock/owndock-web@sha256:[0-9a-f]{64}$ ]]
+            cosign verify "${verify[@]}" "$ref" >/dev/null
+            docker pull "$ref"
+            container=$(docker create --network none "$ref")
+            docker cp "$container:/usr/share/nginx/html/." "$dir/html"
+            docker rm "$container"
+            jq -e --arg v "$version" '.version == $v' "$dir/html/release.json"
+            git archive "refs/tags/v$version" deploy | tar -x -C "$dir"
+            sh "$dir/deploy/package-community.sh" "$dir/html" "$dir/release"
+          done
+          state="$lab/state"
+          export OWNDOCK_HTTP_PORT=19756
+          url=http://127.0.0.1:19756
+          check_version() {
+            test "$(sudo cat "$state/current")" = "$2"
+            curl -fsS "$url/api/v1/meta/version" | jq -e --arg v "$1" '.version == $v'
+            curl -fsS "$url/release.json" | jq -e --arg v "$1" '.version == $v'
+          }
+          sudo env PATH="$PATH" DOCKER_CONFIG="$DOCKER_CONFIG" OWNDOCK_HTTP_PORT=19756 "$lab/$OLD/release/communityctl" install "$state" "$BASELINE"
+          check_version "$OLD" "$BASELINE"
+          password=$(openssl rand -hex 20)
+          printf 'X-OwnDock-Bootstrap-Token: %s\n' "$(sudo cat "$state/secrets/owndock-bootstrap-token")" >"$lab/header"
+          printf '{"email":"demo@example.com","password":"%s"}' "$password" >"$lab/login"
+          jq '.organization_name="Upgrade test"' "$lab/login" | curl -fsS -H @"$lab/header" -H 'Content-Type: application/json' --data-binary @- "$url/api/v1/auth/bootstrap" >/dev/null
+          for version in "$NEW" "$OLD"; do
+            sudo env PATH="$PATH" DOCKER_CONFIG="$DOCKER_CONFIG" "$lab/$version/release/community-online" "$state" "$version"
+            if [[ "$version" == "$NEW" ]]; then check_version "$NEW" "$CANDIDATE"; else check_version "$OLD" "$BASELINE"; fi
+            curl -fsS -H 'Content-Type: application/json' --data-binary "@$lab/login" "$url/api/v1/auth/login" | jq -e 'has("access_token")'
+          done
+          echo "Public download, login, online upgrade and rollback passed on ${{ matrix.goarch }}" >> "$GITHUB_STEP_SUMMARY"

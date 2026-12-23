@@ -165,7 +165,10 @@ jobs:
             echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/owndock-docker.asc] https://download.docker.com/linux/ubuntu noble stable" | sudo tee /etc/apt/sources.list.d/owndock-docker.list
             sudo apt-get update -qq
             sudo apt-get install -y --allow-downgrades docker-ce=5:29.6.1-1~ubuntu.24.04~noble docker-ce-cli=5:29.6.1-1~ubuntu.24.04~noble containerd.io docker-compose-plugin docker-buildx-plugin
-            sudo systemctl restart docker
+            sudo systemctl daemon-reload
+            sudo systemctl reset-failed docker.service docker.socket
+            sudo systemctl start docker.socket
+            sudo systemctl start docker.service || { sudo journalctl -u docker.service -n 30 --no-pager; exit 1; }
           fi
           test "$(docker info --format '{{.ServerVersion}}')" = 29.6.1
       - run: make test-agent-systemd
