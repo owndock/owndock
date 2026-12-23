@@ -11,7 +11,7 @@ on:
         type: boolean
         default: false
       full:
-        description: Include Registry, BuildKit, build worker, gateway, Loki and Prometheus in online tests
+        description: Use main installer with Registry, BuildKit, build worker, gateway, Loki and Prometheus in online tests
         type: boolean
         default: false
       current_tag:
@@ -84,14 +84,6 @@ jobs:
           test "$(docker info --format '{{.CgroupVersion}}')" = 2
           docker info --format \
             'docker={{.ServerVersion}} os={{.OSType}} arch={{.Architecture}} cgroup={{.CgroupVersion}} storage={{.Driver}}'
-      - name: Check rootless BuildKit startup on the native host
-        if: inputs.full
-        shell: bash
-        run: |
-          set -euo pipefail
-          image=$(awk '/image: moby\/buildkit:/ {print $2}' deploy/community.full.compose.yaml)
-          [[ "$image" =~ ^moby/buildkit:v[0-9.]+-rootless@sha256:[0-9a-f]{64}$ ]]
-          docker run --rm --network none --security-opt seccomp=unconfined --security-opt apparmor=unconfined --security-opt systempaths=unconfined "$image" --version
       - name: Resolve adjacent published releases
         id: releases
         env:
@@ -356,7 +348,13 @@ jobs:
             docker cp "$container:/usr/share/nginx/html/." "$dir/html"
             docker rm --volumes "$container"
             jq -e --arg v "$version" '.version == $v' "$dir/html/release.json"
-            git archive "refs/tags/v$version" deploy | tar -x -C "$dir"
+            installer="refs/tags/v$version"
+            if [[ "$FULL" == true ]]; then
+              [[ "$GITHUB_REF" == refs/heads/main ]]
+              installer="$GITHUB_SHA"
+              echo "Full profile uses candidate installer $installer with signed images v$version" >> "$GITHUB_STEP_SUMMARY"
+            fi
+            git archive "$installer" deploy | tar -x -C "$dir"
             sh "$dir/deploy/package-community.sh" "$dir/html" "$dir/release"
           done
           state="$lab/state"

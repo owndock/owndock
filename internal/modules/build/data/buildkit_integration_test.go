@@ -601,6 +601,7 @@ runtime:
       - authority: auth.docker.io:443
       - authority: production.cloudflare.docker.com:443
       - authority: production.cloudfront.docker.com:443
+      - authority: production.cloudfront.docker.com:443
 `
 	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
 		t.Fatal(err)

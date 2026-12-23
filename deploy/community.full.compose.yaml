@@ -82,7 +82,7 @@ services:
     tmpfs:
       - /home/user/.local/share/buildkit:rw,exec,size=2147483648,uid=1000,gid=1000,mode=0700
       - /run/user/1000:rw,nosuid,nodev,size=67108864,mode=0700,uid=1000,gid=1000
-    security_opt: [seccomp=unconfined,apparmor=unconfined,systempaths=unconfined]
+    security_opt: [seccomp=unconfined,"apparmor=${OWNDOCK_BUILDKIT_APPARMOR:-unconfined}",systempaths=unconfined]
     restart: unless-stopped
     mem_limit: 3g
     pids_limit: 1024

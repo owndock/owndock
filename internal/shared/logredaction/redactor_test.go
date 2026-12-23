@@ -15,3 +15,13 @@ func TestRedactorRemovesStructuredAndKnownSecrets(t *testing.T) {
 		}
 	}
 }
+
+func TestRedactSignedDownloadURLs(t *testing.T) {
+	for _, key := range []string{"Signature", "X-Amz-Signature", "x-goog-signature", "sig"} {
+		input := "GET https://cdn.example.test/layer?Expires=123&" + key + "=example-signed-value&version=2"
+		want := strings.Replace(input, "example-signed-value", "[REDACTED]", 1)
+		if got := New("", nil).Redact(input); got != want {
+			t.Errorf("unexpected signed URL redaction for %s", key)
+		}
+	}
+}

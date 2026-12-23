@@ -28,6 +28,7 @@ runtime:
       - authority: registry-1.docker.io:443
       - authority: auth.docker.io:443
       - authority: production.cloudflare.docker.com:443
+      - authority: production.cloudfront.docker.com:443
       - authority: ghcr.io:443
       - authority: pkg-containers.githubusercontent.com:443
 server:

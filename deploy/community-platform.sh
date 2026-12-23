@@ -21,6 +21,20 @@ compose(){
  fi
 }
 [ "$profile" = full ] || return 0
+export OWNDOCK_BUILDKIT_APPARMOR=unconfined
+if [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || true)" = 1 ];then
+ # Ubuntu 24.04 restricts user namespaces even for unconfined processes.
+ # Only the rootless BuildKit service opts into this named profile.
+ command -v apparmor_parser >/dev/null || fail 'install AppArmor utilities for rootless BuildKit'
+ export OWNDOCK_BUILDKIT_APPARMOR=owndock-buildkit
+ policy=/etc/apparmor.d/owndock-buildkit
+ if [ -e "$policy" ] || [ -L "$policy" ];then
+  [ ! -L "$policy" ] && cmp -s "$base/owndock-buildkit.apparmor" "$policy" || fail 'review existing OwnDock BuildKit AppArmor profile'
+ else
+  install -m 0644 "$base/owndock-buildkit.apparmor" "$policy"
+ fi
+ apparmor_parser -r "$policy" || fail 'cannot load OwnDock BuildKit AppArmor profile'
+fi
 worker=${OWNDOCK_BUILD_WORKER_IMAGE:-}
 gateway=${OWNDOCK_EGRESS_GATEWAY_IMAGE:-}
 for role in build-worker egress-gateway;do
@@ -118,5 +132,6 @@ if [ -n "$agent_dir" ];then
   pub=$(openssl x509 -in "${prefix}_CERT_PEM" -noout -pubkey)
   [ "$pub" = "$(openssl pkey -in "${prefix}_KEY_PEM" -pubout -passin pass:)" ] || fail 'Agent key mismatch'
  done
+ openssl x509 -in "$agent_dir/OWNDOCK_AGENT_CA_CERT_PEM" -noout -ext keyUsage | grep -q 'Certificate Sign' || fail 'Agent CA must permit certificate signing'
  openssl verify -purpose sslserver -CAfile "$agent_dir/OWNDOCK_AGENT_CA_CERT_PEM" "$agent_dir/OWNDOCK_AGENT_SERVER_CERT_PEM" || fail 'invalid Agent certificate chain'
 fi

@@ -13,7 +13,7 @@ import (
 var (
 	authorization = regexp.MustCompile(`(?i)(authorization\s*[:=]\s*)(?:bearer|basic)?\s*[^\s]+`)
 	assignment    = regexp.MustCompile(`(?i)((?:password|passwd|token|secret|api[_-]?key|access[_-]?key|client[_-]?secret|owndock[._-]?telemetry[._-]?proof)\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s]+)`)
-	querySecret   = regexp.MustCompile(`(?i)([?&](?:password|passwd|token|secret|api[_-]?key|access[_-]?key|client[_-]?secret|owndock[._-]?telemetry[._-]?proof)=)[^&\s]+`)
+	querySecret   = regexp.MustCompile(`(?i)([?&](?:signature|sig|x-amz-signature|x-goog-signature|password|passwd|token|secret|api[_-]?key|access[_-]?key|client[_-]?secret|owndock[._-]?telemetry[._-]?proof)=)[^&\s]+`)
 	urlUserInfo   = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)[^/@\s]+@`)
 	privateKey    = regexp.MustCompile(`(?s)-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----.*?-----END (?:[A-Z0-9 ]+ )?PRIVATE KEY-----`)
 	cookie        = regexp.MustCompile(`(?i)((?:set-)?cookie\s*[:=]\s*)[^\r\n]+`)
