@@ -138,7 +138,7 @@ jobs:
           test "$(docker info --format '{{.OSType}}')" = linux
           test "$(docker info --format '{{.Architecture}}')" = "${{ matrix.machine }}"
           docker info --format \
-            'docker={{.ServerVersion}} os={{.OSType}} arch={{.Architecture}} cgroup={{.CgroupVersion}} storage={{.Driver}}'
+            'kernel={{.KernelVersion}} docker={{.ServerVersion}} os={{.OSType}} arch={{.Architecture}} cgroup={{.CgroupVersion}} storage={{.Driver}}'
       - run: make test-community-integration
 
   agent-systemd:
@@ -151,6 +151,17 @@ jobs:
         with:
           go-version: 1.26.12
           cache: true
+      - name: Install the tested Docker Engine on the hosted runner
+        shell: bash
+        run: |
+          if [[ "$(docker info --format '{{.ServerVersion}}')" != 29.6.1 ]]; then
+            # GitHub-hosted Ubuntu runners ship a moving Engine version.
+            test "${{ runner.environment }}" = github-hosted
+            sudo apt-get update -qq
+            sudo apt-get install -y --allow-downgrades docker-ce=5:29.6.1-1~ubuntu.24.04~noble docker-ce-cli=5:29.6.1-1~ubuntu.24.04~noble
+            sudo systemctl restart docker
+          fi
+          test "$(docker info --format '{{.ServerVersion}}')" = 29.6.1
       - run: make test-agent-systemd
       - run: make test-agent-enrollment-process
 
@@ -222,5 +233,5 @@ jobs:
           echo "cgroup=v2 ($(tr '\n' ' ' </sys/fs/cgroup/cgroup.controllers))"
           echo "workspace_fs=$(findmnt --noheadings --output FSTYPE --target . | xargs)"
           echo "tmp_fs=$(findmnt --noheadings --output FSTYPE --target /tmp | xargs)"
-          docker info --format 'docker={{.ServerVersion}} os={{.OSType}} arch={{.Architecture}} cgroup={{.CgroupVersion}} storage={{.Driver}}'
+          docker info --format 'kernel={{.KernelVersion}} docker={{.ServerVersion}} os={{.OSType}} arch={{.Architecture}} cgroup={{.CgroupVersion}} storage={{.Driver}}'
       - run: make test-build-security

@@ -30,9 +30,9 @@ jobs:
           go-version: 1.26.12
           cache: true
       - name: Start fixed private Sigstore stack
-        uses: sigstore/scaffolding/actions/setup@5444af42e303f5ceb37e077637f953133a4eba7c # v0.7.37
+        uses: sigstore/scaffolding/actions/setup@0908404cc0fe5a89d406a27069ad01142e67f261 # v0.7.45
         with:
-          version: v0.7.37
+          version: v0.7.45
           k8s-version: v1.35.x
           registry-name: registry.local
           registry-port: "5000"

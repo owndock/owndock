@@ -109,6 +109,18 @@ func TestCaddyGatewayPrivateProbeUsesHostTLSAndExactMarker(t *testing.T) {
 	if err := gateway.Probe(t.Context(), command); !errors.Is(err, ErrIngressBackendUnhealthy) {
 		t.Fatalf("unmarked response error = %v", err)
 	}
+	attempts = 0
+	gateway.probeClient = &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+		attempts++
+		if attempts == 1 {
+			return &http.Response{StatusCode: http.StatusBadGateway, Header: make(http.Header), Body: http.NoBody}, nil
+		}
+		<-req.Context().Done()
+		return nil, req.Context().Err()
+	})}
+	if err := gateway.Probe(t.Context(), command); attempts < 2 || !errors.Is(err, ErrIngressBackendUnhealthy) {
+		t.Fatalf("retry deadline after unmarked response = attempts %d error %v", attempts, err)
+	}
 }
 
 func TestCaddyGatewayPrivateProbeClassifiesTLSAndListenerFailures(t *testing.T) {

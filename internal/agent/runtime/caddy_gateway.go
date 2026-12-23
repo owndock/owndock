@@ -164,6 +164,7 @@ func (g *CaddyGateway) Probe(ctx context.Context, command agentprotocol.IngressC
 			scheme, port = "https", caddyPublicHTTPSPort
 		}
 		token := caddyProbeToken(command.ConfigDigest, route.RouteID)
+		responded := false
 		for {
 			request, err := http.NewRequestWithContext(probeContext, http.MethodGet,
 				fmt.Sprintf("%s://%s:%d/", scheme, route.Hostname, port), nil)
@@ -173,8 +174,14 @@ func (g *CaddyGateway) Probe(ctx context.Context, command agentprotocol.IngressC
 			request.Header.Set(caddyProbeHeader, token)
 			response, err := g.probeClient.Do(request)
 			if err != nil {
+				// A retry can cross the deadline after Caddy already responded
+				// without the expected backend marker.
+				if responded && ctx.Err() == nil && errors.Is(probeContext.Err(), context.DeadlineExceeded) {
+					return ErrIngressBackendUnhealthy
+				}
 				return classifyCaddyProbeError(probeContext, route, err)
 			}
+			responded = true
 			if command.Strategy != "" && (response.StatusCode < 200 || response.StatusCode >= 400) {
 				response.Body.Close()
 				return ErrIngressBackendUnhealthy

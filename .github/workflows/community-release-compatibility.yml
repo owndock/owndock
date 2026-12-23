@@ -55,7 +55,7 @@ jobs:
           test "$(awk -F= '$1 == "VERSION_ID" { gsub(/"/, "", $2); print $2 }' /etc/os-release)" = 24.04
           if [[ "$(docker info --format '{{.ServerVersion}}')" != 29.6.1 ]]; then
             # GitHub-hosted Ubuntu runners ship a moving Engine version.
-            test "$RUNNER_ENVIRONMENT" = github-hosted
+            test "${{ runner.environment }}" = github-hosted
             sudo apt-get update -qq
             sudo apt-get install -y --allow-downgrades docker-ce=5:29.6.1-1~ubuntu.24.04~noble docker-ce-cli=5:29.6.1-1~ubuntu.24.04~noble
             sudo systemctl restart docker
