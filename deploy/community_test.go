@@ -95,7 +95,7 @@ func TestCommunityPreflightEnforcesInitialSupportBaseline(t *testing.T) {
 	for _, required := range []string{
 		"Ubuntu Server 24.04 LTS is required",
 		`[ -d /run/systemd/system ]`,
-		`[ -s /sys/fs/cgroup/cgroup.controllers ]`,
+		`grep -q "[^[:space:]]" /sys/fs/cgroup/cgroup.controllers`,
 		`[ -S /var/run/docker.sock ] && [ ! -L /var/run/docker.sock ]`,
 		`[ "$docker_engine" = 29.6.1 ]`,
 		`[ "$docker_cgroup" = 2 ]`,

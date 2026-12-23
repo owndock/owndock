@@ -259,7 +259,7 @@ jobs:
           test "$(uname -s)" = Linux
           test "$(uname -m)" = "${{ matrix.machine }}"
           test -d /run/systemd/system
-          test -s /sys/fs/cgroup/cgroup.controllers
+          grep -q "[^[:space:]]" /sys/fs/cgroup/cgroup.controllers
           test "$(awk -F= '$1 == "ID" { gsub(/"/, "", $2); print $2 }' /etc/os-release)" = ubuntu
           test "$(awk -F= '$1 == "VERSION_ID" { gsub(/"/, "", $2); print $2 }' /etc/os-release)" = 24.04
           if [[ "$(docker info --format '{{.ServerVersion}}')" != 29.6.1 ]]; then

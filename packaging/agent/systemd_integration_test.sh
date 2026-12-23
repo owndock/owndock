@@ -14,7 +14,7 @@ fixture=$1
     fail "this test requires Ubuntu"
 [ "$(awk -F= '$1 == "VERSION_ID" { gsub(/\"/, "", $2); print $2 }' /etc/os-release)" = 24.04 ] || \
     fail "this test requires Ubuntu 24.04"
-[ -s /sys/fs/cgroup/cgroup.controllers ] || fail "this test requires cgroup v2"
+grep -q "[^[:space:]]" /sys/fs/cgroup/cgroup.controllers || fail "this test requires cgroup v2"
 [ -f "$fixture" ] && [ ! -L "$fixture" ] && [ -x "$fixture" ] || \
     fail "fixture must be an executable regular file"
 command -v systemctl >/dev/null 2>&1 || fail "systemctl is unavailable"

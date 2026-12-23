@@ -20,7 +20,7 @@ os_version=$(awk -F= '$1 == "VERSION_ID" { gsub(/"/, "", $2); print $2 }' /etc/o
 [ "$os_id" = ubuntu ] && [ "$os_version" = 24.04 ] || \
     fail "Ubuntu Server 24.04 LTS is required"
 [ -d /run/systemd/system ] || fail "a running systemd system instance is required"
-[ -s /sys/fs/cgroup/cgroup.controllers ] || fail "cgroup v2 is required"
+grep -q "[^[:space:]]" /sys/fs/cgroup/cgroup.controllers || fail "cgroup v2 is required"
 [ -x /usr/bin/docker ] && [ ! -L /usr/bin/docker ] || \
     fail "Docker CLI must be a regular executable at /usr/bin/docker"
 [ -S /var/run/docker.sock ] && [ ! -L /var/run/docker.sock ] || \

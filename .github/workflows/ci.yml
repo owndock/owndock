@@ -134,7 +134,7 @@ jobs:
           set -euo pipefail
           test "$(uname -s)" = Linux
           test "$(uname -m)" = "${{ matrix.machine }}"
-          test -s /sys/fs/cgroup/cgroup.controllers
+          grep -q "[^[:space:]]" /sys/fs/cgroup/cgroup.controllers
           test "$(docker info --format '{{.OSType}}')" = linux
           test "$(docker info --format '{{.Architecture}}')" = "${{ matrix.machine }}"
           docker info --format \
@@ -215,7 +215,7 @@ jobs:
           test "$(uname -s)" = "Linux"
           test "$(uname -m)" = "${{ matrix.machine }}"
           test "$(go env GOARCH)" = "${{ matrix.goarch }}"
-          test -s /sys/fs/cgroup/cgroup.controllers
+          grep -q "[^[:space:]]" /sys/fs/cgroup/cgroup.controllers
           echo "kernel=$(uname -r)"
           echo "machine=$(uname -m)"
           echo "goarch=$(go env GOARCH)"

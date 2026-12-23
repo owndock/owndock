@@ -514,7 +514,7 @@ func TestLoadCommunityDeploymentConfig(t *testing.T) {
 }
 
 func TestLoadLocalDevelopmentConfig(t *testing.T) {
-	path := filepath.Join("..", "..", "..", "configs", "local-dev.yaml")
+	path := filepath.Join("..", "..", "..", "configs", "local-dev.example.yaml")
 	cfg, err := Load(path)
 	if err != nil {
 		t.Fatalf("Load() error = %v", err)
