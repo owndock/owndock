@@ -127,7 +127,13 @@ compose config --quiet
 if [ "$mode" = upgrade ];then
  [ -n "$(compose ps -q server)" ] || fail 'existing server must be running'
  mkdir -p "$state/backups"
- archive="$state/backups/$(date -u +%Y%m%dT%H%M%SZ).archive.gz"
+ stamp=$(date -u +%Y%m%dT%H%M%SZ)
+ archive="$state/backups/$stamp.archive.gz"
+ suffix=0
+ while [ -e "$archive" ] || [ -e "$archive.sha256" ];do
+  suffix=$((suffix+1))
+  archive="$state/backups/$stamp-$suffix.archive.gz"
+ done
  if [ -s "$state/active-base" ] && [ "$(cat "$state/profile")" = "$profile" ];then
   fingerprint >"$state/schema.before"
   grep -q '^\[{' "$state/schema.before" || fail 'missing migration metadata'

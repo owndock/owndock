@@ -81,7 +81,19 @@ try:
     after = api("ops-center")
     assert after["settings"] == s["settings"] and after["jobs"] == s["jobs"]
     archive, = (root / "backups").glob("*.archive.gz")
-    assert hashlib.sha256(archive.read_bytes()).hexdigest() == Path(str(archive)+".sha256").read_text().split()[0]
-    print("Install, conflict, retention, restore, upgrade and checksum passed")
+    first_hash = hashlib.sha256(archive.read_bytes()).hexdigest()
+    subprocess.run([ctl, "upgrade", root, first], env=env, check=True)
+    token = ""
+    token = api("auth/login", account)["access_token"]
+    after = api("ops-center")
+    assert after["settings"] == s["settings"] and after["jobs"] == s["jobs"]
+    assert (root / "current").read_text().strip() == first
+    archives = list((root / "backups").glob("*.archive.gz"))
+    assert len(archives) == 2 and archive in archives
+    assert hashlib.sha256(archive.read_bytes()).hexdigest() == first_hash
+    for backup in archives:
+        digest = hashlib.sha256(backup.read_bytes()).hexdigest()
+        assert digest == Path(str(backup) + ".sha256").read_text().split()[0]
+    print("Install, conflict, retention, restore, upgrade, rollback, checksums and login passed")
 finally:
     subprocess.run(["docker", "stop", *[project+"-"+service+"-1" for service in ("ops","server","mongodb")]], check=True)

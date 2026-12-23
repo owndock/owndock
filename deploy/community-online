@@ -27,7 +27,7 @@ CHECK
 tmp=$(mktemp -d)
 web_container=''
 cleanup(){
- if [ -n "$web_container" ];then docker rm "$web_container" >/dev/null || :;fi
+ if [ -n "$web_container" ];then docker rm --volumes "$web_container" >/dev/null || :;fi
  rm -rf -- "$tmp"
 }
 trap cleanup EXIT
@@ -83,7 +83,7 @@ def files(root, image=False):
 if files(pathlib.Path(sys.argv[1])) != files(pathlib.Path(sys.argv[2]), image=True):
     sys.exit("Web bundle differs from the signed image")
 COMPARE
-docker rm "$web_container" >/dev/null
+docker rm --volumes "$web_container" >/dev/null
 web_container=''
 if [ "$(cat "$state/profile")" = full ];then
  OWNDOCK_BUILD_WORKER_IMAGE=$(resolve owndock-build-worker)
