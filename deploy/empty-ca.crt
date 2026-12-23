@@ -1,0 +1,1 @@
+# Use system trust roots unless ca.crt is configured.

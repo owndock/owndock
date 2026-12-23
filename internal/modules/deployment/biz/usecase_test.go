@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/owndock/owndock/internal/shared/runtimeidentity"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/owndock/owndock/internal/modules/deployment/biz"
 	"github.com/owndock/owndock/internal/modules/deployment/data"
 	sharedaudit "github.com/owndock/owndock/internal/shared/audit"
+	"github.com/owndock/owndock/internal/shared/rollout"
 	"github.com/owndock/owndock/internal/shared/security"
 	"github.com/owndock/owndock/internal/shared/transaction"
 )
@@ -221,6 +223,7 @@ func TestCreateAutomaticIsDevelopmentOnlyAuditedAndIdempotent(t *testing.T) {
 		WithFormalSecurity(transaction.Passthrough{}, audits).
 		WithAdmissionEvaluator(allowAdmission{})
 	input := biz.AutomaticDeploymentInput{
+		Bindings:       runtimeidentity.Bindings{Volumes: []runtimeidentity.VolumeMount{{Volume: "one", Path: "/data/a"}, {Volume: "two", Path: "/mnt/b", ReadOnly: true}}, Networks: []string{"front", "back"}},
 		OrganizationID: "organization-1", ProjectID: "project-1",
 		ReleaseID: "release-1", ApplicationID: "application-1",
 		EnvironmentID: "development-1", RuntimeTargetID: "target-1",
@@ -243,6 +246,13 @@ func TestCreateAutomaticIsDevelopmentOnlyAuditedAndIdempotent(t *testing.T) {
 		audits.events[0].Action != biz.AuditActionAutomatic ||
 		audits.events[0].ActorID != "system:auto-deployment" {
 		t.Fatalf("automatic references/audit = %d/%+v", references.calls, audits.events)
+	}
+	if !first.Bindings.Equal(input.Bindings) {
+		t.Fatal("automatic deployment lost resource bindings")
+	}
+	input.Bindings.Networks[1] = "other"
+	if _, err := useCase.CreateAutomatic(t.Context(), input); !errors.Is(err, biz.ErrIdempotencyMismatch) {
+		t.Fatalf("changed resource replay: %v", err)
 	}
 	references.automaticErr = biz.ErrAutomaticDeploymentNotAllowed
 	input.ArtifactID = "artifact-2"
@@ -417,5 +427,95 @@ func TestRollbackRequiresMaintainerAndPreviouslySuccessfulRelease(t *testing.T) 
 		t.Context(), maintainer, "project", source.ID, "release-old", "rollback-key", "trace",
 	); err != biz.ErrRollbackNotSucceeded {
 		t.Fatalf("unsuccessful release rollback error = %v", err)
+	}
+}
+
+func TestProductionReview(t *testing.T) {
+	for _, approve := range []bool{true, false} {
+		repo := data.NewMemoryRepository()
+		audits := &auditProbe{}
+		n := 0
+		now := time.Now()
+		u := biz.NewUseCase(repo, func() (string, error) { n++; return fmt.Sprint(n), nil }, func() time.Time { return now }).WithFormalReferences(&referenceProbe{}).WithFormalSecurity(transaction.Passthrough{}, audits).WithAdmissionEvaluator(&changingAdmission{})
+		p := security.Principal{UserID: "alice", OrganizationID: "org", SessionID: "one", Role: security.RoleMaintainer}
+		item, err := u.CreateFormal(t.Context(), p, "project", "release", "app", "env", "target", "key", "trace")
+		if err != nil || item.Status != biz.StatusPendingApproval || item.RequestedBy != "alice" {
+			t.Fatalf("create %v %s", err, item.Status)
+		}
+		claim := biz.Claim{WorkerID: "worker", Now: now, ExpiresAt: now.Add(time.Minute)}
+		if _, ok, e := repo.ClaimNext(t.Context(), claim); ok || e != nil {
+			t.Fatalf("leased before approval %v", e)
+		}
+		review := func() (biz.Deployment, error) {
+			return u.ReviewFormal(t.Context(), p, "project", item.ID, approve, "trace")
+		}
+		if _, e := review(); !errors.Is(e, security.ErrForbidden) {
+			t.Fatalf("self review %v", e)
+		}
+		p.UserID = "bob"
+		p.Role = security.RoleDeveloper
+		if _, e := review(); !errors.Is(e, security.ErrForbidden) {
+			t.Fatalf("developer review %v", e)
+		}
+		p.Role = security.RoleMaintainer
+		result, e := review()
+		if e != nil || result.ReviewedBy != "bob" || len(audits.events) != 2 {
+			t.Fatalf("review %v %v", e, result)
+		}
+		if _, e = review(); !errors.Is(e, biz.ErrInvalidTransition) {
+			t.Fatalf("repeat %v", e)
+		}
+		if _, ok, e := repo.ClaimNext(t.Context(), claim); ok != approve || e != nil {
+			t.Fatalf("claim %v %v", ok, e)
+		}
+		if approve && item.Admission.EvaluationDigest == result.Admission.EvaluationDigest {
+			t.Fatal("missing re-evaluation")
+		}
+		if !approve && result.Status != biz.StatusCanceled {
+			t.Fatal("not canceled")
+		}
+	}
+}
+
+func TestWatchRollbackFencingApprovalAndReplay(t *testing.T) {
+	for _, stale := range []bool{false, true} {
+		repo := data.NewMemoryRepository()
+		audits := &auditProbe{}
+		seq := 0
+		u := biz.NewUseCase(repo, func() (string, error) { seq++; return fmt.Sprintf("generated-%d", seq), nil }, time.Now).WithFormalReferences(&referenceProbe{}).WithFormalSecurity(transaction.Passthrough{}, audits).WithAdmissionEvaluator(&changingAdmission{})
+		add := func(id string) biz.Deployment {
+			d, err := biz.NewFormal(id, "project", id, "app", "env", "target", id, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			d.OrganizationID = "org"
+			d.Status = biz.StatusSucceeded
+			d.Strategy = "canary"
+			d.Rollout = rollout.Policy{Watch: true, ErrorBPS: 150, Seconds: 60, Minimum: 10}
+			d, err = repo.Create(t.Context(), d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return d
+		}
+		add("stable")
+		current := add("candidate")
+		if stale {
+			add("newer")
+		}
+		item, err := u.RollbackWatched(t.Context(), current, "stable")
+		if stale {
+			if !errors.Is(err, biz.ErrStaleExecution) || len(audits.events) != 0 {
+				t.Fatal(err, audits.events)
+			}
+			continue
+		}
+		if err != nil || item.Status != biz.StatusPendingApproval || item.Rollout.Watch || item.Operation != biz.OperationRollback || item.RequestedBy != "system:rollout-monitor" {
+			t.Fatal(item, err)
+		}
+		again, err := u.RollbackWatched(t.Context(), current, "stable")
+		if err != nil || again.ID != item.ID || len(audits.events) != 1 {
+			t.Fatal(again, err, audits.events)
+		}
 	}
 }

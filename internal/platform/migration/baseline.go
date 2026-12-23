@@ -22,13 +22,25 @@ func createInitialOwnDockSchema(ctx context.Context, database *mongo.Database) e
 			return fmt.Errorf("initial OwnDock schema requires an empty database")
 		}
 	}
-	steps := []struct {
-		name string
-		up   func(context.Context, *mongo.Database) error
-	}{
+	for _, step := range baselineSteps() {
+		if err := step.up(ctx, database); err != nil {
+			return fmt.Errorf("create initial OwnDock %s indexes: %w", step.name, err)
+		}
+	}
+	return nil
+}
+
+type schemaStep struct {
+	name string
+	up   func(context.Context, *mongo.Database) error
+}
+
+func baselineSteps() []schemaStep {
+	return []schemaStep{
 		{"product", createBaselineProductIndexes},
 		{"deployment rollback", indexDeploymentRollbackLookup},
 		{"registry credentials", indexRegistryCredentials},
+		{"internal registry grants", indexInternalRegistryGrants},
 		{"managed hosts", indexManagedHostsAndTargetConnections},
 		{"agent identity", indexAgentEnrollmentAndIdentity},
 		{"login attempts", indexLoginAttemptExpiry},
@@ -59,6 +71,10 @@ func createInitialOwnDockSchema(ctx context.Context, database *mongo.Database) e
 		{"vulnerability observations", indexVulnerabilityObservations},
 		{"vulnerability waivers", indexVulnerabilityWaivers},
 		{"deployment policies", indexDeploymentPolicies},
+		{"alert rules and incidents", indexAlertRulesAndIncidents},
+		{"service level objectives", indexServiceLevelObjectives},
+		{"diagnostic jobs", indexDiagnosticJobs},
+		{"log exports", indexLogExports},
 		{"runtime target retirements", scheduleRuntimeTargetRetirements},
 		{"runtime target sessions", indexRuntimeTargetTerminalConvergence},
 		{"resource retirements", createBaselineResourceRetirementIndexes},
@@ -67,12 +83,21 @@ func createInitialOwnDockSchema(ctx context.Context, database *mongo.Database) e
 		{"application artifacts", indexApplicationArtifactReleaseRetirement},
 		{"vulnerability rescans", createBaselineVulnerabilityRescanIndexes},
 	}
-	for _, step := range steps {
-		if err := step.up(ctx, database); err != nil {
-			return fmt.Errorf("create initial OwnDock %s indexes: %w", step.name, err)
-		}
+}
+
+func indexLogExports(ctx context.Context, database *mongo.Database) error {
+	if _, err := database.Collection("log_export_jobs").Indexes().CreateMany(ctx, []mongo.IndexModel{
+		{Keys: bson.D{{Key: "status", Value: 1}, {Key: "next_attempt_at", Value: 1}, {Key: "lease.expires_at", Value: 1}, {Key: "created_at", Value: 1}, {Key: "_id", Value: 1}}, Options: options.Index().SetName("idx_log_export_claim")},
+		{Keys: bson.D{{Key: "organization_id", Value: 1}, {Key: "project_id", Value: 1}, {Key: "created_at", Value: -1}, {Key: "_id", Value: -1}}, Options: options.Index().SetName("idx_log_export_scope_created")},
+		{Keys: bson.D{{Key: "expires_at", Value: 1}}, Options: options.Index().SetName("ttl_log_export_expiry").SetExpireAfterSeconds(0)},
+	}); err != nil {
+		return err
 	}
-	return nil
+	_, err := database.Collection("log_export_chunks").Indexes().CreateMany(ctx, []mongo.IndexModel{
+		{Keys: bson.D{{Key: "organization_id", Value: 1}, {Key: "export_id", Value: 1}, {Key: "sequence", Value: 1}}, Options: options.Index().SetName("idx_log_export_chunk_read")},
+		{Keys: bson.D{{Key: "expires_at", Value: 1}}, Options: options.Index().SetName("ttl_log_export_chunk_expiry").SetExpireAfterSeconds(0)},
+	})
+	return err
 }
 
 func createBaselineProductIndexes(ctx context.Context, database *mongo.Database) error {
@@ -128,6 +153,11 @@ func createBaselineProductIndexes(ctx context.Context, database *mongo.Database)
 		},
 		"audit_events": {
 			{Keys: bson.D{{Key: "organization_id", Value: 1}, {Key: "project_id", Value: 1}, {Key: "created_at", Value: -1}}, Options: options.Index().SetName("idx_audit_scope_created")},
+			{Keys: bson.D{{Key: "organization_id", Value: 1}, {Key: "project_id", Value: 1}, {Key: "created_at", Value: -1}, {Key: "_id", Value: -1}}, Options: options.Index().SetName("idx_audit_cursor")},
+			{Keys: bson.D{{Key: "organization_id", Value: 1}, {Key: "project_id", Value: 1}, {Key: "actor_id", Value: 1}, {Key: "created_at", Value: -1}, {Key: "_id", Value: -1}}, Options: options.Index().SetName("idx_audit_actor_cursor")},
+			{Keys: bson.D{{Key: "organization_id", Value: 1}, {Key: "project_id", Value: 1}, {Key: "action", Value: 1}, {Key: "resource_type", Value: 1}, {Key: "created_at", Value: -1}, {Key: "_id", Value: -1}}, Options: options.Index().SetName("idx_audit_action_cursor")},
+			{Keys: bson.D{{Key: "organization_id", Value: 1}, {Key: "project_id", Value: 1}, {Key: "resource_type", Value: 1}, {Key: "resource_id", Value: 1}, {Key: "created_at", Value: -1}, {Key: "_id", Value: -1}}, Options: options.Index().SetName("idx_audit_resource_cursor")},
+			{Keys: bson.D{{Key: "organization_id", Value: 1}, {Key: "request_id", Value: 1}, {Key: "created_at", Value: -1}}, Options: options.Index().SetName("idx_audit_request")},
 		},
 	}
 	collections := make([]string, 0, len(indexes))
@@ -147,6 +177,7 @@ func createBaselineInventoryCurrentIndexes(ctx context.Context, database *mongo.
 	if _, err := database.Collection("runtime_inventory_current").Indexes().CreateMany(ctx, []mongo.IndexModel{
 		uniqueIndex("uniq_runtime_inventory_current_resource", bson.D{{Key: "runtime_target_id", Value: 1}, {Key: "kind", Value: 1}, {Key: "runtime_id", Value: 1}}),
 		{Keys: bson.D{{Key: "organization_id", Value: 1}, {Key: "runtime_target_id", Value: 1}, {Key: "presence", Value: 1}, {Key: "kind", Value: 1}, {Key: "name", Value: 1}, {Key: "runtime_id", Value: 1}}, Options: options.Index().SetName("idx_runtime_inventory_current_state")},
+		{Keys: bson.D{{Key: "organization_id", Value: 1}, {Key: "project_id", Value: 1}, {Key: "managed", Value: 1}, {Key: "kind", Value: 1}, {Key: "presence", Value: 1}, {Key: "container.state", Value: 1}, {Key: "container.health", Value: 1}}, Options: options.Index().SetName("idx_runtime_inventory_organization_summary")},
 		{Keys: bson.D{{Key: "expires_at", Value: 1}}, Options: options.Index().SetName("ttl_runtime_inventory_current_absent").SetExpireAfterSeconds(0)},
 	}); err != nil {
 		return err

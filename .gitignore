@@ -32,8 +32,12 @@ Thumbs.db
 *.log
 bin/
 dist/
+deploy/registry/secrets/
 
 # Develop tools
 .vscode/
 .idea/
 *.swp
+
+# Machine-specific development configuration
+/configs/local-dev.yaml

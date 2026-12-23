@@ -230,3 +230,15 @@ func writeRotationTLSFiles(
 
 var _ http.RoundTripper = (*rotationRoundTripper)(nil)
 var _ ReconnectRequester = (*reconnectRequesterStub)(nil)
+
+func TestRotationDelayWithShortLivedIssuer(t *testing.T) {
+	now := time.Unix(100, 0)
+	leaf := &x509.Certificate{NotBefore: now, NotAfter: now.Add(48 * time.Hour)}
+	for _, tc := range []struct{ age, window, want time.Duration }{
+		{0, 168, 24}, {0, 48, 24}, {0, 2, 46}, {25, 168, -1}, {47, 2, -1},
+	} {
+		if got := rotationDelay(leaf, now.Add(tc.age*time.Hour), tc.window*time.Hour); got != tc.want*time.Hour {
+			t.Errorf("age %d, window %d: got %s", tc.age, tc.window, got)
+		}
+	}
+}

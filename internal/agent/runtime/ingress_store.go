@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/owndock/owndock/internal/shared/rollout"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -382,6 +383,8 @@ type ingressStoreDocument struct {
 }
 
 type ingressConfigDocument struct {
+	Strategy      string                 `json:"strategy,omitempty"`
+	Rollout       rollout.Policy         `json:"rollout,omitzero"`
 	HostRevision  uint64                 `json:"host_revision"`
 	ConfigDigest  string                 `json:"config_digest"`
 	Routes        []ingressRouteDocument `json:"routes"`
@@ -404,7 +407,7 @@ func ingressConfigDocumentFromDomain(value *agentprotocol.IngressCommand) *ingre
 	if value == nil {
 		return nil
 	}
-	document := &ingressConfigDocument{HostRevision: value.HostRevision,
+	document := &ingressConfigDocument{Strategy: value.Strategy, Rollout: value.Rollout, HostRevision: value.HostRevision,
 		ConfigDigest: value.ConfigDigest, Routes: make([]ingressRouteDocument, len(value.Routes)),
 		ProbeRouteIDs: append([]string(nil), value.ProbeRouteIDs...)}
 	for index, route := range value.Routes {
@@ -421,7 +424,7 @@ func (d *ingressConfigDocument) domain() (*agentprotocol.IngressCommand, error) 
 	if d == nil {
 		return nil, nil
 	}
-	command := &agentprotocol.IngressCommand{HostRevision: d.HostRevision,
+	command := &agentprotocol.IngressCommand{Strategy: d.Strategy, Rollout: d.Rollout, HostRevision: d.HostRevision,
 		ConfigDigest: d.ConfigDigest, Routes: make([]agentprotocol.IngressRoute, len(d.Routes)),
 		ProbeRouteIDs: append([]string(nil), d.ProbeRouteIDs...)}
 	for index, route := range d.Routes {

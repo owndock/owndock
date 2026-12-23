@@ -3,6 +3,7 @@ package biz
 import (
 	"context"
 	"errors"
+	"github.com/owndock/owndock/internal/shared/rollout"
 	"maps"
 	"strings"
 )
@@ -17,6 +18,8 @@ var (
 // Deployment worker and the route controller. Runtime execution fencing is
 // retained so the exact activated container can be retired after route commit.
 type CutoverRequest struct {
+	Strategy        string
+	Rollout         rollout.Policy
 	OrganizationID  string
 	ProjectID       string
 	ApplicationID   string
@@ -40,7 +43,7 @@ func (r CutoverRequest) Validate() error {
 			return ErrCutoverUnavailable
 		}
 	}
-	if r.FencingToken == 0 || r.CutoverSequence == 0 || len(r.Ports) > 16 {
+	if !r.Rollout.Valid(r.Strategy) || r.FencingToken == 0 || r.CutoverSequence == 0 || len(r.Ports) > 16 {
 		return ErrCutoverUnavailable
 	}
 	for name, port := range r.Ports {
@@ -56,7 +59,7 @@ func (r CutoverRequest) Validate() error {
 // compared: a replacement Worker lease authorizes replay of the transaction
 // originally allocated by its predecessor.
 func (r CutoverRequest) SameCutover(other CutoverRequest) bool {
-	return r.OrganizationID == other.OrganizationID &&
+	return r.Rollout == other.Rollout && r.Strategy == other.Strategy && r.OrganizationID == other.OrganizationID &&
 		r.ProjectID == other.ProjectID &&
 		r.ApplicationID == other.ApplicationID &&
 		r.EnvironmentID == other.EnvironmentID &&
@@ -91,6 +94,7 @@ type CutoverStore interface {
 type CutoverCoordinator struct {
 	store   CutoverStore
 	gateway Gateway
+	metrics RolloutMetrics
 }
 
 func NewCutoverCoordinator(store CutoverStore, gateway Gateway) (*CutoverCoordinator, error) {
@@ -133,7 +137,7 @@ func (c *CutoverCoordinator) Prepare(ctx context.Context, deploymentID string) e
 	if !exists || transaction.ControlPlaneCommitted {
 		return ErrCutoverConflict
 	}
-	observation, err := c.gateway.Prepare(ctx, transaction.Desired)
+	observation, err := c.prepareStages(ctx, transaction)
 	if err != nil {
 		// The Agent prepare path already restores its committed config on a
 		// deterministic load/probe failure. Abort is still issued because a

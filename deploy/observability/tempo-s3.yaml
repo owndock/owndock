@@ -1,0 +1,37 @@
+auth_enabled: true
+
+server:
+  http_listen_port: 3200
+
+distributor:
+  receivers:
+    otlp:
+      protocols:
+        http:
+          endpoint: 0.0.0.0:4318
+
+ingester:
+  max_block_duration: 5m
+
+compactor:
+  compaction:
+    block_retention: ${OWNDOCK_TRACES_RETENTION}
+
+storage:
+  trace:
+    backend: s3
+    wal:
+      path: /var/lib/tempo/wal
+    s3:
+      endpoint: ${OWNDOCK_S3_ENDPOINT}
+      bucket: ${OWNDOCK_TEMPO_S3_BUCKET}
+      region: ${OWNDOCK_S3_REGION}
+      insecure: false
+      forcepathstyle: ${OWNDOCK_S3_FORCE_PATH_STYLE}
+      tls_insecure_skip_verify: false
+      tls_min_version: VersionTLS13
+      sse:
+        type: SSE-S3
+
+usage_report:
+  reporting_enabled: false

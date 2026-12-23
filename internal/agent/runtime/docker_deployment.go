@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	cerrdefs "github.com/containerd/errdefs"
@@ -15,15 +16,20 @@ import (
 
 	"github.com/owndock/owndock/internal/shared/agentprotocol"
 	"github.com/owndock/owndock/internal/shared/runtimeidentity"
+	"github.com/owndock/owndock/internal/shared/telemetryidentity"
 )
 
 const (
 	deploymentLabel      = runtimeidentity.DeploymentIDLabel
 	fencingLabel         = runtimeidentity.FencingTokenLabel
 	cutoverSequenceLabel = runtimeidentity.CutoverSequenceLabel
+	organizationLabel    = runtimeidentity.OrganizationIDLabel
 	projectLabel         = runtimeidentity.ProjectIDLabel
 	applicationLabel     = runtimeidentity.ApplicationIDLabel
 	environmentLabel     = runtimeidentity.EnvironmentIDLabel
+	releaseLabel         = runtimeidentity.ReleaseIDLabel
+	runtimeTargetLabel   = runtimeidentity.RuntimeTargetIDLabel
+	managedHostLabel     = runtimeidentity.ManagedHostIDLabel
 )
 
 type dockerDeploymentEngine interface {
@@ -234,10 +240,11 @@ func (e *DockerExecutor) stageDeployment(
 		return deploymentError("runtime_error", err)
 	}
 	if candidateID == "" {
-		created, createError := engine.ContainerCreate(
-			ctx,
-			dockerCreateOptions(deployment, candidateName),
-		)
+		opts := dockerCreateOptions(deployment, candidateName)
+		if !attachResources(ctx, engine, deployment, &opts) {
+			return deploymentError("runtime_conflict", nil)
+		}
+		created, createError := engine.ContainerCreate(ctx, opts)
 		if createError != nil {
 			return deploymentError("runtime_error", createError)
 		}
@@ -622,7 +629,7 @@ func dockerCreateOptions(
 		)] = struct{}{}
 	}
 	config := &container.Config{
-		Env:          append([]string(nil), deployment.Environment...),
+		Env:          traceEnvironment(deployment),
 		ExposedPorts: exposedPorts,
 		Labels: map[string]string{
 			deploymentLabel: deployment.DeploymentID,
@@ -631,9 +638,13 @@ func dockerCreateOptions(
 				deployment.CutoverSequence,
 				10,
 			),
-			projectLabel:     deployment.ProjectID,
-			applicationLabel: deployment.ApplicationID,
-			environmentLabel: deployment.EnvironmentID,
+			organizationLabel:  deployment.OrganizationID,
+			projectLabel:       deployment.ProjectID,
+			releaseLabel:       deployment.ReleaseID,
+			applicationLabel:   deployment.ApplicationID,
+			environmentLabel:   deployment.EnvironmentID,
+			runtimeTargetLabel: deployment.RuntimeTargetID,
+			managedHostLabel:   deployment.ManagedHostID,
 		},
 	}
 	if health := deployment.RuntimeSpec.HealthCheck; health != nil {
@@ -671,6 +682,42 @@ func dockerCreateOptions(
 		}}
 	}
 	return options
+}
+
+func traceEnvironment(deployment agentprotocol.DeploymentCommand) []string {
+	environment := make([]string, 0, len(deployment.Environment)+3)
+	telemetryProof := ""
+	hasOTLPEndpoint := false
+	hasOTLPProtocol := false
+	for _, value := range deployment.Environment {
+		if strings.HasPrefix(value, telemetryidentity.EnvironmentVariable+"=") {
+			telemetryProof = strings.TrimPrefix(value, telemetryidentity.EnvironmentVariable+"=")
+		} else if !strings.HasPrefix(value, "OTEL_RESOURCE_ATTRIBUTES=") {
+			environment = append(environment, value)
+			hasOTLPEndpoint = hasOTLPEndpoint || strings.HasPrefix(value, "OTEL_EXPORTER_OTLP_ENDPOINT=")
+			hasOTLPProtocol = hasOTLPProtocol || strings.HasPrefix(value, "OTEL_EXPORTER_OTLP_PROTOCOL=")
+		}
+	}
+	attributes := []string{
+		"owndock.organization.id=" + deployment.OrganizationID,
+		"owndock.project.id=" + deployment.ProjectID,
+		"service.name=" + deployment.ApplicationID,
+		"deployment.environment.name=" + deployment.EnvironmentID,
+		"owndock.release.id=" + deployment.ReleaseID,
+		"owndock.deployment.id=" + deployment.DeploymentID,
+		"owndock.runtime_target.id=" + deployment.RuntimeTargetID,
+		"owndock.managed_host.id=" + deployment.ManagedHostID,
+	}
+	if telemetryProof != "" {
+		attributes = append(attributes, "owndock.telemetry.proof="+telemetryProof)
+	}
+	if deployment.ManagedIngress && !hasOTLPEndpoint {
+		environment = append(environment, "OTEL_EXPORTER_OTLP_ENDPOINT=http://owndock-collector:4318")
+	}
+	if deployment.ManagedIngress && !hasOTLPProtocol {
+		environment = append(environment, "OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf")
+	}
+	return append(environment, "OTEL_RESOURCE_ATTRIBUTES="+strings.Join(attributes, ","))
 }
 
 func (e *DockerExecutor) waitUntilReady(
@@ -745,26 +792,6 @@ func removeOwnedContainer(
 	_, _ = engine.ContainerRemove(
 		cleanupContext,
 		containerID,
-		mobyclient.ContainerRemoveOptions{Force: true, RemoveVolumes: true},
-	)
-}
-
-func removeManagedContainer(
-	containerName string,
-	engine dockerDeploymentEngine,
-) {
-	cleanupContext, cancel := context.WithTimeout(
-		context.Background(),
-		10*time.Second,
-	)
-	defer cancel()
-	current, err := inspectContainer(cleanupContext, engine, containerName)
-	if err != nil || !managedContainer(current) {
-		return
-	}
-	_, _ = engine.ContainerRemove(
-		cleanupContext,
-		current.Container.ID,
 		mobyclient.ContainerRemoveOptions{Force: true, RemoveVolumes: true},
 	)
 }

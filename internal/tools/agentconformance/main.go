@@ -28,6 +28,7 @@ import (
 
 	agentconfig "github.com/owndock/owndock/internal/agent/config"
 	"github.com/owndock/owndock/internal/shared/agentprotocol"
+	"github.com/owndock/owndock/internal/shared/evidencefile"
 	"github.com/owndock/owndock/internal/shared/runtimeidentity"
 	"github.com/owndock/owndock/internal/shared/runtimeinventory"
 	"github.com/owndock/owndock/internal/shared/runtimespec"
@@ -40,6 +41,8 @@ const (
 	instanceID      = "conformance-instance"
 	contentType     = "application/x-ndjson"
 	deploymentImage = "nginx@sha256:1eff5a5f3fcf8431a0abb7eddf5471fec24e5e1905a2581aeacdb07a4479b92b"
+	maximumMaterial = 1 << 20
+	maximumRequest  = 64 << 10
 )
 
 type materialPaths struct {
@@ -372,7 +375,9 @@ func runConfig(arguments []string) error {
 	config.Runtime.StateDirectory = paths.state
 	config.CertificateRotation.Enabled = enableRotation
 	if enableRotation {
-		config.CertificateRotation.RenewBefore = "24h"
+		// Fixture certificates have 12h remaining and a 13h lifetime.
+		// A window >= lifetime would trigger the half-life safeguard.
+		config.CertificateRotation.RenewBefore = "12h30m"
 		config.CertificateRotation.RetryDelay = "1m"
 		config.CertificateRotation.RequestTimeout = "2s"
 	}
@@ -420,7 +425,7 @@ func runServer(arguments []string) error {
 	if !strings.HasPrefix(listen, "127.0.0.1:") {
 		return errors.New("conformance server must listen on IPv4 loopback")
 	}
-	serverPEM, err := os.ReadFile(paths.serverBundle)
+	serverPEM, err := evidencefile.ReadRegular(paths.serverBundle, "conformance server bundle", true, maximumMaterial)
 	if err != nil {
 		return err
 	}
@@ -429,7 +434,7 @@ func runServer(arguments []string) error {
 	if err != nil {
 		return err
 	}
-	caPEM, err := os.ReadFile(paths.ca)
+	caPEM, err := evidencefile.ReadRegular(paths.ca, "conformance CA certificate", false, maximumMaterial)
 	if err != nil {
 		return err
 	}
@@ -599,7 +604,7 @@ func runDualServer(arguments []string) error {
 		}
 		*value = cleaned
 	}
-	serverPEM, err := os.ReadFile(paths.serverBundle)
+	serverPEM, err := evidencefile.ReadRegular(paths.serverBundle, "conformance server bundle", true, maximumMaterial)
 	if err != nil {
 		return err
 	}
@@ -608,7 +613,7 @@ func runDualServer(arguments []string) error {
 	if err != nil {
 		return err
 	}
-	caPEM, err := os.ReadFile(paths.ca)
+	caPEM, err := evidencefile.ReadRegular(paths.ca, "conformance CA certificate", false, maximumMaterial)
 	if err != nil {
 		return err
 	}
@@ -659,7 +664,8 @@ func runDualServer(arguments []string) error {
 			hostA: eventSinceA,
 			hostB: eventSinceB,
 		},
-		states: make(map[string]bool), completed: completed,
+		states: make(map[string]bool), inflight: make(map[string]bool),
+		completed: completed,
 	}
 	server := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second}
 	tlsListener := tls.NewListener(listener, &tls.Config{
@@ -713,6 +719,7 @@ type dualConformanceHandler struct {
 	inventoryEventIDs        map[string]string
 	inventoryEventSince      map[string]time.Time
 	states                   map[string]bool
+	inflight                 map[string]bool
 	completed                chan<- error
 	mu                       sync.Mutex
 	once                     sync.Once
@@ -729,6 +736,13 @@ func (handler *dualConformanceHandler) ServeHTTP(writer http.ResponseWriter, req
 		if err := rejectAgentStream(writer, request, identity); err != nil {
 			handler.once.Do(func() { handler.completed <- err })
 		}
+		return
+	}
+	if !handler.claimHost(host) {
+		// Fail-closed terminal scenarios intentionally make the Agent reconnect.
+		// Do not let that replacement stream race the original request's result
+		// write and complete the one-shot fixture first.
+		_ = rejectAgentStream(writer, request, identity)
 		return
 	}
 	child := &conformanceHandler{
@@ -755,21 +769,39 @@ func (handler *dualConformanceHandler) ServeHTTP(writer http.ResponseWriter, req
 		inventoryForbiddenID:     handler.inventoryEventIDs[otherFixtureHost(handler.identities, host)],
 	}
 	err := child.handle(writer, request)
+	finished := handler.finishHost(host, err == nil)
 	if err != nil {
 		handler.once.Do(func() { handler.completed <- err })
 		return
 	}
+	if finished {
+		handler.once.Do(func() { handler.completed <- nil })
+	}
+}
+
+func (handler *dualConformanceHandler) claimHost(host string) bool {
 	handler.mu.Lock()
+	defer handler.mu.Unlock()
+	if handler.states[host] || handler.inflight[host] {
+		return false
+	}
+	handler.inflight[host] = true
+	return true
+}
+
+func (handler *dualConformanceHandler) finishHost(host string, succeeded bool) bool {
+	handler.mu.Lock()
+	defer handler.mu.Unlock()
+	delete(handler.inflight, host)
+	if !succeeded {
+		return false
+	}
 	handler.states[host] = true
 	required := len(handler.identities)
 	if handler.onlyHost != "" {
 		required = 1
 	}
-	finished := len(handler.states) == required
-	handler.mu.Unlock()
-	if finished {
-		handler.once.Do(func() { handler.completed <- nil })
-	}
+	return len(handler.states) == required
 }
 
 func rejectAgentStream(
@@ -951,7 +983,7 @@ func runRotationServer(arguments []string) error {
 			return err
 		}
 	}
-	serverPEM, err := os.ReadFile(paths.serverBundle)
+	serverPEM, err := evidencefile.ReadRegular(paths.serverBundle, "conformance server bundle", true, maximumMaterial)
 	if err != nil {
 		return err
 	}
@@ -1065,7 +1097,12 @@ func (handler *rotationHandler) handle(writer http.ResponseWriter, request *http
 	}
 	defer clearBytes(canonical)
 	if handler.expectedRequestFile != "" {
-		expected, readErr := os.ReadFile(handler.expectedRequestFile)
+		expected, readErr := evidencefile.ReadRegular(
+			handler.expectedRequestFile,
+			"expected rotation request",
+			true,
+			maximumRequest,
+		)
 		if readErr != nil {
 			return readErr
 		}
@@ -1105,7 +1142,7 @@ func (handler *rotationHandler) handle(writer http.ResponseWriter, request *http
 }
 
 func loadRotationIssuer(paths materialPaths) (*x509.Certificate, ed25519.PrivateKey, []byte, error) {
-	caPEM, err := os.ReadFile(paths.ca)
+	caPEM, err := evidencefile.ReadRegular(paths.ca, "conformance CA certificate", false, maximumMaterial)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -1124,7 +1161,7 @@ func loadRotationIssuer(paths materialPaths) (*x509.Certificate, ed25519.Private
 		clearBytes(caPEM)
 		return nil, nil, nil, errors.New("conformance CA key must be private")
 	}
-	keyPEM, err := os.ReadFile(paths.caKey)
+	keyPEM, err := evidencefile.ReadRegular(paths.caKey, "conformance CA key", true, maximumMaterial)
 	if err != nil {
 		clearBytes(caPEM)
 		return nil, nil, nil, err
@@ -1449,14 +1486,7 @@ func (h *conformanceHandler) handleContainerTerminal(
 	}); err != nil {
 		return err
 	}
-	terminalInput := []byte("printf 'owndock-terminal-container-open\\n'\\n")
-	if h.terminalBackpressure {
-		terminalInput = []byte(
-			"sleep 2; dd if=/dev/zero bs=32768 count=512 2>/dev/null\\n",
-		)
-	} else if h.terminalInputFlood {
-		terminalInput = []byte("sleep 30\n")
-	}
+	terminalInput := terminalProbeInput(h.terminalBackpressure, h.terminalInputFlood)
 	for _, outbound := range []agentprotocol.TerminalFrame{
 		{
 			SessionID: sessionID, Sequence: 2,
@@ -1983,11 +2013,11 @@ func issueFixtureClientIdentity(
 	); err != nil {
 		return err
 	}
-	certificatePEM, err := os.ReadFile(paths.clientCert)
+	certificatePEM, err := evidencefile.ReadRegular(paths.clientCert, "conformance client certificate", false, maximumMaterial)
 	if err != nil {
 		return err
 	}
-	privateKeyPEM, err := os.ReadFile(paths.clientKey)
+	privateKeyPEM, err := evidencefile.ReadRegular(paths.clientKey, "conformance client key", true, maximumMaterial)
 	if err != nil {
 		return err
 	}
@@ -2059,9 +2089,11 @@ func pathsFor(directory string) (materialPaths, error) {
 }
 
 func cleanAbsoluteOutput(path string) (string, error) {
-	path = filepath.Clean(strings.TrimSpace(path))
-	if !filepath.IsAbs(path) || path == "/" {
+	if strings.TrimSpace(path) != path || !filepath.IsAbs(path) || path == "/" || filepath.Clean(path) != path {
 		return "", errors.New("conformance output file must be absolute")
+	}
+	if err := evidencefile.ValidateNewOutput(path); err != nil {
+		return "", err
 	}
 	return path, nil
 }
@@ -2071,9 +2103,11 @@ func cleanAbsoluteInput(path string) (string, error) {
 	if !filepath.IsAbs(path) || path == "/" {
 		return "", errors.New("conformance input file must be absolute")
 	}
-	if _, err := regularFile(path); err != nil {
+	value, err := evidencefile.ReadRegular(path, "conformance input", true, maximumRequest)
+	if err != nil {
 		return "", err
 	}
+	clearBytes(value)
 	return path, nil
 }
 
@@ -2089,35 +2123,31 @@ func regularFile(path string) (os.FileInfo, error) {
 }
 
 func writeFile(path string, value []byte, mode os.FileMode) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
+	switch mode {
+	case 0o600:
+		return evidencefile.WritePrivate(path, value)
+	case 0o644:
+		return evidencefile.WritePublic(path, value)
+	default:
+		return errors.New("conformance output mode is invalid")
 	}
-	temporary, err := os.CreateTemp(filepath.Dir(path), ".owndock-conformance-*")
-	if err != nil {
-		return err
-	}
-	temporaryPath := temporary.Name()
-	defer func() {
-		_ = temporary.Close()
-		_ = os.Remove(temporaryPath)
-	}()
-	if err := temporary.Chmod(mode); err != nil {
-		return err
-	}
-	if _, err := temporary.Write(value); err != nil {
-		return err
-	}
-	if err := temporary.Sync(); err != nil {
-		return err
-	}
-	if err := temporary.Close(); err != nil {
-		return err
-	}
-	return os.Rename(temporaryPath, path)
 }
 
 func clearBytes(value []byte) {
 	for index := range value {
 		value[index] = 0
 	}
+}
+
+// Send a newline to submit the command to the interactive shell.
+func terminalProbeInput(outputFlood, inputFlood bool) []byte {
+	terminalInput := []byte("printf 'owndock-terminal-container-open\\n'\n")
+	if outputFlood {
+		terminalInput = []byte(
+			"sleep 2; dd if=/dev/zero bs=32768 count=512 2>/dev/null\n",
+		)
+	} else if inputFlood {
+		terminalInput = []byte("sleep 30\n")
+	}
+	return terminalInput
 }

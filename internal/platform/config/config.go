@@ -15,12 +15,19 @@ import (
 	"github.com/go-kratos/kratos/v2/config/file"
 
 	"github.com/owndock/owndock/internal/shared/agentprotocol"
+	"github.com/owndock/owndock/internal/shared/egressproxy"
 )
 
 const (
 	defaultHTTPTimeout           = 30 * time.Second
 	defaultShutdownTimeout       = 15 * time.Second
 	defaultTraceSampleRatio      = 1.0
+	defaultLogsQueryTimeout      = 10 * time.Second
+	defaultLogsRetention         = 30 * 24 * time.Hour
+	defaultMetricsQueryTimeout   = 10 * time.Second
+	defaultMetricsRetention      = 30 * 24 * time.Hour
+	defaultTracesQueryTimeout    = 10 * time.Second
+	defaultTracesRetention       = 30 * 24 * time.Hour
 	defaultMongoURIEnv           = "OWNDOCK_MONGODB_URI"
 	defaultMongoDatabase         = "owndock"
 	defaultMongoConnect          = 10 * time.Second
@@ -30,6 +37,7 @@ const (
 	defaultBootstrapTokenEnv     = "OWNDOCK_BOOTSTRAP_TOKEN"
 	defaultSessionTTL            = 24 * time.Hour
 	defaultUserInvitationTTL     = 24 * time.Hour
+	defaultPasswordResetTTL      = 30 * time.Minute
 	defaultMaximumActiveSessions = 10
 	defaultLoginAttemptLimit     = 5
 	defaultLoginAttemptWindow    = 15 * time.Minute
@@ -42,6 +50,8 @@ const (
 	defaultBuildWebhookLimit     = 120
 	defaultBuildWebhookWindow    = time.Minute
 	defaultBuildWebhookMaxBody   = int64(1024 * 1024)
+	defaultRegistryCredentialTTL = 15 * time.Minute
+	defaultRegistryTokenTTL      = 5 * time.Minute
 	defaultWorkerPoll            = 2 * time.Second
 	defaultWorkerLease           = 30 * time.Second
 	defaultWorkerOperation       = 10 * time.Minute
@@ -148,6 +158,10 @@ type Agent struct {
 
 type Observability struct {
 	Tracing Tracing `json:"tracing"`
+	Traces  Traces  `json:"traces"`
+	Logs    Logs    `json:"logs"`
+	Metrics Metrics `json:"metrics"`
+	Grafana Grafana `json:"grafana"`
 }
 
 type Tracing struct {
@@ -157,23 +171,71 @@ type Tracing struct {
 	SampleRatio float64 `json:"sample_ratio"`
 }
 
+// Traces configures the private Tempo query origin used by product APIs. It is
+// intentionally separate from Tracing, which configures this process' OTLP
+// exporter and may point at an OpenTelemetry Collector.
+type Traces struct {
+	Enabled      bool   `json:"enabled"`
+	Endpoint     string `json:"endpoint"`
+	QueryTimeout string `json:"query_timeout"`
+	Retention    string `json:"retention"`
+	RetentionEnv string `json:"retention_env"`
+}
+
+type Logs struct {
+	Enabled      bool   `json:"enabled"`
+	Endpoint     string `json:"endpoint"`
+	QueryTimeout string `json:"query_timeout"`
+	Retention    string `json:"retention"`
+	RetentionEnv string `json:"retention_env"`
+}
+
+type Metrics struct {
+	Enabled      bool   `json:"enabled"`
+	Endpoint     string `json:"endpoint"`
+	QueryTimeout string `json:"query_timeout"`
+	Retention    string `json:"retention"`
+	RetentionEnv string `json:"retention_env"`
+}
+
+// Grafana configures an optional administrator-facing destination for advanced
+// analysis. OwnDock never forwards credentials, provider endpoints, or query
+// expressions to this URL; Grafana must enforce its own SSO/IAP boundary.
+type Grafana struct {
+	Enabled     bool   `json:"enabled"`
+	ExternalURL string `json:"external_url"`
+}
+
 type Product struct {
-	Enabled                             bool   `json:"enabled"`
-	SourceProbeTimeout                  string `json:"source_probe_timeout"`
-	SourceGitCACertFile                 string `json:"source_git_ca_cert_file"`
-	SourceGitHTTPSProxy                 string `json:"source_git_https_proxy"`
-	RegistryCACertFile                  string `json:"registry_ca_cert_file"`
-	RegistryHTTPSProxy                  string `json:"registry_https_proxy"`
-	BuildTriggerRateLimit               int    `json:"build_trigger_rate_limit"`
-	BuildTriggerRateWindow              string `json:"build_trigger_rate_window"`
-	BuildWebhookRateLimit               int    `json:"build_webhook_rate_limit"`
-	BuildWebhookRateWindow              string `json:"build_webhook_rate_window"`
-	BuildWebhookMaxBodyBytes            int64  `json:"build_webhook_max_body_bytes"`
-	VulnerabilityRescanEnabled          bool   `json:"vulnerability_rescan_enabled"`
-	VulnerabilityRescanPollInterval     string `json:"vulnerability_rescan_poll_interval"`
-	VulnerabilityRescanRetryInterval    string `json:"vulnerability_rescan_retry_interval"`
-	VulnerabilityRescanOperationTimeout string `json:"vulnerability_rescan_operation_timeout"`
-	VulnerabilityRescanCandidateLimit   int    `json:"vulnerability_rescan_candidate_limit"`
+	Enabled                             bool             `json:"enabled"`
+	SourceProbeTimeout                  string           `json:"source_probe_timeout"`
+	SourceGitCACertFile                 string           `json:"source_git_ca_cert_file"`
+	SourceGitHTTPSProxy                 string           `json:"source_git_https_proxy"`
+	RegistryCACertFile                  string           `json:"registry_ca_cert_file"`
+	RegistryHTTPSProxy                  string           `json:"registry_https_proxy"`
+	BuildTriggerRateLimit               int              `json:"build_trigger_rate_limit"`
+	BuildTriggerRateWindow              string           `json:"build_trigger_rate_window"`
+	BuildWebhookRateLimit               int              `json:"build_webhook_rate_limit"`
+	BuildWebhookRateWindow              string           `json:"build_webhook_rate_window"`
+	BuildWebhookMaxBodyBytes            int64            `json:"build_webhook_max_body_bytes"`
+	VulnerabilityRescanEnabled          bool             `json:"vulnerability_rescan_enabled"`
+	VulnerabilityRescanPollInterval     string           `json:"vulnerability_rescan_poll_interval"`
+	VulnerabilityRescanRetryInterval    string           `json:"vulnerability_rescan_retry_interval"`
+	VulnerabilityRescanOperationTimeout string           `json:"vulnerability_rescan_operation_timeout"`
+	VulnerabilityRescanCandidateLimit   int              `json:"vulnerability_rescan_candidate_limit"`
+	InternalRegistry                    InternalRegistry `json:"internal_registry"`
+}
+
+type InternalRegistry struct {
+	Enabled               bool   `json:"enabled"`
+	PublicURL             string `json:"public_url"`
+	Service               string `json:"service"`
+	Issuer                string `json:"issuer"`
+	SigningCertificate    string `json:"signing_certificate_file"`
+	SigningPrivateKey     string `json:"signing_private_key_file"`
+	NotificationTokenFile string `json:"notification_token_file"`
+	CredentialTTL         string `json:"credential_ttl"`
+	TokenTTL              string `json:"token_ttl"`
 }
 
 type Runtime struct {
@@ -277,13 +339,25 @@ type Security struct {
 	SessionTTL         string   `json:"session_ttl"`
 	MaxActiveSessions  int      `json:"max_active_sessions"`
 	UserInvitationTTL  string   `json:"user_invitation_ttl"`
+	PasswordResetTTL   string   `json:"password_reset_ttl"`
 	LoginAttemptLimit  int      `json:"login_attempt_limit"`
 	LoginAttemptWindow string   `json:"login_attempt_window"`
 	IngressSourceLimit int      `json:"ingress_source_limit"`
 	IngressGlobalLimit int      `json:"ingress_global_limit"`
 	IngressRateWindow  string   `json:"ingress_rate_window"`
 	TrustedProxyCIDRs  []string `json:"trusted_proxy_cidrs"`
+	OIDC               OIDC     `json:"oidc"`
 	AgentPKI           AgentPKI `json:"agent_pki"`
+}
+
+type OIDC struct {
+	Enabled          bool   `json:"enabled"`
+	ProviderName     string `json:"provider_name"`
+	Issuer           string `json:"issuer"`
+	ClientID         string `json:"client_id"`
+	ClientSecretFile string `json:"client_secret_file"`
+	RedirectURL      string `json:"redirect_url"`
+	WebLoginURL      string `json:"web_login_url"`
 }
 
 type AgentPKI struct {
@@ -333,6 +407,18 @@ func Load(path string) (Config, error) {
 		}},
 		Observability: Observability{
 			Tracing: Tracing{SampleRatio: defaultTraceSampleRatio},
+			Traces: Traces{
+				QueryTimeout: defaultTracesQueryTimeout.String(),
+				Retention:    defaultTracesRetention.String(),
+			},
+			Logs: Logs{
+				QueryTimeout: defaultLogsQueryTimeout.String(),
+				Retention:    defaultLogsRetention.String(),
+			},
+			Metrics: Metrics{
+				QueryTimeout: defaultMetricsQueryTimeout.String(),
+				Retention:    defaultMetricsRetention.String(),
+			},
 		},
 		Product: Product{
 			SourceProbeTimeout:                  defaultSourceProbeTimeout.String(),
@@ -345,6 +431,10 @@ func Load(path string) (Config, error) {
 			VulnerabilityRescanRetryInterval:    defaultVulnerabilityRetry.String(),
 			VulnerabilityRescanOperationTimeout: defaultVulnerabilityOperation.String(),
 			VulnerabilityRescanCandidateLimit:   defaultVulnerabilityCandidates,
+			InternalRegistry: InternalRegistry{
+				CredentialTTL: defaultRegistryCredentialTTL.String(),
+				TokenTTL:      defaultRegistryTokenTTL.String(),
+			},
 		},
 		Database: Database{
 			Mongo: Mongo{
@@ -361,6 +451,7 @@ func Load(path string) (Config, error) {
 			SessionTTL:         defaultSessionTTL.String(),
 			MaxActiveSessions:  defaultMaximumActiveSessions,
 			UserInvitationTTL:  defaultUserInvitationTTL.String(),
+			PasswordResetTTL:   defaultPasswordResetTTL.String(),
 			LoginAttemptLimit:  defaultLoginAttemptLimit,
 			LoginAttemptWindow: defaultLoginAttemptWindow.String(),
 			IngressSourceLimit: defaultIngressSourceLimit,
@@ -462,6 +553,18 @@ func (c Config) Validate() error {
 	if err := c.Observability.Tracing.Validate(); err != nil {
 		return fmt.Errorf("observability.tracing: %w", err)
 	}
+	if err := c.Observability.Traces.Validate(); err != nil {
+		return fmt.Errorf("observability.traces: %w", err)
+	}
+	if err := c.Observability.Logs.Validate(); err != nil {
+		return fmt.Errorf("observability.logs: %w", err)
+	}
+	if err := c.Observability.Metrics.Validate(); err != nil {
+		return fmt.Errorf("observability.metrics: %w", err)
+	}
+	if err := c.Observability.Grafana.Validate(); err != nil {
+		return fmt.Errorf("observability.grafana: %w", err)
+	}
 	if err := c.Database.Mongo.Validate(); err != nil {
 		return fmt.Errorf("database.mongo: %w", err)
 	}
@@ -554,6 +657,9 @@ func (p Product) Validate() error {
 	if p.VulnerabilityRescanEnabled && !p.Enabled {
 		return fmt.Errorf("vulnerability_rescan_enabled requires product.enabled")
 	}
+	if err := p.InternalRegistry.Validate(p.Enabled); err != nil {
+		return fmt.Errorf("internal_registry: %w", err)
+	}
 	timeout, err := p.SourceProbeTimeoutDuration()
 	if err != nil {
 		return fmt.Errorf("source_probe_timeout: %w", err)
@@ -625,6 +731,68 @@ func (p Product) Validate() error {
 		return fmt.Errorf("vulnerability_rescan_candidate_limit must be between 1 and 1000")
 	}
 	return nil
+}
+
+func (r InternalRegistry) Validate(productEnabled bool) error {
+	if !r.Enabled {
+		return nil
+	}
+	if !productEnabled {
+		return fmt.Errorf("enabled registry requires product.enabled")
+	}
+	parsed, err := url.Parse(r.PublicURL)
+	if err != nil || parsed.Host == "" || parsed.Hostname() == "" || parsed.User != nil ||
+		parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" ||
+		(parsed.Scheme != "https" && !(parsed.Scheme == "http" && isLoopbackOriginHost(parsed.Hostname()))) ||
+		parsed.Host != strings.ToLower(parsed.Host) || r.PublicURL != parsed.Scheme+"://"+parsed.Host {
+		return fmt.Errorf("public_url must be a canonical HTTPS origin (loopback HTTP is allowed for development)")
+	}
+	if !validRegistryTokenName(r.Service) || !validRegistryTokenName(r.Issuer) {
+		return fmt.Errorf("service and issuer must be canonical non-empty token identifiers")
+	}
+	for name, value := range map[string]string{
+		"signing_certificate_file": r.SigningCertificate,
+		"signing_private_key_file": r.SigningPrivateKey,
+		"notification_token_file":  r.NotificationTokenFile,
+	} {
+		if value == "" || strings.TrimSpace(value) != value || !filepath.IsAbs(value) {
+			return fmt.Errorf("%s must be an absolute path without surrounding whitespace", name)
+		}
+	}
+	credentialTTL, err := r.CredentialTTLDuration()
+	if err != nil || credentialTTL < 5*time.Minute || credentialTTL > 24*time.Hour {
+		return fmt.Errorf("credential_ttl must be between 5m and 24h")
+	}
+	tokenTTL, err := r.TokenTTLDuration()
+	if err != nil || tokenTTL < time.Minute || tokenTTL > 15*time.Minute || tokenTTL > credentialTTL {
+		return fmt.Errorf("token_ttl must be between 1m and 15m and no longer than credential_ttl")
+	}
+	return nil
+}
+
+func (r InternalRegistry) NotificationToken() (string, error) {
+	return readSecretFile(r.NotificationTokenFile, "internal Registry notification token")
+}
+
+func validRegistryTokenName(value string) bool {
+	value = strings.TrimSpace(value)
+	if value == "" || len(value) > 200 {
+		return false
+	}
+	for _, character := range value {
+		if character <= 0x20 || character >= 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+func (r InternalRegistry) CredentialTTLDuration() (time.Duration, error) {
+	return parseDuration(r.CredentialTTL, defaultRegistryCredentialTTL)
+}
+
+func (r InternalRegistry) TokenTTLDuration() (time.Duration, error) {
+	return parseDuration(r.TokenTTL, defaultRegistryTokenTTL)
 }
 
 func validSourceGitHTTPSProxy(value string) bool {
@@ -836,28 +1004,10 @@ func (w BuildWorker) Validate(mongoEnabled bool) error {
 	if err := w.validateBuildKit(); err != nil {
 		return err
 	}
-	if !validBuildEgressProxyURL(w.BuildEgressProxyURL) {
+	if !egressproxy.ValidBuildProxyURL(w.BuildEgressProxyURL) {
 		return fmt.Errorf("build_egress_proxy_url must be a canonical credential-free HTTP origin")
 	}
 	return nil
-}
-
-func validBuildEgressProxyURL(value string) bool {
-	if value == "" || value != strings.TrimSpace(value) || value != strings.ToLower(value) {
-		return false
-	}
-	parsed, err := url.Parse(value)
-	if err != nil || parsed.Scheme != "http" || parsed.User != nil || parsed.Hostname() == "" ||
-		parsed.Path != "" || parsed.RawPath != "" || parsed.RawQuery != "" || parsed.Fragment != "" ||
-		parsed.String() != value {
-		return false
-	}
-	_, port, err := net.SplitHostPort(parsed.Host)
-	if err != nil {
-		return false
-	}
-	portNumber, err := strconv.Atoi(port)
-	return err == nil && portNumber >= 1 && portNumber <= 65535
 }
 
 func (g EgressGateway) Validate() error {
@@ -1366,6 +1516,10 @@ func (s Security) Validate(productEnabled bool) error {
 	if err != nil || invitationTTL < 15*time.Minute || invitationTTL > 7*24*time.Hour {
 		return fmt.Errorf("user_invitation_ttl must be between 15m and 168h")
 	}
+	passwordResetTTL, err := s.PasswordResetTTLDuration()
+	if err != nil || passwordResetTTL < 15*time.Minute || passwordResetTTL > 24*time.Hour {
+		return fmt.Errorf("password_reset_ttl must be between 15m and 24h")
+	}
 	if limit := s.LoginAttemptLimitValue(); limit < 1 || limit > 100 {
 		return fmt.Errorf("login_attempt_limit must be between 1 and 100")
 	}
@@ -1405,10 +1559,58 @@ func (s Security) Validate(productEnabled bool) error {
 		}
 		seenProxyCIDRs[rawCIDR] = struct{}{}
 	}
+	if err := s.OIDC.Validate(); err != nil {
+		return fmt.Errorf("oidc: %w", err)
+	}
 	if err := s.AgentPKI.Validate(); err != nil {
 		return fmt.Errorf("agent_pki: %w", err)
 	}
 	return nil
+}
+
+func (o OIDC) Validate() error {
+	if !o.Enabled {
+		return nil
+	}
+	if name := strings.TrimSpace(o.ProviderName); name == "" || name != o.ProviderName || len(name) > 80 {
+		return fmt.Errorf("provider_name must contain 1 to 80 trimmed characters")
+	}
+	if clientID := strings.TrimSpace(o.ClientID); clientID == "" || clientID != o.ClientID || len(clientID) > 512 ||
+		strings.ContainsAny(clientID, "\r\n\x00") {
+		return fmt.Errorf("client_id is invalid")
+	}
+	if !validSecretFilePath(o.ClientSecretFile) {
+		return fmt.Errorf("client_secret_file must be a trimmed absolute path")
+	}
+	issuer, err := url.Parse(o.Issuer)
+	if err != nil || issuer.Scheme != "https" || issuer.Host == "" || issuer.User != nil ||
+		issuer.RawQuery != "" || issuer.Fragment != "" || issuer.String() != o.Issuer {
+		return fmt.Errorf("issuer must be an exact HTTPS URL without credentials, query, or fragment")
+	}
+	redirect, err := url.Parse(o.RedirectURL)
+	if err != nil || !validOIDCWebURL(redirect) || redirect.Path != "/api/v1/auth/oidc/callback" ||
+		redirect.RawQuery != "" || redirect.Fragment != "" || redirect.String() != o.RedirectURL {
+		return fmt.Errorf("redirect_url must be an exact HTTPS callback URL, or HTTP on loopback development")
+	}
+	login, err := url.Parse(o.WebLoginURL)
+	if err != nil || !validOIDCWebURL(login) || login.Path != "/login" || login.RawQuery != "" ||
+		login.Fragment != "" || login.String() != o.WebLoginURL ||
+		login.Scheme != redirect.Scheme || login.Host != redirect.Host {
+		return fmt.Errorf("web_login_url must be the same-origin /login URL")
+	}
+	return nil
+}
+
+func validOIDCWebURL(value *url.URL) bool {
+	if value == nil || value.Host == "" || value.User != nil {
+		return false
+	}
+	if value.Scheme == "https" {
+		return true
+	}
+	host := value.Hostname()
+	address := net.ParseIP(host)
+	return value.Scheme == "http" && (host == "localhost" || address != nil && address.IsLoopback())
 }
 
 func (p AgentPKI) Validate() error {
@@ -1461,6 +1663,10 @@ func (s Security) SessionTTLDuration() (time.Duration, error) {
 
 func (s Security) UserInvitationTTLDuration() (time.Duration, error) {
 	return parseDuration(s.UserInvitationTTL, defaultUserInvitationTTL)
+}
+
+func (s Security) PasswordResetTTLDuration() (time.Duration, error) {
+	return parseDuration(s.PasswordResetTTL, defaultPasswordResetTTL)
 }
 
 func (s Security) MaxActiveSessionsValue() int {
@@ -1561,6 +1767,18 @@ func requiredEnvironmentValue(name string) (string, error) {
 	if name == "" {
 		return "", fmt.Errorf("environment variable name is required")
 	}
+	if dir := os.Getenv("OWNDOCK_AGENT_PKI_DIR"); dir != "" && strings.HasPrefix(name, "OWNDOCK_AGENT_") && strings.HasSuffix(name, "_PEM") {
+		if !filepath.IsAbs(dir) || filepath.Base(name) != name {
+			return "", fmt.Errorf("invalid agent material path")
+		}
+		file := filepath.Join(dir, name)
+		st, err := os.Lstat(file)
+		if err != nil || !st.Mode().IsRegular() || st.Size() > 65536 || st.Mode().Perm()&0077 != 0 {
+			return "", fmt.Errorf("invalid agent material file %s", name)
+		}
+		data, err := os.ReadFile(file)
+		return string(data), err
+	}
 	value, ok := os.LookupEnv(name)
 	if !ok || strings.TrimSpace(value) == "" {
 		return "", fmt.Errorf("environment variable %s is required", name)
@@ -1596,6 +1814,129 @@ func (t Tracing) Validate() error {
 
 func (t Tracing) EffectiveSampleRatio() float64 {
 	return t.SampleRatio
+}
+
+func (t Traces) Validate() error {
+	if !t.Enabled {
+		return nil
+	}
+	if err := validateQueryOrigin(t.Endpoint); err != nil {
+		return err
+	}
+	queryTimeout, err := t.QueryTimeoutDuration()
+	if err != nil || queryTimeout < time.Second || queryTimeout > 30*time.Second {
+		return fmt.Errorf("query_timeout must be between 1s and 30s")
+	}
+	retention, err := t.RetentionDuration()
+	if err != nil || retention < time.Hour || retention > 90*24*time.Hour {
+		return fmt.Errorf("retention must be between 1h and 2160h")
+	}
+	return nil
+}
+
+func (t Traces) QueryTimeoutDuration() (time.Duration, error) {
+	return parseDuration(t.QueryTimeout, defaultTracesQueryTimeout)
+}
+
+func (t Traces) RetentionDuration() (time.Duration, error) {
+	return parseRetentionDuration(t.Retention, t.RetentionEnv, defaultTracesRetention)
+}
+
+func validateQueryOrigin(value string) error {
+	endpoint, err := url.Parse(strings.TrimSpace(value))
+	if err != nil || endpoint.Scheme != "http" && endpoint.Scheme != "https" ||
+		strings.TrimSpace(endpoint.Host) == "" || endpoint.User != nil || endpoint.RawQuery != "" ||
+		endpoint.Fragment != "" || (endpoint.Path != "" && endpoint.Path != "/") {
+		return fmt.Errorf("endpoint must be an http(s) origin without credentials or a path")
+	}
+	return nil
+}
+
+func (l Logs) Validate() error {
+	if !l.Enabled {
+		return nil
+	}
+	if err := validateQueryOrigin(l.Endpoint); err != nil {
+		return err
+	}
+	queryTimeout, err := l.QueryTimeoutDuration()
+	if err != nil || queryTimeout < time.Second || queryTimeout > 30*time.Second {
+		return fmt.Errorf("query_timeout must be between 1s and 30s")
+	}
+	retention, err := l.RetentionDuration()
+	if err != nil || retention < time.Hour || retention > 90*24*time.Hour {
+		return fmt.Errorf("retention must be between 1h and 2160h")
+	}
+	return nil
+}
+
+func (l Logs) QueryTimeoutDuration() (time.Duration, error) {
+	return parseDuration(l.QueryTimeout, defaultLogsQueryTimeout)
+}
+
+func (l Logs) RetentionDuration() (time.Duration, error) {
+	return parseRetentionDuration(l.Retention, l.RetentionEnv, defaultLogsRetention)
+}
+
+func (m Metrics) Validate() error {
+	if !m.Enabled {
+		return nil
+	}
+	if err := validateQueryOrigin(m.Endpoint); err != nil {
+		return err
+	}
+	queryTimeout, err := m.QueryTimeoutDuration()
+	if err != nil || queryTimeout < time.Second || queryTimeout > 30*time.Second {
+		return fmt.Errorf("query_timeout must be between 1s and 30s")
+	}
+	retention, err := m.RetentionDuration()
+	if err != nil || retention < time.Hour || retention > 90*24*time.Hour {
+		return fmt.Errorf("retention must be between 1h and 2160h")
+	}
+	return nil
+}
+
+func (g Grafana) Validate() error {
+	if !g.Enabled {
+		return nil
+	}
+	value := strings.TrimSpace(g.ExternalURL)
+	parsed, err := url.Parse(value)
+	if err != nil || value == "" || len(value) > 2048 || value != g.ExternalURL || parsed.Host == "" || parsed.Hostname() == "" ||
+		parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || parsed.Opaque != "" ||
+		(parsed.Scheme != "https" && !(parsed.Scheme == "http" && isLoopbackOriginHost(parsed.Hostname()))) ||
+		parsed.Host != strings.ToLower(parsed.Host) || strings.HasSuffix(parsed.Hostname(), ".") {
+		return fmt.Errorf("external_url must be a canonical HTTPS URL without credentials, query, or fragment (loopback HTTP is allowed for development)")
+	}
+	if port := parsed.Port(); port != "" {
+		number, portErr := strconv.Atoi(port)
+		if portErr != nil || number < 1 || number > 65535 {
+			return fmt.Errorf("external_url has an invalid port")
+		}
+	}
+	if parsed.Path != "" && (!strings.HasPrefix(parsed.Path, "/") || strings.Contains(parsed.EscapedPath(), "..")) {
+		return fmt.Errorf("external_url path must be absolute and canonical")
+	}
+	return nil
+}
+
+func (m Metrics) QueryTimeoutDuration() (time.Duration, error) {
+	return parseDuration(m.QueryTimeout, defaultMetricsQueryTimeout)
+}
+
+func (m Metrics) RetentionDuration() (time.Duration, error) {
+	return parseRetentionDuration(m.Retention, m.RetentionEnv, defaultMetricsRetention)
+}
+
+func parseRetentionDuration(value, environmentName string, fallback time.Duration) (time.Duration, error) {
+	if strings.TrimSpace(environmentName) != "" {
+		environmentValue, err := requiredEnvironmentValue(environmentName)
+		if err != nil {
+			return 0, err
+		}
+		return parseDuration(environmentValue, fallback)
+	}
+	return parseDuration(value, fallback)
 }
 
 func (h HTTP) TimeoutDuration() (time.Duration, error) {

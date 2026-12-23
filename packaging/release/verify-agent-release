@@ -6,6 +6,39 @@ fail() {
     exit 1
 }
 
+valid_bare_version() {
+    printf '%s\n' "$1" | awk '
+    function number(value) { return value ~ /^(0|[1-9][0-9]*)$/ }
+    function identifiers(value, reject_zero, parts, count, i) {
+        if (value == "") return 0
+        count = split(value, parts, /\./)
+        for (i = 1; i <= count; i++) {
+            if (parts[i] == "" || parts[i] !~ /^[0-9A-Za-z-]+$/) return 0
+            if (reject_zero && parts[i] ~ /^[0-9]+$/ && length(parts[i]) > 1 && substr(parts[i], 1, 1) == "0") return 0
+        }
+        return 1
+    }
+    {
+        if (NR != 1 || length($0) > 64) exit 1
+        value = $0
+        plus = index(value, "+")
+        if (plus) {
+            if (index(substr(value, plus + 1), "+") || !identifiers(substr(value, plus + 1), 0)) exit 1
+            value = substr(value, 1, plus - 1)
+        }
+        dash = index(value, "-")
+        if (dash) {
+            if (!identifiers(substr(value, dash + 1), 1)) exit 1
+            value = substr(value, 1, dash - 1)
+        }
+        count = split(value, core, /\./)
+        if (count != 3 || !number(core[1]) || !number(core[2]) || !number(core[3])) exit 1
+        valid = 1
+    }
+    END { if (NR != 1 || !valid) exit 1 }
+    ' >/dev/null
+}
+
 if [ "$#" -ne 4 ]; then
     printf '%s\n' \
         "usage: verify-agent-release VERSION ARCHIVE SHA256SUMS SIGSTORE_BUNDLE" >&2
@@ -17,12 +50,7 @@ archive=$2
 checksums=$3
 bundle=$4
 
-case "$version" in
-    ''|v*|*[!0-9A-Za-z.+-]*) fail "invalid version" ;;
-esac
-printf '%s\n' "$version" | grep -Eq \
-    '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$' || \
-    fail "invalid version"
+valid_bare_version "$version" || fail "invalid version"
 
 archive_name=${archive##*/}
 case "$archive_name" in

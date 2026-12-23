@@ -1,0 +1,31 @@
+name: owndock-dev-observability
+services:
+  init-logs:
+    image: caddy@sha256:6aeddd44c3078b0f9a35206472a11420648a79c184603ef95957d0a20044cb2b
+    user: "0:0"
+    entrypoint: ["/bin/chown", "10001:10001", "/var/lib/loki"]
+    volumes: ["logs:/var/lib/loki"]
+  loki:
+    depends_on:
+      init-logs:
+        condition: service_completed_successfully
+    image: grafana/loki:3.7.8
+    restart: unless-stopped
+    ports: ["127.0.0.1:3100:3100"]
+    command: ["-config.file=/etc/loki/local.yaml", "-config.expand-env=true"]
+    environment:
+      OWNDOCK_LOGS_RETENTION: 720h
+    volumes:
+      - ./observability/loki.yaml:/etc/loki/local.yaml:ro
+      - logs:/var/lib/loki
+  prometheus:
+    image: prom/prometheus:v3.13.3
+    restart: unless-stopped
+    ports: ["127.0.0.1:9090:9090"]
+    command: ["--config.file=/etc/prometheus/local.yaml", "--web.enable-otlp-receiver", "--storage.tsdb.path=/prometheus", "--storage.tsdb.retention.time=30d"]
+    volumes:
+      - ./observability/prometheus.yaml:/etc/prometheus/local.yaml:ro
+      - metrics:/prometheus
+volumes:
+  logs:
+  metrics:

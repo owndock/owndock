@@ -1,0 +1,71 @@
+auth_enabled: true
+
+server:
+  http_listen_port: 3100
+
+common:
+  path_prefix: /var/lib/loki
+  replication_factor: 1
+  ring:
+    kvstore:
+      store: inmemory
+
+storage_config:
+  tsdb_shipper:
+    active_index_directory: /var/lib/loki/index
+    cache_location: /var/lib/loki/index-cache
+    cache_ttl: 24h
+  aws:
+    bucketnames: ${OWNDOCK_LOKI_S3_BUCKET}
+    endpoint: ${OWNDOCK_S3_ENDPOINT}
+    region: ${OWNDOCK_S3_REGION}
+    insecure: false
+    s3forcepathstyle: ${OWNDOCK_S3_FORCE_PATH_STYLE}
+    sse:
+      type: SSE-S3
+    http_config:
+      idle_conn_timeout: 90s
+      response_header_timeout: 30s
+      insecure_skip_verify: false
+
+schema_config:
+  configs:
+    - from: 2024-04-01
+      store: tsdb
+      object_store: s3
+      schema: v13
+      index:
+        prefix: index_
+        period: 24h
+
+limits_config:
+  allow_structured_metadata: true
+  retention_period: ${OWNDOCK_LOGS_RETENTION}
+  otlp_config:
+    resource_attributes:
+      ignore_defaults: true
+      attributes_config:
+        - action: index_label
+          attributes:
+            - owndock.project.id
+            - service.name
+            - deployment.environment.name
+        - action: structured_metadata
+          regex: .*
+    scope_attributes:
+      - action: drop
+        regex: .*
+    log_attributes:
+      - action: structured_metadata
+        regex: .*
+
+compactor:
+  working_directory: /var/lib/loki/compactor
+  retention_enabled: true
+  retention_delete_delay: 2h
+  retention_delete_worker_count: 32
+  delete_request_store: s3
+  deletion_marker_object_store_prefix: deletion-markers/
+
+analytics:
+  reporting_enabled: false

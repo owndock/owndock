@@ -29,12 +29,13 @@ func (s ArtifactReleaseStatus) Valid() bool {
 type ArtifactOrigin string
 
 const (
-	ArtifactOriginOwnDockBuild ArtifactOrigin = "owndock_build"
-	ArtifactOriginExternal     ArtifactOrigin = "external"
+	ArtifactOriginOwnDockBuild     ArtifactOrigin = "owndock_build"
+	ArtifactOriginExternal         ArtifactOrigin = "external"
+	ArtifactOriginInternalRegistry ArtifactOrigin = "internal_registry"
 )
 
 func (o ArtifactOrigin) Valid() bool {
-	return o == ArtifactOriginOwnDockBuild || o == ArtifactOriginExternal
+	return o == ArtifactOriginOwnDockBuild || o == ArtifactOriginExternal || o == ArtifactOriginInternalRegistry
 }
 
 type ArtifactProducerVerification string
@@ -154,6 +155,18 @@ func NewExternalArtifact(input ExternalArtifactInput) (Artifact, error) {
 	return item, nil
 }
 
+func NewInternalRegistryArtifact(input ExternalArtifactInput) (Artifact, error) {
+	input.Producer = "owndock-internal-registry"
+	item, err := NewExternalArtifact(input)
+	if err != nil {
+		return Artifact{}, err
+	}
+	item.Origin = ArtifactOriginInternalRegistry
+	item.Producer = "owndock-internal-registry"
+	item.ProducerVerification = ArtifactProducerVerified
+	return item, nil
+}
+
 func validArtifactProducer(value string) bool {
 	if value == "" || len(value) > 200 || strings.TrimSpace(value) != value || !utf8.ValidString(value) {
 		return false
@@ -179,6 +192,22 @@ func (a Artifact) MatchesExternal(input ExternalArtifactInput) bool {
 		a.TargetPlatform == candidate.TargetPlatform && a.Producer == candidate.Producer &&
 		a.ProducerVerification == ArtifactProducerDeclared && a.RegistrationKey == candidate.RegistrationKey &&
 		reflect.DeepEqual(a.ReleaseRuntimeSpec, candidate.ReleaseRuntimeSpec)
+}
+
+func (a Artifact) MatchesInternalRegistry(input ExternalArtifactInput) bool {
+	candidate, err := NewInternalRegistryArtifact(ExternalArtifactInput{
+		ID: a.ID, OrganizationID: input.OrganizationID, ProjectID: input.ProjectID,
+		ApplicationID: input.ApplicationID, RegistryCredentialID: input.RegistryCredentialID,
+		ImageDigest: input.ImageDigest, TargetPlatform: input.TargetPlatform,
+		RegistrationKey: input.RegistrationKey, ReleaseRuntimeSpec: input.ReleaseRuntimeSpec,
+		CreatedAt: a.CreatedAt,
+	})
+	return err == nil && a.Origin == ArtifactOriginInternalRegistry &&
+		a.OrganizationID == candidate.OrganizationID && a.ProjectID == candidate.ProjectID &&
+		a.ApplicationID == candidate.ApplicationID && a.RegistryCredentialID == candidate.RegistryCredentialID &&
+		a.ImageDigest == candidate.ImageDigest && a.TargetPlatform == candidate.TargetPlatform &&
+		a.Producer == candidate.Producer && a.ProducerVerification == ArtifactProducerVerified &&
+		a.RegistrationKey == candidate.RegistrationKey && reflect.DeepEqual(a.ReleaseRuntimeSpec, candidate.ReleaseRuntimeSpec)
 }
 
 func (a *Artifact) MarkReleaseCreated(releaseID string, now time.Time) error {

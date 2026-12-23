@@ -1,0 +1,21 @@
+services:
+  registry:
+    environment:
+      REGISTRY_HTTP_RELATIVEURLS: "true"
+  registry-edge:
+    environment:
+      OWNDOCK_REGISTRY_DOMAIN: ${OWNDOCK_REGISTRY_DOMAIN}
+    ports: !override ["${OWNDOCK_REGISTRY_TLS_BIND:-127.0.0.1:443}:443"]
+    networks:
+      data:
+        aliases: ["${OWNDOCK_REGISTRY_DOMAIN}"]
+      ingress: {}
+    volumes:
+      - ./registry/Caddyfile.community:/etc/caddy/Caddyfile:ro
+      - ${OWNDOCK_REGISTRY_TLS_DIRECTORY}/tls.crt:/run/owndock-registry-tls/tls.crt:ro
+      - ${OWNDOCK_REGISTRY_TLS_DIRECTORY}/tls.key:/run/owndock-registry-tls/tls.key:ro
+  build-egress-gateway:
+    networks: [data]
+    volumes: ["${OWNDOCK_BUILD_CONFIG}:/etc/owndock/config.yaml:ro"]
+  build-worker:
+    volumes: ["${OWNDOCK_BUILD_CONFIG}:/etc/owndock/config.yaml:ro"]

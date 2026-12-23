@@ -15,12 +15,14 @@ import (
 )
 
 type httpViewRepository struct {
-	page biz.StatePage
+	page  biz.StatePage
+	query biz.ViewQuery
 }
 
 func (r *httpViewRepository) ListProject(
-	context.Context, string, string, biz.ViewQuery,
+	_ context.Context, _, _ string, query biz.ViewQuery,
 ) (biz.StatePage, error) {
+	r.query = query
 	return r.page, nil
 }
 
@@ -36,7 +38,10 @@ func (httpAudit) Record(context.Context, sharedaudit.Event) error { return nil }
 
 func TestHTTPProjectViewUsesSafeDTO(t *testing.T) {
 	now := time.Date(2026, 7, 31, 10, 0, 0, 0, time.UTC)
-	repository := &httpViewRepository{page: biz.StatePage{Items: []biz.State{{
+	repository := &httpViewRepository{page: biz.StatePage{Summary: &biz.ContainerHealthSummary{
+		Total: 2, Present: 1, Absent: 1, Running: 1, Healthy: 1,
+	}, Items: []biz.State{{
+		RuntimeTargetName: "Primary target",
 		Resource: biz.Resource{
 			ObservationID: "observation-1", OrganizationID: "organization-1",
 			ManagedHostID: "host-1", RuntimeTargetID: "target-1",
@@ -52,7 +57,7 @@ func TestHTTPProjectViewUsesSafeDTO(t *testing.T) {
 		ReconciledAt: now, Generation: 1,
 	}}}}
 	handler := newTestHTTP(t, repository, now)
-	request := httptest.NewRequest(http.MethodGet, "/api/v1/projects/project-1/runtime-inventory?limit=20", nil)
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/projects/project-1/runtime-inventory?limit=20&kind=container&state=running&health=healthy", nil)
 	request = request.WithContext(security.WithPrincipal(request.Context(), principal(security.RoleViewer)))
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, request)
@@ -67,11 +72,18 @@ func TestHTTPProjectViewUsesSafeDTO(t *testing.T) {
 	if err := json.Unmarshal(recorder.Body.Bytes(), &decoded); err != nil || len(decoded.Items) != 1 {
 		t.Fatalf("response = %+v, error = %v", decoded, err)
 	}
+	if repository.query.State != "running" || repository.query.Health != "healthy" ||
+		decoded.Summary == nil || decoded.Summary.Total != 2 || decoded.Summary.Healthy != 1 {
+		t.Fatalf("query = %+v, response summary = %+v", repository.query, decoded.Summary)
+	}
+	if decoded.Items[0].RuntimeTargetName != "Primary target" {
+		t.Fatalf("runtime target name = %q", decoded.Items[0].RuntimeTargetName)
+	}
 }
 
 func TestHTTPRejectsDockerSelectorsAndSeparatesHostPermission(t *testing.T) {
 	handler := newTestHTTP(t, &httpViewRepository{}, time.Now())
-	for _, rawQuery := range []string{"filter=status%3Drunning", "endpoint=tcp%3A%2F%2Fhost", "limit=1&limit=2", "kind=image"} {
+	for _, rawQuery := range []string{"filter=status%3Drunning", "endpoint=tcp%3A%2F%2Fhost", "limit=1&limit=2", "kind=image", "state=RUNNING", "health=unknown", "kind=image&state=running"} {
 		request := httptest.NewRequest(http.MethodGet, "/api/v1/projects/project-1/runtime-inventory?"+rawQuery, nil)
 		request = request.WithContext(security.WithPrincipal(request.Context(), principal(security.RoleDeveloper)))
 		recorder := httptest.NewRecorder()

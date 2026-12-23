@@ -343,3 +343,22 @@ func (c *deadlineConn) Write(buffer []byte) (int, error) {
 // Handler is intentionally the only exposed behavior: the gateway has no
 // administrative HTTP routes and never reports destination or request data.
 var _ http.Handler = (*Gateway)(nil)
+
+// ValidBuildProxyURL checks the proxy origin shared by configuration and BuildKit.
+func ValidBuildProxyURL(value string) bool {
+	if value == "" || value != strings.TrimSpace(value) || value != strings.ToLower(value) {
+		return false
+	}
+	parsed, err := url.Parse(value)
+	if err != nil || parsed.Scheme != "http" || parsed.User != nil || parsed.Hostname() == "" ||
+		parsed.Path != "" || parsed.RawPath != "" || parsed.RawQuery != "" || parsed.Fragment != "" ||
+		parsed.String() != value {
+		return false
+	}
+	_, port, err := net.SplitHostPort(parsed.Host)
+	if err != nil {
+		return false
+	}
+	portNumber, err := strconv.Atoi(port)
+	return err == nil && portNumber >= 1 && portNumber <= 65535
+}

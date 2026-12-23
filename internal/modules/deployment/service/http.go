@@ -2,6 +2,8 @@ package service
 
 import (
 	"errors"
+	"github.com/owndock/owndock/internal/shared/rollout"
+	"github.com/owndock/owndock/internal/shared/runtimeidentity"
 	"net/http"
 	"strings"
 	"time"
@@ -12,28 +14,36 @@ import (
 )
 
 type HTTP struct {
-	useCase *biz.UseCase
+	useCase  *biz.UseCase
+	Composer *biz.Composer
 }
 
 type response struct {
-	ID                   string              `json:"id"`
-	ProjectID            string              `json:"project_id,omitempty"`
-	ApplicationID        string              `json:"application_id"`
-	EnvironmentID        string              `json:"environment_id"`
-	Revision             string              `json:"revision"`
-	Status               biz.Status          `json:"status"`
-	FailureCategory      biz.FailureCategory `json:"failure_category,omitempty"`
-	CreatedAt            time.Time           `json:"created_at"`
-	UpdatedAt            *time.Time          `json:"updated_at,omitempty"`
-	ReleaseID            string              `json:"release_id,omitempty"`
-	RuntimeTargetID      string              `json:"runtime_target_id,omitempty"`
-	Operation            biz.Operation       `json:"operation,omitempty"`
-	TriggerSource        biz.TriggerSource   `json:"trigger_source,omitempty"`
-	SourceArtifactID     string              `json:"source_artifact_id,omitempty"`
-	SourceBuildID        string              `json:"source_build_id,omitempty"`
-	BuildConfigurationID string              `json:"build_configuration_id,omitempty"`
-	SourceDeploymentID   string              `json:"source_deployment_id,omitempty"`
-	Admission            *admissionResponse  `json:"admission,omitempty"`
+	Bindings             runtimeidentity.Bindings `json:"bindings,omitzero"`
+	RequestedBy          string                   `json:"requested_by,omitempty"`
+	ReviewedBy           string                   `json:"reviewed_by,omitempty"`
+	ID                   string                   `json:"id"`
+	ProjectID            string                   `json:"project_id,omitempty"`
+	ApplicationID        string                   `json:"application_id"`
+	EnvironmentID        string                   `json:"environment_id"`
+	Revision             string                   `json:"revision"`
+	Status               biz.Status               `json:"status"`
+	FailureCategory      biz.FailureCategory      `json:"failure_category,omitempty"`
+	CreatedAt            time.Time                `json:"created_at"`
+	UpdatedAt            *time.Time               `json:"updated_at,omitempty"`
+	ReleaseID            string                   `json:"release_id,omitempty"`
+	ReleaseImageDigest   string                   `json:"release_image_digest,omitempty"`
+	RuntimeTargetID      string                   `json:"runtime_target_id,omitempty"`
+	Strategy             string                   `json:"strategy,omitempty"`
+	Report               *rollout.Report          `json:"report,omitempty"`
+	Rollout              rollout.Policy           `json:"rollout,omitzero"`
+	Operation            biz.Operation            `json:"operation,omitempty"`
+	TriggerSource        biz.TriggerSource        `json:"trigger_source,omitempty"`
+	SourceArtifactID     string                   `json:"source_artifact_id,omitempty"`
+	SourceBuildID        string                   `json:"source_build_id,omitempty"`
+	BuildConfigurationID string                   `json:"build_configuration_id,omitempty"`
+	SourceDeploymentID   string                   `json:"source_deployment_id,omitempty"`
+	Admission            *admissionResponse       `json:"admission,omitempty"`
 }
 
 type admissionRequirementsResponse struct {
@@ -127,10 +137,13 @@ func NewHTTP(useCase *biz.UseCase) *HTTP {
 
 func (s *HTTP) createFormal(w http.ResponseWriter, r *http.Request, principal security.Principal, projectID string) {
 	var request struct {
-		ReleaseID       string `json:"release_id"`
-		ApplicationID   string `json:"application_id"`
-		EnvironmentID   string `json:"environment_id"`
-		RuntimeTargetID string `json:"runtime_target_id"`
+		ReleaseID       string                   `json:"release_id"`
+		ApplicationID   string                   `json:"application_id"`
+		EnvironmentID   string                   `json:"environment_id"`
+		RuntimeTargetID string                   `json:"runtime_target_id"`
+		Strategy        string                   `json:"strategy"`
+		Bindings        runtimeidentity.Bindings `json:"bindings,omitzero"`
+		Rollout         rollout.Policy           `json:"rollout,omitzero"`
 	}
 	if err := httpx.DecodeJSON(w, r, &request); errors.Is(err, httpx.ErrUnsupportedMediaType) {
 		httpx.ErrorRequest(w, r, http.StatusUnsupportedMediaType, "unsupported_media_type")
@@ -143,7 +156,7 @@ func (s *HTTP) createFormal(w http.ResponseWriter, r *http.Request, principal se
 	item, err := s.useCase.CreateFormal(
 		r.Context(), principal, projectID, request.ReleaseID, request.ApplicationID,
 		request.EnvironmentID, request.RuntimeTargetID, headerKey,
-		r.Header.Get("X-Request-ID"),
+		r.Header.Get("X-Request-ID"), biz.ReleaseOptions{Bindings: request.Bindings, Strategy: request.Strategy, Rollout: request.Rollout},
 	)
 	if writeFormalError(w, r, err) {
 		return
@@ -232,7 +245,7 @@ func writeFormalError(w http.ResponseWriter, r *http.Request, err error) bool {
 		httpx.ErrorRequest(w, r, http.StatusUnauthorized, "unauthenticated")
 	case errors.Is(err, security.ErrForbidden):
 		httpx.ErrorRequest(w, r, http.StatusForbidden, "forbidden")
-	case errors.Is(err, biz.ErrInvalidProject),
+	case errors.Is(err, biz.ErrInvalidStrategy), errors.Is(err, biz.ErrInvalidProject),
 		errors.Is(err, biz.ErrInvalidRelease),
 		errors.Is(err, biz.ErrInvalidApplication),
 		errors.Is(err, biz.ErrInvalidEnvironment),
@@ -301,12 +314,67 @@ func (s *HTTP) HandleFormal(w http.ResponseWriter, r *http.Request) {
 	}
 	projectID := segments[3]
 	switch {
+	case len(segments) == 7 && segments[5] == "compose" && segments[6] == "actions" && r.Method == http.MethodPost:
+		if s.Composer == nil {
+			httpx.ErrorRequest(w, r, 503, "ops_unavailable")
+			return
+		}
+		var body struct {
+			ID     string `json:"id"`
+			Action string `json:"action"`
+		}
+		if !httpx.DecodeRequest(w, r, &body) {
+			return
+		}
+		job, err := s.Composer.Action(r.Context(), principal, projectID, body.ID, body.Action, strings.TrimSpace(r.Header.Get("Idempotency-Key")))
+		if !writeFormalError(w, r, err) {
+			httpx.JSON(w, 202, composeResponse(job))
+		}
+	case len(segments) == 6 && segments[5] == "compose":
+		if s.Composer == nil {
+			httpx.ErrorRequest(w, r, 503, "ops_unavailable")
+			return
+		}
+		if r.Method == http.MethodGet {
+			if writeFormalError(w, r, principal.Require(security.PermissionDeploymentRead)) {
+				return
+			}
+			rows, err := s.Composer.Store.History(r.Context(), principal.OrganizationID, projectID, r.URL.Query().Get("before"))
+			if !writeFormalError(w, r, err) {
+				items := make([]map[string]any, 0, len(rows))
+				for _, row := range rows {
+					items = append(items, composeResponse(row))
+				}
+				httpx.JSON(w, 200, map[string]any{"items": items})
+			}
+			return
+		}
+		if r.Method != http.MethodPost {
+			httpx.ErrorRequest(w, r, 405, "method_not_allowed")
+			return
+		}
+		var plan composePlan
+		if !httpx.DecodeRequest(w, r, &plan) {
+			return
+		}
+		job, err := s.Composer.Submit(r.Context(), principal, projectID, strings.TrimSpace(r.Header.Get("Idempotency-Key")), plan.domain())
+		if errors.Is(err, biz.ErrAutomaticDeploymentNotAllowed) {
+			err = biz.ErrInvalidStrategy
+		}
+		if !writeFormalError(w, r, err) {
+			httpx.JSON(w, 202, composeResponse(job))
+		}
 	case len(segments) == 5 && r.Method == http.MethodGet:
 		s.listFormal(w, r, principal, projectID)
 	case len(segments) == 5 && r.Method == http.MethodPost:
 		s.createFormal(w, r, principal, projectID)
 	case len(segments) == 6 && r.Method == http.MethodGet:
 		s.getFormal(w, r, principal, projectID, segments[5])
+	case len(segments) == 7 && (segments[6] == "approve" || segments[6] == "reject") && r.Method == http.MethodPost:
+		item, err := s.useCase.ReviewFormal(r.Context(), principal, projectID, segments[5], segments[6] == "approve", r.Header.Get("X-Request-ID"))
+		if !writeFormalError(w, r, err) {
+			httpx.JSON(w, http.StatusAccepted, toResponse(item))
+		}
 	case len(segments) == 7 && segments[6] == "cancel" && r.Method == http.MethodPost:
 		s.cancelFormal(w, r, principal, projectID, segments[5])
 	case len(segments) == 7 && segments[6] == "retry" && r.Method == http.MethodPost:
@@ -319,11 +387,12 @@ func (s *HTTP) HandleFormal(w http.ResponseWriter, r *http.Request) {
 }
 
 func toResponse(item biz.Deployment) response {
-	result := response{
+	result := response{RequestedBy: item.RequestedBy, ReviewedBy: item.ReviewedBy,
 		ID: item.ID, ProjectID: item.ProjectID, ApplicationID: item.ApplicationID,
 		EnvironmentID: item.EnvironmentID, Revision: item.Revision, Status: item.Status,
 		FailureCategory: item.FailureCategory,
-		CreatedAt:       item.CreatedAt, ReleaseID: item.ReleaseID, RuntimeTargetID: item.RuntimeTargetID,
+		Strategy:        item.Strategy, Report: item.Report, Rollout: item.Rollout, Bindings: item.Bindings, CreatedAt: item.CreatedAt, ReleaseID: item.ReleaseID,
+		ReleaseImageDigest: item.ReleaseImageDigest, RuntimeTargetID: item.RuntimeTargetID,
 		Operation: item.Operation, TriggerSource: item.TriggerSource,
 		SourceArtifactID: item.SourceArtifactID, SourceBuildID: item.SourceBuildID,
 		BuildConfigurationID: item.BuildConfigurationID,

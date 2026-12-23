@@ -1,6 +1,8 @@
 package agentprotocol
 
 import (
+	"github.com/owndock/owndock/internal/shared/rollout"
+	"github.com/owndock/owndock/internal/shared/runtimeidentity"
 	"time"
 
 	"github.com/owndock/owndock/internal/shared/runtimespec"
@@ -10,6 +12,7 @@ import (
 // Server and Agent transports. It remains separate from AgentCommand so JSON
 // evolution cannot silently change the domain/idempotency representation.
 type CommandDocument struct {
+	Control      *ContainerControl         `json:"container_control,omitempty"`
 	CommandID    string                    `json:"command_id"`
 	Kind         AgentCommandKind          `json:"kind"`
 	Deadline     time.Time                 `json:"deadline"`
@@ -18,13 +21,24 @@ type CommandDocument struct {
 	Cutover      *CutoverDocument          `json:"cutover,omitempty"`
 	Inventory    *RuntimeInventoryDocument `json:"runtime_inventory,omitempty"`
 	Ingress      *IngressDocument          `json:"ingress,omitempty"`
+	Diagnostic   *RouteDiagnosticDocument  `json:"route_diagnostic,omitempty"`
 }
 
 type RuntimeProbeDocument struct {
 	RuntimeTargetID string `json:"runtime_target_id"`
 }
 
+type RouteDiagnosticDocument struct {
+	RouteID  string `json:"route_id"`
+	Hostname string `json:"hostname"`
+	Port     uint16 `json:"port"`
+	UseTLS   bool   `json:"use_tls"`
+}
+
 type IngressDocument struct {
+	Stage         int                    `json:"stage,omitempty"`
+	Strategy      string                 `json:"strategy,omitempty"`
+	Rollout       rollout.Policy         `json:"rollout,omitzero"`
 	HostRevision  uint64                 `json:"host_revision"`
 	ConfigDigest  string                 `json:"config_digest"`
 	Routes        []IngressRouteDocument `json:"routes"`
@@ -60,17 +74,21 @@ type RuntimeInventoryDocument struct {
 }
 
 type DeploymentDocument struct {
-	DeploymentID    string `json:"deployment_id"`
-	WorkerID        string `json:"worker_id"`
-	FencingToken    uint64 `json:"fencing_token"`
-	CutoverSequence uint64 `json:"cutover_sequence"`
-	RuntimeTargetID string `json:"runtime_target_id"`
-	ContainerName   string `json:"container_name"`
+	Bindings        runtimeidentity.Bindings `json:"bindings,omitzero"`
+	DeploymentID    string                   `json:"deployment_id"`
+	WorkerID        string                   `json:"worker_id"`
+	FencingToken    uint64                   `json:"fencing_token"`
+	CutoverSequence uint64                   `json:"cutover_sequence"`
+	RuntimeTargetID string                   `json:"runtime_target_id"`
+	ContainerName   string                   `json:"container_name"`
 
-	ProjectID     string `json:"project_id,omitempty"`
-	ApplicationID string `json:"application_id,omitempty"`
-	EnvironmentID string `json:"environment_id,omitempty"`
-	ImageDigest   string `json:"image_digest,omitempty"`
+	OrganizationID string `json:"organization_id,omitempty"`
+	ProjectID      string `json:"project_id,omitempty"`
+	ReleaseID      string `json:"release_id,omitempty"`
+	ApplicationID  string `json:"application_id,omitempty"`
+	EnvironmentID  string `json:"environment_id,omitempty"`
+	ManagedHostID  string `json:"managed_host_id,omitempty"`
+	ImageDigest    string `json:"image_digest,omitempty"`
 
 	RegistryAuthorization []byte              `json:"registry_authorization,omitempty"`
 	RuntimeSpec           RuntimeSpecDocument `json:"runtime_spec,omitzero"`
@@ -138,11 +156,22 @@ func NewCommandDocument(command AgentCommand) *CommandDocument {
 	}
 	if command.Ingress != nil {
 		document.Ingress = &IngressDocument{HostRevision: command.Ingress.HostRevision,
-			ConfigDigest:  command.Ingress.ConfigDigest,
-			Routes:        make([]IngressRouteDocument, len(command.Ingress.Routes)),
+			ConfigDigest: command.Ingress.ConfigDigest,
+			Routes:       make([]IngressRouteDocument, len(command.Ingress.Routes)),
+			Stage:        command.Ingress.Stage, Strategy: command.Ingress.Strategy, Rollout: command.Ingress.Rollout,
 			ProbeRouteIDs: append([]string(nil), command.Ingress.ProbeRouteIDs...)}
 		for index, route := range command.Ingress.Routes {
 			document.Ingress.Routes[index] = ingressRouteDocumentFromDomain(route)
+		}
+	}
+	if command.Control != nil {
+		v := *command.Control
+		document.Control = &v
+	}
+	if command.Diagnostic != nil {
+		document.Diagnostic = &RouteDiagnosticDocument{
+			RouteID: command.Diagnostic.RouteID, Hostname: command.Diagnostic.Hostname,
+			Port: command.Diagnostic.Port, UseTLS: command.Diagnostic.UseTLS,
 		}
 	}
 	return document
@@ -182,11 +211,22 @@ func (d CommandDocument) Domain() AgentCommand {
 	}
 	if d.Ingress != nil {
 		command.Ingress = &IngressCommand{HostRevision: d.Ingress.HostRevision,
-			ConfigDigest:  d.Ingress.ConfigDigest,
-			Routes:        make([]IngressRoute, len(d.Ingress.Routes)),
+			ConfigDigest: d.Ingress.ConfigDigest,
+			Routes:       make([]IngressRoute, len(d.Ingress.Routes)),
+			Stage:        d.Ingress.Stage, Strategy: d.Ingress.Strategy, Rollout: d.Ingress.Rollout,
 			ProbeRouteIDs: append([]string(nil), d.Ingress.ProbeRouteIDs...)}
 		for index, route := range d.Ingress.Routes {
 			command.Ingress.Routes[index] = route.domain()
+		}
+	}
+	if d.Control != nil {
+		v := *d.Control
+		command.Control = &v
+	}
+	if d.Diagnostic != nil {
+		command.Diagnostic = &RouteDiagnosticCommand{
+			RouteID: d.Diagnostic.RouteID, Hostname: d.Diagnostic.Hostname,
+			Port: d.Diagnostic.Port, UseTLS: d.Diagnostic.UseTLS,
 		}
 	}
 	return command
@@ -216,17 +256,20 @@ func newDeploymentDocument(
 		CutoverSequence: command.CutoverSequence,
 		RuntimeTargetID: command.RuntimeTargetID,
 		ContainerName:   command.ContainerName,
+		OrganizationID:  command.OrganizationID,
 		ProjectID:       command.ProjectID,
+		ReleaseID:       command.ReleaseID,
 		ApplicationID:   command.ApplicationID,
 		EnvironmentID:   command.EnvironmentID,
+		ManagedHostID:   command.ManagedHostID,
 		ImageDigest:     command.ImageDigest,
 		RegistryAuthorization: append(
 			[]byte(nil),
 			command.RegistryAuthorization...,
 		),
-		RuntimeSpec:    newRuntimeSpecDocument(command.RuntimeSpec),
-		Environment:    append([]string(nil), command.Environment...),
-		ManagedIngress: command.ManagedIngress,
+		RuntimeSpec: newRuntimeSpecDocument(command.RuntimeSpec),
+		Environment: append([]string(nil), command.Environment...),
+		Bindings:    command.Bindings, ManagedIngress: command.ManagedIngress,
 	}
 }
 
@@ -238,17 +281,20 @@ func (d DeploymentDocument) domain() *DeploymentCommand {
 		CutoverSequence: d.CutoverSequence,
 		RuntimeTargetID: d.RuntimeTargetID,
 		ContainerName:   d.ContainerName,
+		OrganizationID:  d.OrganizationID,
 		ProjectID:       d.ProjectID,
+		ReleaseID:       d.ReleaseID,
 		ApplicationID:   d.ApplicationID,
 		EnvironmentID:   d.EnvironmentID,
+		ManagedHostID:   d.ManagedHostID,
 		ImageDigest:     d.ImageDigest,
 		RegistryAuthorization: append(
 			[]byte(nil),
 			d.RegistryAuthorization...,
 		),
-		RuntimeSpec:    d.RuntimeSpec.domain(),
-		Environment:    append([]string(nil), d.Environment...),
-		ManagedIngress: d.ManagedIngress,
+		RuntimeSpec: d.RuntimeSpec.domain(),
+		Environment: append([]string(nil), d.Environment...),
+		Bindings:    d.Bindings, ManagedIngress: d.ManagedIngress,
 	}
 }
 

@@ -8,33 +8,39 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/owndock/owndock/internal/shared/evidencefile"
+	"github.com/owndock/owndock/internal/shared/releaseidentity"
 )
 
 var (
 	validReleaseValue = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$`)
-	validVersion      = regexp.MustCompile(`^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$`)
 	errInvalidPackage = errors.New("Agent package input is invalid")
 )
 
 type packageConfig struct {
-	Binary           string
-	Manager          string
-	ServiceUnit      string
-	IngressUnit      string
-	IngressCompose   string
-	IngressBootstrap string
-	IngressImageLock string
-	ConfigExample    string
-	OutputDir        string
-	Version          string
-	GOOS             string
-	GOARCH           string
+	Binary                 string
+	Manager                string
+	ServiceUnit            string
+	IngressUnit            string
+	IngressCompose         string
+	IngressBootstrap       string
+	IngressImageLock       string
+	CollectorCompose       string
+	CollectorConfig        string
+	ObservabilityImageLock string
+	ConfigExample          string
+	OutputDir              string
+	Version                string
+	GOOS                   string
+	GOARCH                 string
 }
 
 type packageEntry struct {
@@ -52,6 +58,9 @@ func main() {
 	flag.StringVar(&config.IngressCompose, "ingress-compose", "packaging/agent/owndock-ingress.compose.yaml", "path to the ingress Compose file")
 	flag.StringVar(&config.IngressBootstrap, "ingress-bootstrap", "packaging/agent/owndock-ingress-bootstrap.json", "path to the ingress bootstrap config")
 	flag.StringVar(&config.IngressImageLock, "ingress-image-lock", "packaging/agent/owndock-ingress-image.json", "path to the ingress image lock")
+	flag.StringVar(&config.CollectorCompose, "collector-compose", "packaging/agent/owndock-collector.compose.yaml", "path to the Collector Compose file")
+	flag.StringVar(&config.CollectorConfig, "collector-config", "packaging/agent/owndock-collector.yaml", "path to the Collector configuration")
+	flag.StringVar(&config.ObservabilityImageLock, "observability-image-lock", "deploy/observability-images.lock.yaml", "path to the observability image lock")
 	flag.StringVar(&config.ConfigExample, "config-example", "configs/agent.yaml", "path to the Agent configuration example")
 	flag.StringVar(&config.OutputDir, "output", "dist", "output directory")
 	flag.StringVar(&config.Version, "version", "", "release version")
@@ -67,7 +76,7 @@ func main() {
 }
 
 func buildPackage(config packageConfig) (string, string, error) {
-	if !validVersion.MatchString(config.Version) || len(config.Version) > 64 {
+	if !releaseidentity.ValidCandidateVersion(config.Version) {
 		return "", "", errInvalidPackage
 	}
 	for _, value := range []string{config.GOOS, config.GOARCH} {
@@ -77,7 +86,8 @@ func buildPackage(config packageConfig) (string, string, error) {
 	}
 	if config.GOOS != "linux" ||
 		(config.GOARCH != "amd64" && config.GOARCH != "arm64") ||
-		strings.TrimSpace(config.OutputDir) == "" {
+		strings.TrimSpace(config.OutputDir) == "" || strings.TrimSpace(config.OutputDir) != config.OutputDir ||
+		filepath.Clean(config.OutputDir) != config.OutputDir {
 		return "", "", errInvalidPackage
 	}
 	inputs := []struct {
@@ -92,6 +102,9 @@ func buildPackage(config packageConfig) (string, string, error) {
 		{name: "owndock-ingress.compose.yaml", path: config.IngressCompose, mode: 0o640},
 		{name: "owndock-ingress-bootstrap.json", path: config.IngressBootstrap, mode: 0o640},
 		{name: "owndock-ingress-image.json", path: config.IngressImageLock, mode: 0o644},
+		{name: "owndock-collector.compose.yaml", path: config.CollectorCompose, mode: 0o640},
+		{name: "owndock-collector.yaml", path: config.CollectorConfig, mode: 0o640},
+		{name: "observability-images.lock.yaml", path: config.ObservabilityImageLock, mode: 0o644},
 		{name: "agent.yaml.example", path: config.ConfigExample, mode: 0o640},
 	}
 	entries := make([]packageEntry, 0, len(inputs)+3)
@@ -113,42 +126,42 @@ func buildPackage(config packageConfig) (string, string, error) {
 		packageEntry{Name: "INSTALL.md", Mode: 0o644, Data: []byte(installInstructions(config.Version))},
 	)
 	sort.Slice(entries, func(left, right int) bool { return entries[left].Name < entries[right].Name })
-	if err := os.MkdirAll(config.OutputDir, 0o755); err != nil {
+	if err := prepareOutputDirectory(config.OutputDir); err != nil {
 		return "", "", fmt.Errorf("create Agent package output: %w", err)
 	}
 	baseName := fmt.Sprintf("owndock-agent_%s_%s_%s", config.Version, config.GOOS, config.GOARCH)
 	archivePath := filepath.Join(config.OutputDir, baseName+".tar.gz")
-	if err := writeArchive(archivePath, baseName, entries); err != nil {
+	archiveDigest, err := writeArchive(archivePath, baseName, entries)
+	if err != nil {
 		return "", "", err
 	}
-	archiveValue, err := os.ReadFile(archivePath)
-	if err != nil {
-		return "", "", fmt.Errorf("read Agent package: %w", err)
-	}
-	digest := sha256.Sum256(archiveValue)
 	checksumPath := archivePath + ".sha256"
-	checksum := hex.EncodeToString(digest[:]) + "  " + filepath.Base(archivePath) + "\n"
+	checksum := hex.EncodeToString(archiveDigest[:]) + "  " + filepath.Base(archivePath) + "\n"
 	if err := writeFileAtomically(checksumPath, []byte(checksum), 0o644); err != nil {
 		return "", "", err
 	}
 	return archivePath, checksumPath, nil
 }
 
-func readRegularFile(path string) ([]byte, error) {
-	info, err := os.Lstat(path)
-	if err != nil {
-		return nil, err
+func prepareOutputDirectory(path string) error {
+	if err := os.MkdirAll(path, 0o755); err != nil {
+		return err
 	}
-	if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Size() > 256*1024*1024 {
-		return nil, errInvalidPackage
+	outputInfo, err := os.Lstat(path)
+	if err != nil || !outputInfo.IsDir() || outputInfo.Mode()&os.ModeSymlink != 0 {
+		return errors.New("Agent package output must be a real directory")
 	}
-	return os.ReadFile(path)
+	return nil
 }
 
-func writeArchive(path, root string, entries []packageEntry) (result error) {
+func readRegularFile(path string) ([]byte, error) {
+	return evidencefile.ReadRegular(path, "Agent package input", false, 256*1024*1024)
+}
+
+func writeArchive(path, root string, entries []packageEntry) (digest [sha256.Size]byte, result error) {
 	temporary, err := os.CreateTemp(filepath.Dir(path), ".owndock-agent-package-*")
 	if err != nil {
-		return fmt.Errorf("create Agent package: %w", err)
+		return digest, fmt.Errorf("create Agent package: %w", err)
 	}
 	temporaryPath := temporary.Name()
 	defer func() {
@@ -157,9 +170,10 @@ func writeArchive(path, root string, entries []packageEntry) (result error) {
 			_ = os.Remove(temporaryPath)
 		}
 	}()
-	gzipWriter, err := gzip.NewWriterLevel(temporary, gzip.BestCompression)
+	hasher := sha256.New()
+	gzipWriter, err := gzip.NewWriterLevel(io.MultiWriter(temporary, hasher), gzip.BestCompression)
 	if err != nil {
-		return fmt.Errorf("create Agent package compressor: %w", err)
+		return digest, fmt.Errorf("create Agent package compressor: %w", err)
 	}
 	gzipWriter.Header.ModTime = time.Unix(0, 0).UTC()
 	gzipWriter.Header.OS = 255
@@ -170,7 +184,7 @@ func writeArchive(path, root string, entries []packageEntry) (result error) {
 		Format: tar.FormatPAX,
 	}
 	if err := tarWriter.WriteHeader(directoryHeader); err != nil {
-		return fmt.Errorf("write Agent package directory: %w", err)
+		return digest, fmt.Errorf("write Agent package directory: %w", err)
 	}
 	for _, entry := range entries {
 		header := &tar.Header{
@@ -180,31 +194,35 @@ func writeArchive(path, root string, entries []packageEntry) (result error) {
 			Format: tar.FormatPAX,
 		}
 		if err := tarWriter.WriteHeader(header); err != nil {
-			return fmt.Errorf("write Agent package header: %w", err)
+			return digest, fmt.Errorf("write Agent package header: %w", err)
 		}
 		if _, err := tarWriter.Write(entry.Data); err != nil {
-			return fmt.Errorf("write Agent package content: %w", err)
+			return digest, fmt.Errorf("write Agent package content: %w", err)
 		}
 	}
 	if err := tarWriter.Close(); err != nil {
-		return fmt.Errorf("close Agent package archive: %w", err)
+		return digest, fmt.Errorf("close Agent package archive: %w", err)
 	}
 	if err := gzipWriter.Close(); err != nil {
-		return fmt.Errorf("close Agent package compressor: %w", err)
+		return digest, fmt.Errorf("close Agent package compressor: %w", err)
+	}
+	if err := temporary.Chmod(0o644); err != nil {
+		return digest, fmt.Errorf("protect Agent package: %w", err)
 	}
 	if err := temporary.Sync(); err != nil {
-		return fmt.Errorf("sync Agent package: %w", err)
+		return digest, fmt.Errorf("sync Agent package: %w", err)
 	}
 	if err := temporary.Close(); err != nil {
-		return fmt.Errorf("close Agent package: %w", err)
-	}
-	if err := os.Chmod(temporaryPath, 0o644); err != nil {
-		return fmt.Errorf("protect Agent package: %w", err)
+		return digest, fmt.Errorf("close Agent package: %w", err)
 	}
 	if err := os.Rename(temporaryPath, path); err != nil {
-		return fmt.Errorf("replace Agent package: %w", err)
+		return digest, fmt.Errorf("replace Agent package: %w", err)
 	}
-	return nil
+	if err := syncOutputDirectory(filepath.Dir(path)); err != nil {
+		return digest, fmt.Errorf("sync Agent package directory: %w", err)
+	}
+	copy(digest[:], hasher.Sum(nil))
+	return digest, nil
 }
 
 func writeFileAtomically(path string, value []byte, mode os.FileMode) (result error) {
@@ -234,7 +252,19 @@ func writeFileAtomically(path string, value []byte, mode os.FileMode) (result er
 	if err := os.Rename(temporaryPath, path); err != nil {
 		return err
 	}
-	return nil
+	return syncOutputDirectory(filepath.Dir(path))
+}
+
+func syncOutputDirectory(path string) error {
+	directory, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	if err := directory.Sync(); err != nil {
+		_ = directory.Close()
+		return err
+	}
+	return directory.Close()
 }
 
 func installInstructions(version string) string {
@@ -259,6 +289,19 @@ token file; the persisted private key and CSR are reused. If local install was
 interrupted after the response was persisted, use:
 
        sudo owndock-agentctl enroll --recover
+
+After enrollment, configure /etc/owndock/collector.env as documented and start
+the packaged Collector with:
+
+       sudo docker compose --project-name owndock-collector \
+         --env-file /etc/owndock/collector.env \
+         -f /opt/owndock-agent/current/owndock-collector.compose.yaml \
+         up --detach --remove-orphans
+
+The Collector receives only the Agent's filtered telemetry Docker socket. It
+does not mount the privileged Docker Engine socket or the host-wide Docker log
+directory. The Agent tails identity-verified managed containers and exports
+their bounded, redacted logs directly over its mTLS identity.
 
 Rollback keeps configuration, identity and state unchanged:
 

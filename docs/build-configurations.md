@@ -155,3 +155,102 @@ GET/PATCH /api/v1/projects/{project_id}/applications/{application_id}/build-conf
 ```
 
 当前 API 是 pre-release。触发、状态推进、取消、重试、有界 Build 日志、Artifact 与 Release 交接已经开放。使用方式见[手动触发 Build](builds.md)、[Build 日志](build-logs.md)与[Artifact 与 Release 交接](artifacts.md)。
+
+## Dockerfile checks and approval
+
+Upgrade all build workers before enabling pipeline edits on the API. Older workers can ignore the checks. Drain active builds before switching workers.
+
+For a Git repository with named Dockerfile stages, set the following configuration field.
+
+```json
+{"pipeline":{"checks":["lint","test"],"target":"runtime","args":{"APP_MODE":"ci"}}}
+```
+
+Each check runs as a separate BuildKit target without exporting an image. A failed check stops the build before publication. The final solve exports the selected target, or the default stage when target is empty. An empty checks list skips pre-publication checks. Build arguments are public and persisted with the configuration snapshot. Never put credentials or secrets in them.
+
+### 并行检查、条件与审批
+
+升级时先暂停触发，等待正在运行的构建结束。更新所有执行节点和 API 后再启用规则。旧执行节点可能忽略审批和条件，待审批构建未处理前不要回滚到旧版本。
+
+```json
+{
+  "pipeline": {
+    "approval": true,
+    "checks": ["lint", "test", "docs"],
+    "rules": {
+      "test": {"parallel": true, "when": "branch", "retries": 1},
+      "docs": {"when": "tag"}
+    },
+    "target": "runtime",
+    "args": {"APP_MODE": "ci"}
+  }
+}
+```
+
+启用审批后，每次构建都先进入队列。维护者或所有者在构建详情核对提交后批准，或取消本次构建。审批写入 `build.approved` 审计事件。整次重试会产生新构建，需重新审批。构建审批与生产部署审批独立。
+
+分支构建并行运行 lint 和 test，跳过 docs。标签构建先运行 lint，再运行 docs。条件只控制独立检查，最终镜像依赖的 Dockerfile 阶段仍由 BuildKit 执行。勾选“加入上一组并行”可连续加入同一组，首项必须单独起组。每条流水线最多 8 个检查，组内检查全部通过或跳过后进入下一组。单项允许额外重试 0 至 2 次，共用构建超时。网络策略拒绝、认证失败、资源超限和取消不重试。检查脚本应能安全重复执行。
+
+### 组合条件
+
+流水线的 `limit` 设置每组并发上限，可选 1 至 8，默认 2。小型执行节点建议先保留默认值。每项检查可组合以下条件。
+
+| 字段 | 示例 | 作用 |
+| --- | --- | --- |
+| when | branch | 仅分支，或用 tag 限定标签 |
+| include | main,qa/* | 匹配任意一个短名称，星号可跨目录 |
+| exclude | qa/private/* | 命中时跳过，优先于匹配规则 |
+| sources | manual,webhook | 手动或 Git 推送，也可选 schedule、trigger_api、retry |
+
+未设置的条件不限制执行。不同字段同时生效。名称列表最多 8 项，使用英文逗号分隔。整条流水线重试会保留原触发方式对应的检查，并额外运行匹配 retry 的检查。旧重试记录缺少原触发来源时，保守执行所有符合名称和类型条件的检查。
+
+## Managed ingress deployments
+
+The optional strategy field on a deployment or an automatic deployment rule accepts blue_green and canary. Omit it for existing behavior. Upgrade agents, workers and server before enabling strategies in the Web. Automatic rules still accept only development environments. Production approval and retry requirements remain in force.
+
+Use a standard deployment first. Both strategies require an Agent with managed ingress, a previously committed route on the same host and target, and a candidate that serves GET / with HTTP 200–399. The private probe requires the expected response marker and reads up to 4 KiB. An existing route cannot be renamed during a rollout.
+
+Blue-green checks the candidate privately before switching all traffic. Canary uses private checks, 10%, 50%, then full traffic. Each stage including full traffic receives three probes two seconds apart. Failure during preparation triggers restoration of the committed routes before candidate cleanup. If the gateway is unreachable, restoration can require retries. Once committed, rollback is a separate deployment. These probes do not evaluate aggregate user traffic or error budgets.
+
+Run `sh deploy/rollout_integration_test.sh` from the repository root with Docker, Go, shasum and the pinned Caddy image available locally. The test uses an internal Docker network without publishing ports. It exercises a startup failure, an HTTP 503 after reaching 10%, successful promotion and a blue-green switch back.
+
+### Custom rollout policy
+
+Set rollout on a deployment or an automatic deployment rule. Upgrade Agents, workers and the API before using this field. For example, the following fragment checks 5xx responses and P95 at 7%, 33% and 100%.
+
+```json
+{
+  "strategy": "canary",
+  "rollout": {
+    "steps": "7,33",
+    "seconds": 60,
+    "error_bps": 125,
+    "p95_ms": 450,
+    "minimum": 10
+  }
+}
+```
+
+Use one to five increasing whole percentages below 100. The final step is implicit. Blue-green accepts no intermediate percentages. Each traffic stage lasts 4–180 seconds with a 360-second total budget, excluding private preflight and drain time. With a metric threshold enabled, set at least 45 seconds per stage and a minimum request count. Use a window long enough for several scrapes. The Agent continues HTTP checks during this time. Omit both thresholds for HTTP-only checks.
+
+Upgrade the collector with the Agent before setting thresholds. Public requests pass through a loopback listener per deployment. The managed listener still provides route totals. The server filters by organization, managed host, hostname and deployment alias. Private probes bypass the deployment listener. Estimated counts use Prometheus counter increases. Insufficient data or a breach aborts promotion.
+
+Maintainers can set `rollout.watch` to true with thresholds. After success the worker checks non-overlapping windows of `seconds`. The report compares the current window with the previous deployment during the window preceding request creation. Only enabled metrics are shown. Missing samples reset the breach count. Two consecutive breaches of the same type request an audited rollback to the previous successful release for that slot. Production requires approval. Any newer deployment sequence ends the watch. Rollbacks do not inherit the policy.
+
+## Revision history and scheduled builds
+
+Edits retain up to 20 previous configurations. A maintainer can PATCH with `expected_version` and `restore_version` to create a new revision from a retained snapshot. References are checked again. History starts with the first edit after the upgrade.
+
+Schedules use a fixed interval of 1 to 43,200 minutes or a numeric five-field UTC Cron expression with minutes set to zero. A delayed run skips missed slots and advances to the next future occurrence. Each run resolves the configured Git ref even if its commit has not changed. A build with trigger `schedule` can also trigger development deployment when enabled. Disable the schedule before retiring its credentials. The worker advances the schedule in the same transaction as build creation and audit recording.
+
+## Runtime resources
+
+Use an upgraded Agent for project runtime inventory operations. Create local Docker volumes and bridge networks on the target that runs the application. Manual deployments and automatic deployment rules accept up to eight named volumes under /data or /mnt and eight additional networks. Paths must be distinct and cannot overlap. Use unique names within each resource type. Legacy singular fields still work. Do not combine singular and plural forms of the same resource. Upgrade the Agent before using arrays.
+
+Each automatic target has its own bindings in the build snapshot. The artifact carries these through to development deployment. Retry and rollback retain the source deployment's bindings. A rollback does not restore the volume contents. Only maintainers and owners can change a configuration with attached resources.
+
+```json
+{"bindings":{"volumes":[{"volume":"assets","path":"/data/assets","read_only":true},{"volume":"cache","path":"/mnt/cache"}],"networks":["frontend","backend"]}}
+```
+
+Select read-only access when writes are unnecessary. A live network connection change applies to that container only. Redeploy with the desired bindings to persist changes or unmount a volume. The Agent checks resource ownership and uses non-forced deletion. Back up data before deleting an unused volume.

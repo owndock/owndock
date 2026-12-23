@@ -25,7 +25,7 @@ func (h *AgentCertificateRotationHTTP) ServeHTTP(w http.ResponseWriter, r *http.
 		httpx.ErrorRequest(w, r, http.StatusServiceUnavailable, "agent_certificate_rotation_unavailable")
 		return
 	}
-	presented, err := agentCertificateIdentity(r)
+	presented, err := AgentCertificateIdentityFromRequest(r)
 	if err != nil {
 		httpx.ErrorRequest(w, r, http.StatusUnauthorized, "invalid_agent_identity")
 		return
@@ -34,7 +34,7 @@ func (h *AgentCertificateRotationHTTP) ServeHTTP(w http.ResponseWriter, r *http.
 		RotationID string `json:"rotation_id"`
 		CSRPEM     string `json:"csr_pem"`
 	}
-	if !decodeRequest(w, r, &request) {
+	if !httpx.DecodeRequest(w, r, &request) {
 		return
 	}
 	credentials, err := h.useCase.RotateAgentCertificate(

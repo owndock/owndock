@@ -13,6 +13,7 @@ import (
 	agentconfig "github.com/owndock/owndock/internal/agent/config"
 	agentcontrol "github.com/owndock/owndock/internal/agent/control"
 	agentruntime "github.com/owndock/owndock/internal/agent/runtime"
+	agenttelemetry "github.com/owndock/owndock/internal/agent/telemetry"
 	"github.com/owndock/owndock/internal/shared/agentprotocol"
 )
 
@@ -25,6 +26,10 @@ var (
 )
 
 func main() {
+	// Enrollment and heartbeat both require a semantic version.
+	if version == "dev" {
+		version = "0.0.0-dev"
+	}
 	ctx, stop := signal.NotifyContext(
 		context.Background(),
 		os.Interrupt,
@@ -116,6 +121,20 @@ func run(ctx context.Context, arguments []string) error {
 	)
 	if err != nil {
 		return fmt.Errorf("create Agent Docker runtime: %w", err)
+	}
+	var telemetryDockerProxy *agentruntime.TelemetryDockerProxy
+	if config.TelemetryDockerProxy.Enabled {
+		telemetryDockerProxy, err = agentruntime.NewTelemetryDockerProxy(
+			agentruntime.TelemetryDockerProxyConfig{
+				DockerSocket:   config.Runtime.DockerSocket,
+				ListenSocket:   config.TelemetryDockerProxy.SocketPath,
+				OrganizationID: config.Control.OrganizationID,
+				ManagedHostID:  config.Control.ManagedHostID,
+			},
+		)
+		if err != nil {
+			return fmt.Errorf("create Agent telemetry Docker proxy: %w", err)
+		}
 	}
 	if err := executor.WithTerminalExecutionStore(terminalExecutions); err != nil {
 		return fmt.Errorf("configure Agent terminal recovery: %w", err)
@@ -212,6 +231,32 @@ func run(ctx context.Context, arguments []string) error {
 		"service.version", version,
 		"agent.managed_host_id", config.Control.ManagedHostID,
 	)
+	if err := executor.StartCPUScaling(ctx, config.Runtime.StateDirectory, config.Control.OrganizationID, config.Control.ManagedHostID, logger); err != nil {
+		return fmt.Errorf("configure CPU scaling: %w", err)
+	}
+	var logTailer *agenttelemetry.LogTailer
+	if config.LogCollection.Enabled {
+		pollInterval, _ := config.LogCollection.PollIntervalDuration()
+		initialBackfill, _ := config.LogCollection.InitialBackfillDuration()
+		batchInterval, _ := config.LogCollection.BatchIntervalDuration()
+		logTailer, err = agenttelemetry.NewLogTailer(
+			agenttelemetry.LogTailerConfig{
+				DockerSocket:    config.Runtime.DockerSocket,
+				StateDirectory:  config.Runtime.StateDirectory,
+				ControlEndpoint: config.Control.Endpoint,
+				OrganizationID:  config.Control.OrganizationID,
+				ManagedHostID:   config.Control.ManagedHostID,
+				PollInterval:    pollInterval,
+				InitialBackfill: initialBackfill,
+				BatchInterval:   batchInterval,
+				Logger:          logger,
+			},
+			httpClient,
+		)
+		if err != nil {
+			return fmt.Errorf("create Agent Docker log tailer: %w", err)
+		}
+	}
 	runner, err := agentcontrol.NewRunner(
 		client,
 		agentcontrol.RunnerConfig{
@@ -262,19 +307,44 @@ func run(ctx context.Context, arguments []string) error {
 		"runtime", "docker",
 		"protocol.version", agentprotocol.Version,
 	)
-	if certificateRotator == nil {
-		err = runner.Run(ctx)
-	} else {
+	if certificateRotator != nil {
 		if recoverErr := certificateRotator.RecoverPending(ctx); recoverErr != nil {
 			return fmt.Errorf("recover pending Agent certificate rotation: %w", recoverErr)
 		}
+	}
+	serviceCount := 1
+	if certificateRotator != nil {
+		serviceCount++
+	}
+	if telemetryDockerProxy != nil {
+		serviceCount++
+	}
+	if logTailer != nil {
+		serviceCount++
+	}
+	if serviceCount == 1 {
+		err = runner.Run(ctx)
+	} else {
 		runContext, cancel := context.WithCancel(ctx)
-		results := make(chan error, 2)
+		results := make(chan error, serviceCount)
 		go func() { results <- runner.Run(runContext) }()
-		go func() { results <- certificateRotator.Run(runContext) }()
+		if certificateRotator != nil {
+			go func() { results <- certificateRotator.Run(runContext) }()
+		}
+		if telemetryDockerProxy != nil {
+			go func() { results <- telemetryDockerProxy.Run(runContext) }()
+		}
+		if logTailer != nil {
+			go func() { results <- logTailer.Run(runContext) }()
+		}
 		err = <-results
 		cancel()
-		<-results
+		for completed := 1; completed < serviceCount; completed++ {
+			other := <-results
+			if err == nil && other != nil {
+				err = other
+			}
+		}
 	}
 	if err != nil {
 		return err

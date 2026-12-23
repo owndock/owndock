@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/owndock/owndock/internal/shared/rollout"
+	"github.com/owndock/owndock/internal/shared/runtimeidentity"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -173,10 +175,15 @@ func (r *MongoRepository) ReadBuildLogs(ctx context.Context, projectID, buildID 
 	if err != nil {
 		return biz.BuildLogPage{}, fmt.Errorf("find build log stream: %w", err)
 	}
-	cursor, err := r.logChunks.Find(ctx, bson.D{
+	filter := bson.D{
 		{Key: "build_id", Value: buildID}, {Key: "project_id", Value: projectID},
 		{Key: "sequence", Value: bson.D{{Key: "$gt", Value: query.AfterSequence}}},
-	}, options.Find().SetSort(bson.D{{Key: "sequence", Value: 1}}).SetLimit(int64(query.Limit)))
+	}
+	if query.Check != "" {
+		// Normalize accepts only lowercase stage identifiers, with no regex operators.
+		filter = append(filter, bson.E{Key: "stage", Value: biz.BuildLogStageCheck}, bson.E{Key: "message", Value: bson.M{"$regex": `^(check ` + query.Check + ` |\[` + query.Check + `\] )`}})
+	}
+	cursor, err := r.logChunks.Find(ctx, filter, options.Find().SetSort(bson.D{{Key: "sequence", Value: 1}}).SetLimit(int64(query.Limit)))
 	if err != nil {
 		return biz.BuildLogPage{}, fmt.Errorf("find build log chunks: %w", err)
 	}
@@ -594,6 +601,12 @@ func (r *MongoRepository) ClaimNextBuild(ctx context.Context, claim biz.BuildCla
 	for _, status := range claim.ClaimableStatuses() {
 		var document buildDocument
 		filter := append(append(bson.D{}, leaseAvailable...), bson.E{Key: "status", Value: status})
+		if status == biz.BuildStatusQueued {
+			filter = append(filter, bson.E{Key: "$and", Value: bson.A{bson.M{"$or": bson.A{
+				bson.M{"configuration_snapshot.pipeline.approval": bson.M{"$ne": true}},
+				bson.M{"approved_by": bson.M{"$gt": ""}},
+			}}}})
+		}
 		err := r.builds.FindOneAndUpdate(ctx, filter, update, options.FindOneAndUpdate().
 			SetSort(bson.D{{Key: "created_at", Value: 1}, {Key: "_id", Value: 1}}).
 			SetReturnDocument(options.After)).Decode(&document)
@@ -771,14 +784,14 @@ func (r *MongoRepository) UpdateBuildConfiguration(
 	expectedVersion uint64,
 ) (biz.BuildConfiguration, error) {
 	var document buildConfigurationDocument
+	// Guard against overwriting a schedule advanced between read and save.
+	filter := bson.D{{Key: "_id", Value: item.ID}, {Key: "project_id", Value: item.ProjectID}, {Key: "application_id", Value: item.ApplicationID}, {Key: "version", Value: expectedVersion}}
+	if len(item.History) > 0 && !item.History[0].NextBuild.IsZero() {
+		filter = append(filter, bson.E{Key: "next_build", Value: item.History[0].NextBuild})
+	}
 	err := r.configurations.FindOneAndReplace(
 		ctx,
-		bson.D{
-			{Key: "_id", Value: item.ID},
-			{Key: "project_id", Value: item.ProjectID},
-			{Key: "application_id", Value: item.ApplicationID},
-			{Key: "version", Value: expectedVersion},
-		},
+		filter,
 		buildConfigurationDocumentFromDomain(item),
 		options.FindOneAndReplace().SetReturnDocument(options.After),
 	).Decode(&document)
@@ -1080,12 +1093,17 @@ func (d releaseRuntimeSpecDocument) domain() runtimespec.Spec {
 }
 
 type buildConfigurationDocument struct {
+	Schedule             biz.Schedule                  `bson:"schedule,omitempty"`
+	NextBuild            time.Time                     `bson:"next_build,omitempty"`
+	ScheduleOrg          string                        `bson:"schedule_org,omitempty"`
+	History              []buildConfigurationDocument  `bson:"history,omitempty"`
 	ID                   string                        `bson:"_id"`
 	ProjectID            string                        `bson:"project_id"`
 	ApplicationID        string                        `bson:"application_id"`
 	Name                 string                        `bson:"name"`
 	NameNormalized       string                        `bson:"name_normalized"`
 	SourceRepositoryID   string                        `bson:"source_repository_id"`
+	Pipeline             biz.Pipeline                  `bson:"pipeline"`
 	DockerfilePath       string                        `bson:"dockerfile_path"`
 	ContextPath          string                        `bson:"context_path"`
 	AllowedRefs          []string                      `bson:"allowed_refs"`
@@ -1115,6 +1133,7 @@ type buildConfigurationSnapshotDocument struct {
 	ConfigurationID      string                        `bson:"configuration_id"`
 	ConfigurationVersion uint64                        `bson:"configuration_version"`
 	SourceRepositoryID   string                        `bson:"source_repository_id"`
+	Pipeline             biz.Pipeline                  `bson:"pipeline"`
 	DockerfilePath       string                        `bson:"dockerfile_path"`
 	ContextPath          string                        `bson:"context_path"`
 	AllowedRefs          []string                      `bson:"allowed_refs"`
@@ -1130,15 +1149,18 @@ type buildConfigurationSnapshotDocument struct {
 }
 
 type automaticDeploymentDocument struct {
-	EnvironmentID   string `bson:"environment_id"`
-	RuntimeTargetID string `bson:"runtime_target_id"`
+	Bindings        runtimeidentity.Bindings `bson:"bindings,omitempty"`
+	EnvironmentID   string                   `bson:"environment_id"`
+	RuntimeTargetID string                   `bson:"runtime_target_id"`
+	Strategy        string                   `bson:"strategy,omitempty"`
+	Rollout         rollout.Policy           `bson:"rollout,omitempty"`
 }
 
 func automaticDeploymentDocumentsFromDomain(values []biz.AutomaticDeploymentRule) []automaticDeploymentDocument {
 	result := make([]automaticDeploymentDocument, len(values))
 	for index, value := range values {
 		result[index] = automaticDeploymentDocument{
-			EnvironmentID: value.EnvironmentID, RuntimeTargetID: value.RuntimeTargetID,
+			EnvironmentID: value.EnvironmentID, RuntimeTargetID: value.RuntimeTargetID, Strategy: value.Strategy, Rollout: value.Rollout, Bindings: value.Bindings.Clone(),
 		}
 	}
 	return result
@@ -1148,7 +1170,7 @@ func automaticDeploymentDocumentsDomain(values []automaticDeploymentDocument) []
 	result := make([]biz.AutomaticDeploymentRule, len(values))
 	for index, value := range values {
 		result[index] = biz.AutomaticDeploymentRule{
-			EnvironmentID: value.EnvironmentID, RuntimeTargetID: value.RuntimeTargetID,
+			EnvironmentID: value.EnvironmentID, RuntimeTargetID: value.RuntimeTargetID, Strategy: value.Strategy, Rollout: value.Rollout, Bindings: value.Bindings.Clone(),
 		}
 	}
 	return result
@@ -1162,12 +1184,14 @@ type buildDocument struct {
 	BuildConfigurationID string                             `bson:"build_configuration_id"`
 	Revision             sourceRevisionDocument             `bson:"revision"`
 	Configuration        buildConfigurationSnapshotDocument `bson:"configuration_snapshot"`
+	OriginalTrigger      biz.BuildTriggerSource             `bson:"original_trigger,omitempty"`
 	TriggerSource        biz.BuildTriggerSource             `bson:"trigger_source"`
 	TriggerID            string                             `bson:"trigger_id,omitempty"`
 	IdempotencyKey       string                             `bson:"idempotency_key"`
 	Status               biz.BuildStatus                    `bson:"status"`
 	FailureCategory      biz.BuildFailureCategory           `bson:"failure_category,omitempty"`
 	Version              uint64                             `bson:"version"`
+	ApprovedBy           string                             `bson:"approved_by,omitempty"`
 	TriggeredBy          string                             `bson:"triggered_by"`
 	SourceBuildID        string                             `bson:"source_build_id,omitempty"`
 	ImageDigest          string                             `bson:"image_digest,omitempty"`
@@ -1198,6 +1222,7 @@ func buildDocumentFromDomain(item biz.Build) buildDocument {
 			ConfigurationID:      item.Configuration.ConfigurationID,
 			ConfigurationVersion: item.Configuration.ConfigurationVersion,
 			SourceRepositoryID:   item.Configuration.SourceRepositoryID,
+			Pipeline:             item.Configuration.Pipeline.Clone(),
 			DockerfilePath:       item.Configuration.DockerfilePath,
 			ContextPath:          item.Configuration.ContextPath,
 			AllowedRefs:          append([]string(nil), item.Configuration.AllowedRefs...),
@@ -1215,9 +1240,9 @@ func buildDocumentFromDomain(item biz.Build) buildDocument {
 			ReleaseRuntimeSpec:   releaseRuntimeSpecDocumentFromDomain(item.Configuration.ReleaseRuntimeSpec),
 			AutomaticDeployments: automaticDeploymentDocumentsFromDomain(item.Configuration.AutomaticDeployments),
 		},
-		TriggerSource: item.TriggerSource, TriggerID: item.TriggerID, IdempotencyKey: item.IdempotencyKey,
+		OriginalTrigger: item.OriginalTrigger, TriggerSource: item.TriggerSource, TriggerID: item.TriggerID, IdempotencyKey: item.IdempotencyKey,
 		Status: item.Status, FailureCategory: item.FailureCategory, Version: item.Version,
-		TriggeredBy: item.TriggeredBy, SourceBuildID: item.SourceBuildID, ImageDigest: item.ImageDigest,
+		ApprovedBy: item.ApprovedBy, TriggeredBy: item.TriggeredBy, SourceBuildID: item.SourceBuildID, ImageDigest: item.ImageDigest,
 		ArtifactID: item.ArtifactID,
 		Lease:      buildLeaseDocument{Owner: item.Lease.Owner, ExpiresAt: item.Lease.ExpiresAt, Generation: item.Lease.Generation},
 		CreatedAt:  item.CreatedAt, UpdatedAt: item.UpdatedAt, StartedAt: item.StartedAt, FinishedAt: item.FinishedAt,
@@ -1237,6 +1262,7 @@ func (d buildDocument) domain() biz.Build {
 			ConfigurationID:      d.Configuration.ConfigurationID,
 			ConfigurationVersion: d.Configuration.ConfigurationVersion,
 			SourceRepositoryID:   d.Configuration.SourceRepositoryID,
+			Pipeline:             d.Configuration.Pipeline.Clone(),
 			DockerfilePath:       d.Configuration.DockerfilePath,
 			ContextPath:          d.Configuration.ContextPath,
 			AllowedRefs:          append([]string(nil), d.Configuration.AllowedRefs...),
@@ -1254,9 +1280,9 @@ func (d buildDocument) domain() biz.Build {
 			ReleaseRuntimeSpec:   d.Configuration.ReleaseRuntimeSpec.domain(),
 			AutomaticDeployments: automaticDeploymentDocumentsDomain(d.Configuration.AutomaticDeployments),
 		},
-		TriggerSource: d.TriggerSource, TriggerID: d.TriggerID, IdempotencyKey: d.IdempotencyKey,
+		OriginalTrigger: d.OriginalTrigger, TriggerSource: d.TriggerSource, TriggerID: d.TriggerID, IdempotencyKey: d.IdempotencyKey,
 		Status: d.Status, FailureCategory: d.FailureCategory, Version: d.Version,
-		TriggeredBy: d.TriggeredBy, SourceBuildID: d.SourceBuildID, ImageDigest: d.ImageDigest,
+		ApprovedBy: d.ApprovedBy, TriggeredBy: d.TriggeredBy, SourceBuildID: d.SourceBuildID, ImageDigest: d.ImageDigest,
 		ArtifactID: d.ArtifactID,
 		Lease:      biz.BuildLease{Owner: d.Lease.Owner, ExpiresAt: d.Lease.ExpiresAt, Generation: d.Lease.Generation},
 		CreatedAt:  d.CreatedAt, UpdatedAt: d.UpdatedAt, StartedAt: d.StartedAt, FinishedAt: d.FinishedAt,
@@ -1517,10 +1543,16 @@ func (d buildTriggerDocument) domain() biz.BuildTrigger {
 }
 
 func buildConfigurationDocumentFromDomain(item biz.BuildConfiguration) buildConfigurationDocument {
-	return buildConfigurationDocument{
+	var history []buildConfigurationDocument
+	for _, v := range item.History {
+		v.History = nil
+		history = append(history, buildConfigurationDocumentFromDomain(v))
+	}
+	return buildConfigurationDocument{History: history, Schedule: item.Schedule, NextBuild: item.NextBuild, ScheduleOrg: item.ScheduleOrg,
 		ID: item.ID, ProjectID: item.ProjectID, ApplicationID: item.ApplicationID,
 		Name: item.Name, NameNormalized: strings.ToLower(item.Name),
 		SourceRepositoryID: item.SourceRepositoryID,
+		Pipeline:           item.Pipeline.Clone(),
 		DockerfilePath:     item.DockerfilePath, ContextPath: item.ContextPath,
 		AllowedRefs:          append([]string(nil), item.AllowedRefs...),
 		RegistryCredentialID: item.RegistryCredentialID,
@@ -1541,9 +1573,15 @@ func buildConfigurationDocumentFromDomain(item biz.BuildConfiguration) buildConf
 }
 
 func (d buildConfigurationDocument) domain() biz.BuildConfiguration {
-	return biz.BuildConfiguration{
+	var history []biz.BuildConfiguration
+	for _, v := range d.History {
+		v.History = nil
+		history = append(history, v.domain())
+	}
+	return biz.BuildConfiguration{History: history, Schedule: d.Schedule, NextBuild: d.NextBuild, ScheduleOrg: d.ScheduleOrg,
 		ID: d.ID, ProjectID: d.ProjectID, ApplicationID: d.ApplicationID,
 		Name: d.Name, SourceRepositoryID: d.SourceRepositoryID,
+		Pipeline:       d.Pipeline.Clone(),
 		DockerfilePath: d.DockerfilePath, ContextPath: d.ContextPath,
 		AllowedRefs:          append([]string(nil), d.AllowedRefs...),
 		RegistryCredentialID: d.RegistryCredentialID,

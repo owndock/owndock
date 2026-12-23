@@ -18,6 +18,7 @@ const (
 	CapabilityIngressPrepare     = "ingress.prepare"
 	CapabilityIngressCommit      = "ingress.commit"
 	CapabilityIngressAbort       = "ingress.abort"
+	CapabilityDiagnosticRoute    = "diagnostic.route"
 )
 
 var supportedCapabilities = []string{
@@ -38,6 +39,7 @@ var supportedCapabilities = []string{
 	CapabilityIngressPrepare,
 	CapabilityIngressCommit,
 	CapabilityIngressAbort,
+	CapabilityDiagnosticRoute,
 }
 
 // SupportedCapabilities returns the exact capabilities implemented by this
@@ -89,6 +91,11 @@ func RequiredCapability(kind AgentCommandKind) (string, bool) {
 		return CapabilityIngressCommit, true
 	case AgentCommandIngressAbort:
 		return CapabilityIngressAbort, true
+	case AgentCommandContainerControl:
+		// Negotiated on the authenticated stream only when both deployment permissions are present.
+		return string(kind), true
+	case AgentCommandDiagnosticRoute:
+		return CapabilityDiagnosticRoute, true
 	default:
 		return "", false
 	}

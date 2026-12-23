@@ -3,6 +3,7 @@ package biz
 import (
 	"context"
 	"errors"
+	"github.com/owndock/owndock/internal/shared/rollout"
 )
 
 var (
@@ -29,6 +30,9 @@ type GatewayRoute struct {
 }
 
 type HostDesiredConfig struct {
+	Stage         int
+	Strategy      string
+	Rollout       rollout.Policy
 	ManagedHostID string
 	HostRevision  uint64
 	Routes        []GatewayRoute

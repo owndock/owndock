@@ -35,6 +35,9 @@ func ProjectResources(
 		resource.Network = projectNetwork(item.Network)
 		resource.Volume = projectVolume(item.Volume)
 		resource.Labels = cloneMap(item.Labels)
+		// Telemetry carries this ID, but inventory derives the environment
+		// from the verified deployment. Never persist environment metadata.
+		delete(resource.Labels, "net.owndock.environment_id")
 		resource.Ports = make([]biz.Port, len(item.Ports))
 		for childIndex, value := range item.Ports {
 			resource.Ports[childIndex] = biz.Port{

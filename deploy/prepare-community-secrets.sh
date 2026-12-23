@@ -53,4 +53,4 @@ printf 'uri: "mongodb://%s:%s@mongodb:27017/?replicaSet=rs0&authSource=admin"\n'
 chmod 0400 "$directory"/*
 
 echo "community secret files created in $directory"
-echo "store the bootstrap token in a password manager, then remove its file after bootstrap"
+echo "keep the bootstrap token file private and available for restarts and upgrades"

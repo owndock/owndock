@@ -1,0 +1,117 @@
+services:
+  platform-init:
+    image: mongo:8.3.13-noble@sha256:8b4c6e2dc240ee37161808e3fedd0de3f128b38ec7d371a572a83d0bde0983ab
+    user: "0:0"
+    network_mode: none
+    entrypoint: ["/bin/sh","-ec"]
+    command:
+      - |
+        cp /sign/token-signing.key /sign/token-signing.crt /sign/notification-token /sign-api/
+        cp /certs/ca.pem /certs/server-*.pem /kit/
+        cp /certs/ca.pem /certs/worker-*.pem /client/
+        cp /run/secrets/owndock-mongodb-uri /client/uri
+        chmod 0700 /sign-api /kit /client
+        chmod 0400 /sign-api/* /kit/* /client/*
+        chown -R 1000:1000 /kit /client
+        chown -R 65532:65532 /sign-api
+        chown 10001:10001 /logs
+    secrets: [owndock-mongodb-uri]
+    volumes:
+      - ${OWNDOCK_REGISTRY_SIGNING_DIRECTORY}:/sign:ro
+      - ${OWNDOCK_BUILDKIT_CERT_DIR}/ca.pem:/certs/ca.pem:ro
+      - ${OWNDOCK_BUILDKIT_CERT_DIR}/server-key.pem:/certs/server-key.pem:ro
+      - ${OWNDOCK_BUILDKIT_CERT_DIR}/server-cert.pem:/certs/server-cert.pem:ro
+      - ${OWNDOCK_BUILDKIT_CERT_DIR}/worker-key.pem:/certs/worker-key.pem:ro
+      - ${OWNDOCK_BUILDKIT_CERT_DIR}/worker-cert.pem:/certs/worker-cert.pem:ro
+      - signing:/sign-api
+      - kit:/kit
+      - client:/client
+      - logs:/logs
+  server:
+    depends_on:
+      platform-init: {condition: service_completed_successfully}
+    volumes: ["signing:/run/owndock-registry:ro"]
+  registry-edge:
+    environment:
+      OWNDOCK_REGISTRY_API_UPSTREAM: server:8000
+    networks: [ingress]
+  ops:
+    environment:
+      OWNDOCK_PLATFORM: full
+  loki:
+    depends_on:
+      platform-init: {condition: service_completed_successfully}
+    image: grafana/loki:3.7.8@sha256:1107dd5274e0ada47e42472b7a7e71f3b2a2fe878878108f3e2f9e51528f0193
+    restart: unless-stopped
+    networks: [data]
+    command: ["-config.file=/etc/loki/local.yaml", "-config.expand-env=true"]
+    environment:
+      OWNDOCK_LOGS_RETENTION: 720h
+    volumes: ["./observability/loki.yaml:/etc/loki/local.yaml:ro","logs:/var/lib/loki"]
+  prometheus:
+    image: prom/prometheus:v3.13.3@sha256:6976aa8a60fec930796ce5772b8d12da7a318a5daa8d40d69c5c7819a05eeed7
+    restart: unless-stopped
+    networks: [data]
+    command: ["--config.file=/etc/prometheus/local.yaml","--web.enable-otlp-receiver","--storage.tsdb.path=/prometheus","--storage.tsdb.retention.time=30d"]
+    volumes: ["./observability/community-prometheus.yaml:/etc/prometheus/local.yaml:ro","metrics:/prometheus"]
+  build-egress-gateway:
+    image: ${OWNDOCK_EGRESS_GATEWAY_IMAGE:?required}
+    command: ["-scope","build","-conf","/etc/owndock/config.yaml"]
+    networks: [boundary, uplink]
+    restart: unless-stopped
+    volumes: ["./community.build.yaml:/etc/owndock/config.yaml:ro"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD","/usr/local/bin/owndock-egress-gateway","-scope","build","-conf","/etc/owndock/config.yaml","-healthcheck"]
+      interval: 5s
+      retries: 12
+  buildkit:
+    image: moby/buildkit:v0.31.2-rootless@sha256:0eeb84626c0cd01aecae7848c5ed8f095aec279dd936d0cdb5a64110f42ca65b
+    command: ["--config=/etc/buildkit/buildkitd.toml","--addr=tcp://0.0.0.0:1234","--tlscacert=/tls/ca.pem","--tlscert=/tls/server-cert.pem","--tlskey=/tls/server-key.pem"]
+    environment:
+      HTTP_PROXY: http://build-egress-gateway:3128
+      HTTPS_PROXY: http://build-egress-gateway:3128
+      NO_PROXY: ""
+    depends_on:
+      platform-init: {condition: service_completed_successfully}
+      build-egress-gateway: {condition: service_healthy}
+    networks: [boundary]
+    volumes: ["kit:/tls:ro","./buildkitd.toml:/etc/buildkit/buildkitd.toml:ro"]
+    tmpfs:
+      - /home/user/.local/share/buildkit:rw,exec,size=2147483648,uid=1000,gid=1000,mode=0700
+      - /run/user/1000:rw,nosuid,nodev,size=67108864,mode=0700,uid=1000,gid=1000
+    security_opt: [seccomp=unconfined,apparmor=unconfined,systempaths=unconfined]
+    restart: unless-stopped
+    mem_limit: 3g
+    pids_limit: 1024
+    cpus: 2
+  build-worker:
+    environment: {HOME: /tmp}
+    image: ${OWNDOCK_BUILD_WORKER_IMAGE:?required}
+    command: ["-conf","/etc/owndock/config.yaml"]
+    volumes: ["client:/tls:ro","./community.build.yaml:/etc/owndock/config.yaml:ro"]
+    networks: [boundary, data, uplink]
+    restart: unless-stopped
+    depends_on:
+      buildkit: {condition: service_started}
+      mongodb-init: {condition: service_completed_successfully}
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=268435456,mode=0700,uid=1000,gid=1000
+      - /var/lib/owndock/builds:rw,noexec,nosuid,nodev,size=536870912,mode=0700,uid=1000,gid=1000
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 256
+    mem_limit: 1g
+    cpus: 2
+volumes:
+  signing:
+  kit:
+  client:
+  logs:
+  metrics:
+networks:
+  boundary: {internal: true}
+  uplink:

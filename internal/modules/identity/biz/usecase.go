@@ -24,21 +24,35 @@ type Credentials struct {
 }
 
 type UseCase struct {
-	repository    Repository
-	transaction   transaction.Manager
-	audit         sharedaudit.Recorder
-	passwords     PasswordHasher
-	tokens        SessionTokens
-	newID         IDGenerator
-	now           Clock
-	sessionTTL    time.Duration
-	loginGuard    LoginGuard
-	loginLimit    int
-	loginWindow   time.Duration
-	maxSessions   int
-	invitationTTL time.Duration
-	invitations   UserInvitationRepository
-	adminSessions AdministrativeSessionRepository
+	repository       Repository
+	transaction      transaction.Manager
+	audit            sharedaudit.Recorder
+	passwords        PasswordHasher
+	tokens           SessionTokens
+	newID            IDGenerator
+	now              Clock
+	sessionTTL       time.Duration
+	loginGuard       LoginGuard
+	loginLimit       int
+	loginWindow      time.Duration
+	maxSessions      int
+	invitationTTL    time.Duration
+	invitations      UserInvitationRepository
+	adminSessions    AdministrativeSessionRepository
+	passwordResets   PasswordResetRepository
+	passwordResetTTL time.Duration
+	oidc             OIDCRepository
+	oidcExchangeTTL  time.Duration
+}
+
+func (u *UseCase) WithOIDC(repository OIDCRepository, exchangeTTL time.Duration) *UseCase {
+	u.oidc, u.oidcExchangeTTL = repository, exchangeTTL
+	return u
+}
+
+func (u *UseCase) WithPasswordResetPolicy(repository PasswordResetRepository, ttl time.Duration) *UseCase {
+	u.passwordResets, u.passwordResetTTL = repository, ttl
+	return u
 }
 
 func (u *UseCase) WithAdministrativeSessions(repository AdministrativeSessionRepository) *UseCase {
@@ -83,6 +97,153 @@ func (u *UseCase) WithInvitationPolicy(repository UserInvitationRepository, ttl 
 	return u
 }
 
+func (u *UseCase) CreatePasswordReset(ctx context.Context, principal security.Principal,
+	userID, requestID string) (PasswordResetCredential, error) {
+	if err := principal.Require(security.PermissionOrganizationManage); err != nil {
+		return PasswordResetCredential{}, err
+	}
+	userID = strings.TrimSpace(userID)
+	if userID == "" || len(userID) > 128 || u.passwordResets == nil ||
+		u.adminSessions == nil || u.passwordResetTTL < 15*time.Minute ||
+		u.passwordResetTTL > 24*time.Hour {
+		return PasswordResetCredential{}, ErrNotFound
+	}
+	target, err := u.adminSessions.GetOrganizationUser(ctx, principal.OrganizationID, userID)
+	if err != nil {
+		return PasswordResetCredential{}, err
+	}
+	if target.Disabled {
+		return PasswordResetCredential{}, ErrUserStatusConflict
+	}
+	return u.createPasswordReset(ctx, principal.OrganizationID, userID, principal.UserID,
+		"identity.password_reset_create", requestID)
+}
+
+// CreateOperatorPasswordReset gives an installation operator a recovery path
+// when the only Organization Owner cannot authenticate. It is deliberately not
+// exposed through HTTP: callers must already have access to the Server process
+// configuration and its restricted MongoDB credentials.
+func (u *UseCase) CreateOperatorPasswordReset(ctx context.Context, email,
+	requestID string) (PasswordResetCredential, error) {
+	if u.passwordResets == nil || u.passwordResetTTL < 15*time.Minute ||
+		u.passwordResetTTL > 24*time.Hour {
+		return PasswordResetCredential{}, ErrInvalidPasswordReset
+	}
+	normalized, err := normalizeEmail(email)
+	if err != nil {
+		return PasswordResetCredential{}, err
+	}
+	user, err := u.repository.FindUserByEmail(ctx, normalized)
+	if err != nil {
+		return PasswordResetCredential{}, err
+	}
+	if user.Role != security.RoleOwner {
+		return PasswordResetCredential{}, ErrNotFound
+	}
+	return u.createPasswordReset(ctx, user.OrganizationID, user.ID,
+		"system:operator-recovery", "identity.password_reset_operator_create", requestID)
+}
+
+func (u *UseCase) createPasswordReset(ctx context.Context, organizationID, userID,
+	actorID, action, requestID string) (PasswordResetCredential, error) {
+	raw, tokenHash, err := u.tokens.New()
+	if err != nil {
+		return PasswordResetCredential{}, err
+	}
+	id, err := u.newID()
+	if err != nil {
+		return PasswordResetCredential{}, err
+	}
+	auditID, err := u.newID()
+	if err != nil {
+		return PasswordResetCredential{}, err
+	}
+	now := u.now().UTC()
+	item, err := NewPasswordReset(id, organizationID, userID, tokenHash,
+		actorID, now, u.passwordResetTTL)
+	if err != nil {
+		return PasswordResetCredential{}, err
+	}
+	err = u.transaction.WithinTransaction(ctx, func(transactionContext context.Context) error {
+		created, createErr := u.passwordResets.CreatePasswordReset(transactionContext, item)
+		if createErr != nil {
+			return createErr
+		}
+		item = created
+		return u.audit.Record(transactionContext, sharedaudit.Event{
+			ID: auditID, OrganizationID: organizationID, ActorID: actorID,
+			Action: action, ResourceType: "user", ResourceID: userID,
+			RequestID: strings.TrimSpace(requestID), CreatedAt: now,
+		})
+	})
+	if err != nil {
+		return PasswordResetCredential{}, err
+	}
+	return PasswordResetCredential{Reset: item.Safe(), Token: raw}, nil
+}
+
+func (u *UseCase) CompletePasswordReset(ctx context.Context, rawToken, newPassword,
+	requestID string) (int64, error) {
+	rawToken = strings.TrimSpace(rawToken)
+	if len(rawToken) < 32 || len(rawToken) > 256 || u.passwordResets == nil {
+		return 0, ErrInvalidPasswordReset
+	}
+	if err := ValidatePassword(newPassword); err != nil {
+		return 0, err
+	}
+	now := u.now().UTC()
+	item, err := u.passwordResets.FindPasswordResetByTokenHash(ctx, u.tokens.Hash(rawToken), now)
+	if err != nil {
+		if errors.Is(err, ErrInvalidPasswordReset) || errors.Is(err, ErrNotFound) {
+			return 0, ErrInvalidPasswordReset
+		}
+		return 0, err
+	}
+	user, err := u.repository.GetUserCredential(ctx, item.OrganizationID, item.UserID)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return 0, ErrInvalidPasswordReset
+		}
+		return 0, err
+	}
+	if user.Disabled {
+		return 0, ErrInvalidPasswordReset
+	}
+	if u.passwords.Verify(newPassword, user.PasswordHash) {
+		return 0, ErrPasswordUnchanged
+	}
+	passwordHash, err := u.passwords.Hash(newPassword)
+	if err != nil {
+		return 0, err
+	}
+	consumed, err := item.Consume(now)
+	if err != nil {
+		return 0, ErrInvalidPasswordReset
+	}
+	auditID, err := u.newID()
+	if err != nil {
+		return 0, err
+	}
+	var revoked int64
+	err = u.transaction.WithinTransaction(ctx, func(transactionContext context.Context) error {
+		var consumeErr error
+		revoked, consumeErr = u.passwordResets.ConsumePasswordReset(transactionContext,
+			consumed, item.Version, user.PasswordHash, passwordHash)
+		if consumeErr != nil {
+			return consumeErr
+		}
+		return u.audit.Record(transactionContext, sharedaudit.Event{
+			ID: auditID, OrganizationID: item.OrganizationID, ActorID: item.UserID,
+			Action: "identity.password_reset_complete", ResourceType: "user", ResourceID: item.UserID,
+			RequestID: strings.TrimSpace(requestID), CreatedAt: now,
+		})
+	})
+	if errors.Is(err, ErrInvalidPasswordReset) || errors.Is(err, ErrPasswordConflict) {
+		return 0, ErrInvalidPasswordReset
+	}
+	return revoked, err
+}
+
 func (u *UseCase) ListUsers(ctx context.Context, principal security.Principal) ([]User, error) {
 	if err := principal.Require(security.PermissionOrganizationManage); err != nil {
 		return nil, err
@@ -95,6 +256,112 @@ func (u *UseCase) ListUsers(ctx context.Context, principal security.Principal) (
 		items[index].PasswordHash = ""
 	}
 	return items, err
+}
+
+func (u *UseCase) DisableUser(ctx context.Context, principal security.Principal,
+	userID, requestID string) (User, int64, error) {
+	return u.setUserDisabled(ctx, principal, userID, requestID, true)
+}
+
+func (u *UseCase) EnableUser(ctx context.Context, principal security.Principal,
+	userID, requestID string) (User, error) {
+	user, _, err := u.setUserDisabled(ctx, principal, userID, requestID, false)
+	return user, err
+}
+
+func (u *UseCase) setUserDisabled(ctx context.Context, principal security.Principal,
+	userID, requestID string, disabled bool) (User, int64, error) {
+	if err := principal.Require(security.PermissionOrganizationManage); err != nil {
+		return User{}, 0, err
+	}
+	userID = strings.TrimSpace(userID)
+	if userID == "" || len(userID) > 128 || u.adminSessions == nil {
+		return User{}, 0, ErrNotFound
+	}
+	current, err := u.adminSessions.GetOrganizationUser(ctx, principal.OrganizationID, userID)
+	if err != nil {
+		return User{}, 0, err
+	}
+	if current.Role == security.RoleOwner || current.ID == principal.UserID {
+		return User{}, 0, ErrCannotDisableOwner
+	}
+	if current.Disabled == disabled {
+		return current, 0, nil
+	}
+	auditID, err := u.newID()
+	if err != nil {
+		return User{}, 0, err
+	}
+	now := u.now().UTC()
+	var updated User
+	var revoked int64
+	err = u.transaction.WithinTransaction(ctx, func(transactionContext context.Context) error {
+		var updateErr error
+		updated, revoked, updateErr = u.adminSessions.SetUserDisabled(
+			transactionContext, principal.OrganizationID, userID, principal.UserID, now, disabled,
+		)
+		if updateErr != nil {
+			return updateErr
+		}
+		action := "identity.user_enable"
+		if disabled {
+			action = "identity.user_disable"
+		}
+		return u.audit.Record(transactionContext, sharedaudit.Event{
+			ID: auditID, OrganizationID: principal.OrganizationID, ActorID: principal.UserID,
+			Action: action, ResourceType: "user", ResourceID: userID,
+			RequestID: strings.TrimSpace(requestID), CreatedAt: now,
+		})
+	})
+	updated.PasswordHash = ""
+	return updated, revoked, err
+}
+
+func (u *UseCase) GetOrganization(ctx context.Context, principal security.Principal) (Organization, error) {
+	if err := principal.Require(security.PermissionProjectRead); err != nil {
+		return Organization{}, err
+	}
+	return u.repository.GetOrganization(ctx, principal.OrganizationID)
+}
+
+func (u *UseCase) UpdateOrganization(
+	ctx context.Context,
+	principal security.Principal,
+	name string,
+	expectedVersion uint64,
+	requestID string,
+) (Organization, error) {
+	if err := principal.Require(security.PermissionOrganizationManage); err != nil {
+		return Organization{}, err
+	}
+	current, err := u.repository.GetOrganization(ctx, principal.OrganizationID)
+	if err != nil {
+		return Organization{}, err
+	}
+	if expectedVersion == 0 || current.Version != expectedVersion {
+		return Organization{}, ErrOrganizationConflict
+	}
+	updated, err := current.Rename(name, principal.UserID, u.now().UTC())
+	if err != nil {
+		return Organization{}, err
+	}
+	auditID, err := u.newID()
+	if err != nil {
+		return Organization{}, err
+	}
+	err = u.transaction.WithinTransaction(ctx, func(transactionContext context.Context) error {
+		stored, updateErr := u.repository.UpdateOrganization(transactionContext, updated, expectedVersion)
+		if updateErr != nil {
+			return updateErr
+		}
+		updated = stored
+		return u.audit.Record(transactionContext, sharedaudit.Event{
+			ID: auditID, OrganizationID: principal.OrganizationID, ActorID: principal.UserID,
+			Action: "organization.update", ResourceType: "organization", ResourceID: principal.OrganizationID,
+			RequestID: requestID, CreatedAt: updated.UpdatedAt,
+		})
+	})
+	return updated, err
 }
 
 func (u *UseCase) CreateInvitation(ctx context.Context, principal security.Principal,
@@ -208,6 +475,16 @@ func (u *UseCase) RevokeInvitation(ctx context.Context, principal security.Princ
 
 func (u *UseCase) AcceptInvitation(ctx context.Context, rawToken, password,
 	requestID string) (Credentials, error) {
+	return u.acceptInvitation(ctx, rawToken, "", password, requestID)
+}
+
+func (u *UseCase) AcceptInvitationNamed(ctx context.Context, rawToken, displayName, password,
+	requestID string) (Credentials, error) {
+	return u.acceptInvitation(ctx, rawToken, displayName, password, requestID)
+}
+
+func (u *UseCase) acceptInvitation(ctx context.Context, rawToken, displayName, password,
+	requestID string) (Credentials, error) {
 	rawToken = strings.TrimSpace(rawToken)
 	if len(rawToken) < 32 || len(rawToken) > 256 || u.maxSessions < 1 || u.invitations == nil {
 		return Credentials{}, ErrInvalidInvitation
@@ -222,6 +499,9 @@ func (u *UseCase) AcceptInvitation(ctx context.Context, rawToken, password,
 			return Credentials{}, ErrInvalidInvitation
 		}
 		return Credentials{}, err
+	}
+	if strings.TrimSpace(displayName) == "" {
+		displayName = invitation.Email
 	}
 	passwordHash, err := u.passwords.Hash(password)
 	if err != nil {
@@ -239,7 +519,7 @@ func (u *UseCase) AcceptInvitation(ctx context.Context, rawToken, password,
 	if err != nil {
 		return Credentials{}, err
 	}
-	user, err := NewInvitedUser(userID, invitation.OrganizationID, invitation.Email,
+	user, err := NewInvitedUserWithDisplayName(userID, invitation.OrganizationID, displayName, invitation.Email,
 		passwordHash, now)
 	if err != nil {
 		return Credentials{}, ErrInvalidInvitation
@@ -276,6 +556,17 @@ func (u *UseCase) AcceptInvitation(ctx context.Context, rawToken, password,
 }
 
 func (u *UseCase) Bootstrap(ctx context.Context, organizationName, email, password, requestID string) (Credentials, error) {
+	return u.bootstrap(ctx, organizationName, email, email, password, requestID)
+}
+
+func (u *UseCase) BootstrapNamed(ctx context.Context, organizationName, displayName, email, password, requestID string) (Credentials, error) {
+	return u.bootstrap(ctx, organizationName, displayName, email, password, requestID)
+}
+
+func (u *UseCase) bootstrap(ctx context.Context, organizationName, displayName, email, password, requestID string) (Credentials, error) {
+	if strings.TrimSpace(displayName) == "" {
+		displayName = email
+	}
 	if err := ValidatePassword(password); err != nil {
 		return Credentials{}, err
 	}
@@ -304,10 +595,12 @@ func (u *UseCase) Bootstrap(ctx context.Context, organizationName, email, passwo
 	if err != nil {
 		return Credentials{}, err
 	}
-	user, err := NewOwner(userID, organization.ID, email, passwordHash, now)
+	user, err := NewOwnerWithDisplayName(userID, organization.ID, displayName, email, passwordHash, now)
 	if err != nil {
 		return Credentials{}, err
 	}
+	organization.CreatedBy = user.ID
+	organization.UpdatedBy = user.ID
 	rawToken, tokenHash, err := u.tokens.New()
 	if err != nil {
 		return Credentials{}, err
@@ -378,6 +671,10 @@ func (u *UseCase) Login(ctx context.Context, email, password, requestID string) 
 			return Credentials{}, ErrInvalidCredentials
 		}
 		return Credentials{}, err
+	}
+	if user.Disabled {
+		_ = u.passwords.Verify(password, u.passwords.DummyHash())
+		return Credentials{}, ErrInvalidCredentials
 	}
 	if !u.passwords.Verify(password, user.PasswordHash) {
 		return Credentials{}, ErrInvalidCredentials
@@ -476,6 +773,46 @@ func (u *UseCase) ChangePassword(
 		})
 	})
 	return revoked, err
+}
+
+func (u *UseCase) UpdateProfile(
+	ctx context.Context,
+	principal security.Principal,
+	displayName, locale, requestID string,
+) (User, error) {
+	if !principal.Valid() {
+		return User{}, security.ErrUnauthenticated
+	}
+	displayName, err := normalizeDisplayName(displayName)
+	if err != nil {
+		return User{}, err
+	}
+	locale, err = normalizeLocale(locale)
+	if err != nil {
+		return User{}, err
+	}
+	auditID, err := u.newID()
+	if err != nil {
+		return User{}, err
+	}
+	now := u.now().UTC()
+	var user User
+	err = u.transaction.WithinTransaction(ctx, func(transactionContext context.Context) error {
+		var updateErr error
+		user, updateErr = u.repository.UpdateUserProfile(
+			transactionContext, principal.OrganizationID, principal.UserID, displayName, locale,
+		)
+		if updateErr != nil {
+			return updateErr
+		}
+		return u.audit.Record(transactionContext, sharedaudit.Event{
+			ID: auditID, OrganizationID: principal.OrganizationID, ActorID: principal.UserID,
+			Action: "identity.profile_update", ResourceType: "user", ResourceID: principal.UserID,
+			RequestID: strings.TrimSpace(requestID), CreatedAt: now,
+		})
+	})
+	user.PasswordHash = ""
+	return user, err
 }
 
 func (u *UseCase) ListSessions(
@@ -648,12 +985,12 @@ func (u *UseCase) Authenticate(ctx context.Context, rawToken string) (security.P
 		return security.Principal{}, security.ErrUnauthenticated
 	}
 	session, user, err := u.repository.FindSession(ctx, u.tokens.Hash(rawToken), u.now().UTC())
-	if err != nil {
+	if err != nil || user.Disabled {
 		return security.Principal{}, security.ErrUnauthenticated
 	}
 	principal := security.Principal{
 		UserID: user.ID, OrganizationID: user.OrganizationID, Email: user.Email,
-		Role: user.Role, SessionID: session.ID,
+		DisplayName: EffectiveDisplayName(user), Locale: user.Locale, Role: user.Role, SessionID: session.ID,
 	}
 	if !principal.Valid() {
 		return security.Principal{}, security.ErrUnauthenticated
@@ -674,7 +1011,7 @@ func (u *UseCase) ResolveTerminalPrincipal(
 		return security.Principal{}, security.ErrUnauthenticated
 	}
 	user, err := u.adminSessions.GetOrganizationUser(ctx, organizationID, userID)
-	if err != nil {
+	if err != nil || user.Disabled {
 		return security.Principal{}, security.ErrUnauthenticated
 	}
 	sessions, err := u.adminSessions.ListSessions(ctx, userID, u.now().UTC())
@@ -687,7 +1024,7 @@ func (u *UseCase) ResolveTerminalPrincipal(
 		}
 		principal := security.Principal{
 			UserID: user.ID, OrganizationID: user.OrganizationID, Email: user.Email,
-			Role: user.Role, SessionID: session.ID,
+			DisplayName: EffectiveDisplayName(user), Locale: user.Locale, Role: user.Role, SessionID: session.ID,
 		}
 		if principal.Valid() {
 			return principal, nil

@@ -22,8 +22,9 @@ func TestProjectResourcesDoesNotTrustOwnershipLabels(t *testing.T) {
 		Name:      "api",
 		Container: &transport.ContainerSummary{State: "running"},
 		Labels: map[string]string{
-			"net.owndock.project_id":    "project-1",
-			"net.owndock.deployment_id": "deployment-1",
+			"net.owndock.environment_id": "dev",
+			"net.owndock.project_id":     "project-1",
+			"net.owndock.deployment_id":  "deployment-1",
 		},
 		ObservedAt:    time.Unix(101, 0),
 		SchemaVersion: transport.SchemaVersion,
@@ -33,6 +34,9 @@ func TestProjectResourcesDoesNotTrustOwnershipLabels(t *testing.T) {
 		t.Fatal(err)
 	}
 	resource := resources[0]
+	if _, present := resource.Labels["net.owndock.environment_id"]; present || source.Labels["net.owndock.environment_id"] != "dev" {
+		t.Fatal("projection must omit the telemetry environment label without changing the input")
+	}
 	if resource.Managed || resource.ProjectID != "" || resource.DeploymentID != "" {
 		t.Fatalf("unverified ownership was trusted: %#v", resource)
 	}

@@ -18,6 +18,7 @@ import (
 
 	"github.com/owndock/owndock/internal/shared/agentprotocol"
 	"github.com/owndock/owndock/internal/shared/runtimespec"
+	"github.com/owndock/owndock/internal/shared/telemetryidentity"
 )
 
 type agentImagePullStub struct{}
@@ -347,7 +348,11 @@ func TestAgentDockerDeploymentStagesAndActivatesCandidate(t *testing.T) {
 		mobyclient.ContainerInspectOptions{},
 	)
 	if err != nil ||
+		candidate.Container.Config.Labels[organizationLabel] != "organization-1" ||
 		candidate.Container.Config.Labels[projectLabel] != "project-1" ||
+		candidate.Container.Config.Labels[releaseLabel] != "release-1" ||
+		candidate.Container.Config.Labels[runtimeTargetLabel] != "target-1" ||
+		candidate.Container.Config.Labels[managedHostLabel] != "host-1" ||
 		candidate.Container.Config.Env[0] != "MODE=production" ||
 		!candidate.Container.State.Running {
 		t.Fatalf("candidate = %+v, error = %v", candidate, err)
@@ -773,24 +778,60 @@ func deploymentCommand(
 	case agentprotocol.AgentCommandDeploymentPrepare:
 		deployment.ImageDigest = testImageDigest()
 	case agentprotocol.AgentCommandDeploymentStage:
+		deployment.OrganizationID = "organization-1"
 		deployment.ProjectID = "project-1"
+		deployment.ReleaseID = "release-1"
 		deployment.ApplicationID = "application-1"
 		deployment.EnvironmentID = "environment-1"
+		deployment.ManagedHostID = "host-1"
 		deployment.ImageDigest = testImageDigest()
 		deployment.RuntimeSpec = runtimespec.Spec{
-			EnvironmentKeys: []string{"MODE"},
+			EnvironmentKeys: []string{"MODE", telemetryidentity.EnvironmentVariable},
 			Resources: runtimespec.Resources{
 				CPUMilli:    runtimespec.DefaultCPUMilli,
 				MemoryBytes: runtimespec.DefaultMemoryBytes,
 			},
 		}
-		deployment.Environment = []string{"MODE=production"}
+		deployment.Environment = []string{"MODE=production", telemetryidentity.EnvironmentVariable + "=" + strings.Repeat("A", 43)}
 	}
 	return agentprotocol.AgentCommand{
 		ID:         commandID,
 		Kind:       kind,
 		Deadline:   time.Now().Add(time.Minute),
 		Deployment: deployment,
+	}
+}
+
+func TestTraceEnvironmentReplacesUntrustedResourceIdentity(t *testing.T) {
+	command := deploymentCommand("stage-trace", agentprotocol.AgentCommandDeploymentStage)
+	command.Deployment.Environment = append(command.Deployment.Environment, "OTEL_RESOURCE_ATTRIBUTES=owndock.project.id=spoofed,secret=value")
+	environment := traceEnvironment(*command.Deployment)
+	if len(environment) != 2 || environment[0] != "MODE=production" ||
+		!strings.Contains(environment[1], "owndock.project.id=project-1") || strings.Contains(environment[1], "spoofed") ||
+		!strings.Contains(environment[1], "owndock.managed_host.id=host-1") {
+		t.Fatalf("trace environment = %#v", environment)
+	}
+	if !strings.Contains(environment[1], "owndock.telemetry.proof="+strings.Repeat("A", 43)) {
+		t.Fatalf("trace proof missing from environment = %#v", environment)
+	}
+}
+
+func TestTelemetryEnvironmentAddsCollectorDefaultsForManagedIngress(t *testing.T) {
+	command := deploymentCommand("stage-telemetry", agentprotocol.AgentCommandDeploymentStage)
+	command.Deployment.ManagedIngress = true
+	environment := traceEnvironment(*command.Deployment)
+	joined := strings.Join(environment, "\n")
+	if !strings.Contains(joined, "OTEL_EXPORTER_OTLP_ENDPOINT=http://owndock-collector:4318") ||
+		!strings.Contains(joined, "OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf") {
+		t.Fatalf("managed telemetry defaults missing: %#v", environment)
+	}
+	command.Deployment.Environment = append(command.Deployment.Environment,
+		"OTEL_EXPORTER_OTLP_ENDPOINT=http://custom-collector:4318", "OTEL_EXPORTER_OTLP_PROTOCOL=grpc")
+	environment = traceEnvironment(*command.Deployment)
+	joined = strings.Join(environment, "\n")
+	if strings.Count(joined, "OTEL_EXPORTER_OTLP_ENDPOINT=") != 1 || strings.Count(joined, "OTEL_EXPORTER_OTLP_PROTOCOL=") != 1 ||
+		!strings.Contains(joined, "OTEL_EXPORTER_OTLP_ENDPOINT=http://custom-collector:4318") || !strings.Contains(joined, "OTEL_EXPORTER_OTLP_PROTOCOL=grpc") {
+		t.Fatalf("explicit telemetry settings were not preserved: %#v", environment)
 	}
 }
 

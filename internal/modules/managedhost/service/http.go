@@ -113,7 +113,7 @@ func (s *HTTP) exchangeEnrollment(w http.ResponseWriter, r *http.Request) {
 		Capabilities    []string `json:"capabilities"`
 		CSRPEM          string   `json:"csr_pem"`
 	}
-	if !decodeRequest(w, r, &request) {
+	if !httpx.DecodeRequest(w, r, &request) {
 		return
 	}
 	credentials, err := s.useCase.ExchangeEnrollment(
@@ -164,7 +164,7 @@ func (s *HTTP) collection(
 			DirectSSHUser          string             `json:"direct_ssh_user"`
 			DirectSSHHostKeySHA256 string             `json:"direct_ssh_host_key_sha256"`
 		}
-		if !decodeRequest(w, r, &request) {
+		if !httpx.DecodeRequest(w, r, &request) {
 			return
 		}
 		item, err := s.useCase.Create(
@@ -200,17 +200,6 @@ func (s *HTTP) item(
 		return
 	}
 	httpx.JSON(w, http.StatusOK, hostResponseFromDomain(item))
-}
-
-func decodeRequest(w http.ResponseWriter, r *http.Request, target any) bool {
-	if err := httpx.DecodeJSON(w, r, target); errors.Is(err, httpx.ErrUnsupportedMediaType) {
-		httpx.ErrorRequest(w, r, http.StatusUnsupportedMediaType, "unsupported_media_type")
-		return false
-	} else if err != nil {
-		httpx.ErrorRequest(w, r, http.StatusBadRequest, "invalid_json")
-		return false
-	}
-	return true
 }
 
 func writeError(w http.ResponseWriter, r *http.Request, err error) bool {

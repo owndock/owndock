@@ -1,0 +1,34 @@
+services:
+  owndock-collector:
+    image: ${OWNDOCK_OTEL_COLLECTOR_IMAGE:-docker.io/otel/opentelemetry-collector-contrib:0.161.0@sha256:fd328de2552466ad78385e1b1289c3f2402b1c45f265b252aab1955b42845ac1}
+    restart: unless-stopped
+    user: "0:0"
+    command: ["--config=/etc/owndock/collector.yaml"]
+    environment:
+      OWNDOCK_AGENT_METRICS_ENDPOINT: ${OWNDOCK_AGENT_METRICS_ENDPOINT:?set the Agent mTLS URL ending in /api/v1/agent/metrics}
+      OWNDOCK_AGENT_TRACES_ENDPOINT: ${OWNDOCK_AGENT_TRACES_ENDPOINT:?set the Agent mTLS URL ending in /api/v1/agent/traces}
+      OWNDOCK_ORGANIZATION_ID: ${OWNDOCK_ORGANIZATION_ID:?set the enrolled Organization ID}
+      OWNDOCK_MANAGED_HOST_ID: ${OWNDOCK_MANAGED_HOST_ID:?set the enrolled Managed Host ID}
+    volumes:
+      - ./owndock-collector.yaml:/etc/owndock/collector.yaml:ro
+      - /run/owndock-agent/telemetry-docker.sock:/var/run/owndock-telemetry/docker.sock:ro
+      - /etc/owndock/agent-ca.pem:/etc/owndock/agent-ca.pem:ro
+      - /var/lib/owndock-agent/identity:/var/lib/owndock-agent/identity:ro
+      - owndock-collector-state:/var/lib/owndock-collector
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777,noexec,nosuid,nodev
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - ingress
+
+volumes:
+  owndock-collector-state:
+
+networks:
+  ingress:
+    name: owndock-ingress
+    external: true

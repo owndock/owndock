@@ -1,0 +1,93 @@
+#!/bin/sh
+# Use the release workflow's authenticated image list. The local deployment
+# directory must already contain the matching, independently verified Web bundle.
+set -eu
+umask 077
+[ "$#" = 2 ] || { echo 'usage: community-online STATE VERSION' >&2;exit 2; }
+state=$1
+version=$2
+base=$(CDPATH= cd -- "$(dirname "$0")" && pwd -P)
+python3 - "$version" <<'VERSION'
+import re, sys
+number = r'(?:0|[1-9][0-9]*)'
+if not re.fullmatch(rf'{number}[.]{number}[.]{number}(?:-rc[.][1-9][0-9]*)?', sys.argv[1]):
+    sys.exit(2)
+VERSION
+test -s "$state/current"
+unset OWNDOCK_WEB_ROOT OWNDOCK_PROFILE OWNDOCK_BUILD_WORKER_IMAGE OWNDOCK_EGRESS_GATEWAY_IMAGE
+test -f "$base/SHA256SUMS" && test -s "$base/web/index.html" || exit 2
+# Refuse to mix an old or development Web bundle with a stable release.
+python3 - "$base/web/release.json" "$version" <<'CHECK'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as stream:
+    manifest = json.load(stream)
+if manifest.get("version") != sys.argv[2]:
+    sys.exit("Web bundle does not match requested version")
+CHECK
+tmp=$(mktemp -d)
+web_container=''
+cleanup(){
+ if [ -n "$web_container" ];then docker rm "$web_container" >/dev/null || :;fi
+ rm -rf -- "$tmp"
+}
+trap cleanup EXIT
+url=https://github.com/owndock/owndock/releases/download/v$version
+identity=https://github.com/owndock/owndock/.github/workflows/release.yml@refs/tags/v$version
+for name in CONTAINER_IMAGES.txt CONTAINER_IMAGES.sigstore.json;do
+ curl --proto '=https' --proto-redir '=https' --fail --location --silent --show-error --max-time 90 "$url/$name" -o "$tmp/$name"
+done
+verify(){
+ cosign "$@" --certificate-identity "$identity" --certificate-oidc-issuer https://token.actions.githubusercontent.com
+}
+verify verify-blob "$tmp/CONTAINER_IMAGES.txt" --bundle "$tmp/CONTAINER_IMAGES.sigstore.json"
+resolve(){
+ ref=$(grep -E "^ghcr[.]io/owndock/$1@sha256:[0-9a-f]{64}$" "$tmp/CONTAINER_IMAGES.txt")
+ [ "$(printf '%s\n' "$ref"|wc -l)" -eq 1 ] || exit 1
+ verify verify "$ref" >&2 || exit 1
+ printf '%s' "$ref"
+}
+server=$(resolve owndock)
+url=https://github.com/owndock/owndock-web/releases/download/v$version
+for name in WEB_IMAGE.txt WEB_IMAGE.sigstore.json;do
+ curl --proto '=https' --proto-redir '=https' --fail --location --silent --show-error --max-time 90 "$url/$name" -o "$tmp/$name"
+done
+(
+ identity=https://github.com/owndock/owndock-web/.github/workflows/release.yml@refs/tags/v$version
+ verify verify-blob "$tmp/WEB_IMAGE.txt" --bundle "$tmp/WEB_IMAGE.sigstore.json"
+ web_image=$(cat "$tmp/WEB_IMAGE.txt")
+ [ "$(printf '%s\n' "$web_image" | wc -l)" -eq 1 ] &&
+  printf '%s\n' "$web_image" | grep -Eq '^ghcr[.]io/owndock/owndock-web@sha256:[0-9a-f]{64}$' || exit 1
+ verify verify "$web_image"
+)
+web_image=$(cat "$tmp/WEB_IMAGE.txt")
+docker pull "$web_image"
+web_container=$(docker create --network none "$web_image")
+docker cp "$web_container:/usr/share/nginx/html/." "$tmp/html"
+# Compare the exact packaged file set, excluding nginx's default error page.
+python3 - "$base/web" "$tmp/html" <<'COMPARE'
+import hashlib, pathlib, sys
+
+def files(root, image=False):
+    result = {}
+    for path in root.rglob("*"):
+        name = path.relative_to(root).as_posix()
+        if path.is_symlink():
+            sys.exit("Unexpected Web symlink")
+        if path.is_dir() or (image and name == "50x.html"):
+            continue
+        if not path.is_file():
+            sys.exit("Invalid Web file")
+        result[name] = hashlib.sha256(path.read_bytes()).digest()
+    return result
+
+if files(pathlib.Path(sys.argv[1])) != files(pathlib.Path(sys.argv[2]), image=True):
+    sys.exit("Web bundle differs from the signed image")
+COMPARE
+docker rm "$web_container" >/dev/null
+web_container=''
+if [ "$(cat "$state/profile")" = full ];then
+ OWNDOCK_BUILD_WORKER_IMAGE=$(resolve owndock-build-worker)
+ OWNDOCK_EGRESS_GATEWAY_IMAGE=$(resolve owndock-egress-gateway)
+ export OWNDOCK_BUILD_WORKER_IMAGE OWNDOCK_EGRESS_GATEWAY_IMAGE
+fi
+"$base/communityctl" upgrade "$state" "$server"

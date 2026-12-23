@@ -148,16 +148,19 @@ func (r *ExecutionResolver) resolve(
 	if err != nil {
 		return biz.ExecutionPlan{}, fmt.Errorf("resolve runtime container identity: %w", err)
 	}
-	return biz.ExecutionPlan{
-		DeploymentID: deployment.ID, WorkerID: deployment.Lease.Owner,
+	if !deployment.Bindings.Empty() && targetConnection.Mode != runtimeaccess.ModeAgent {
+		return biz.ExecutionPlan{}, biz.ErrRuntimeTargetNotReady
+	}
+	return biz.ExecutionPlan{Bindings: deployment.Bindings,
+		DeploymentID: deployment.ID, WorkerID: deployment.Lease.Owner, OrganizationID: deployment.OrganizationID,
 		FencingToken:    deployment.Lease.Generation,
 		CutoverSequence: deployment.CutoverSequence, ProjectID: deployment.ProjectID,
-		ApplicationID: deployment.ApplicationID, EnvironmentID: deployment.EnvironmentID,
+		ReleaseID: deployment.ReleaseID, ApplicationID: deployment.ApplicationID, EnvironmentID: deployment.EnvironmentID,
 		RuntimeTargetID: deployment.RuntimeTargetID, ImageDigest: image,
 		TargetConnection: targetConnection,
 		RegistryServer:   registryServer, RegistryUsername: registryUsername,
 		RegistryPasswordRef: registryPasswordRef,
 		RuntimeSpec:         runtimeSpec, EnvironmentBindings: environmentBindings,
-		ContainerName: containerName,
+		ContainerName: containerName, ManagedHostID: targetConnection.ManagedHostID,
 	}, nil
 }

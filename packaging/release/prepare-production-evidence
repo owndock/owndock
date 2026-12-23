@@ -1,0 +1,48 @@
+#!/bin/sh
+# Run from the candidate checkout after independent reviews and data collection.
+set -eu
+umask 077
+[ "$#" -eq 4 ] || { echo 'usage: prepare-production-evidence ABSOLUTE_DIR TAG SERVER_IMAGE baseline|adjacent' >&2; exit 2; }
+dir=$1
+tag=$2
+image=$3
+profile=$4
+case "$dir" in /*) ;; *) exit 2;; esac
+case "$profile" in baseline|adjacent) ;; *) exit 2;; esac
+printf '%s\n' "$tag" | grep -Eq '^v(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)$'
+printf '%s\n' "$image" | grep -Eq '^ghcr[.]io/owndock/owndock@sha256:[a-f0-9]{64}$'
+test -d "$dir" && test ! -L "$dir" || exit 2
+cd "$(dirname "$0")/../.."
+commit=$(git rev-parse --verify HEAD)
+tag_commit=$(git rev-parse --verify --quiet "refs/tags/$tag^{commit}") || { echo "Missing local candidate tag $tag" >&2;exit 2; }
+test "$commit" = "$tag_commit" || { echo 'Candidate checkout differs from release tag' >&2;exit 2; }
+git verify-tag "refs/tags/$tag"
+status=$(git status --porcelain)
+test -z "$status"
+identity="https://github.com/owndock/owndock/.github/workflows/release.yml@refs/tags/$tag"
+cosign verify "$image" --certificate-identity "$identity" --certificate-oidc-issuer https://token.actions.githubusercontent.com >/dev/null
+if [ ! -e "$dir/phases.json" ];then
+ go run ./internal/tools/productionplan -dir "$dir" -candidate-version "$tag" -candidate-commit "$commit" phases
+fi
+set -- -candidate-version "$tag" -candidate-commit "$commit" -server-image "$image"
+if [ ! -e "$dir/attachments.json" ];then
+ go run ./internal/tools/productionmanifest "$@" -review-plan "$dir/reviews.json" -output "$dir/attachments.json"
+fi
+bundle=$dir/PRODUCTION_EVIDENCE.json
+receipt=$dir/PRODUCTION_EVIDENCE_VERIFICATION.json
+collect(){
+ go run ./internal/tools/productionevidence \
+  -observability-metadata "$dir/observability-metadata.json" \
+  -registry-metadata "$dir/registry-metadata.json" \
+  -observability-summary "$dir/observability-three-phase.json" \
+  -logs-summary "$dir/logs-summary.json" \
+  -webhook-summary "$dir/alert-webhook-summary.json" \
+  -alerts-summary "$dir/alert-control-plane-summary.json" \
+  -object-restore "$dir/observability-object-restore.json" \
+  -registry-summary "$dir/registry-three-phase.json" \
+  -registry-restore "$dir/registry-isolated-restore.json" \
+  -phase-manifest "$dir/phases.json" -attachment-manifest "$dir/attachments.json" "$@"
+}
+if [ ! -e "$bundle" ];then collect -output "$bundle";fi
+collect -verify-bundle "$bundle" -output "$receipt"
+go run ./internal/tools/productionpromotion "$@" -bundle "$bundle" -receipt "$receipt" -release-upgrade-profile "$profile"

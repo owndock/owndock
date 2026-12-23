@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/owndock/owndock/internal/shared/registryauth"
 	"github.com/owndock/owndock/internal/shared/runtimespec"
 	"github.com/owndock/owndock/internal/shared/security"
 	"github.com/owndock/owndock/internal/shared/transaction"
@@ -169,6 +170,42 @@ func TestUseCaseRegistersExternalArtifactIdempotently(t *testing.T) {
 	if _, err := useCase.RegisterExternalArtifact(t.Context(),
 		testPrincipal(security.RoleDeveloper), "project-1", changed, "request-3"); !errors.Is(err, ErrIdempotencyMismatch) {
 		t.Fatalf("changed idempotent request error = %v", err)
+	}
+}
+
+func TestUseCaseRegistersInternalRegistryArtifactWithVerifiedProducer(t *testing.T) {
+	artifacts := &externalArtifactStore{items: map[string]Artifact{}}
+	evidence, probe, audit := &artifactEvidenceSchedulerStub{}, &artifactAvailabilityProbeStub{}, &auditStub{}
+	sequence := 0
+	references := configurationReferencesStub{applicationExists: true, registryServer: "registry.example.com"}
+	useCase := NewUseCase(projectLookupStub{exists: true}, newRepositoryStub(),
+		transaction.Passthrough{}, audit, func() (string, error) {
+			sequence++
+			return fmt.Sprintf("generated-%d", sequence), nil
+		}, func() time.Time { return time.Unix(300, 0).UTC() }).
+		WithConfigurationReferences(references, references).
+		WithArtifactReleases(artifacts, nil).
+		WithExternalArtifactRegistration(evidence, probe)
+	digest := "registry.example.com/projects/project-1/team/api@sha256:" + strings.Repeat("f", 64)
+	created, err := useCase.RegisterInternalRegistryArtifact(t.Context(), testPrincipal(security.RoleDeveloper),
+		"project-1", "application-1", digest, "event-1", BuildPlatformLinuxAMD64,
+		runtimespec.Spec{}, "request-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created.Origin != ArtifactOriginInternalRegistry || created.ProducerVerification != ArtifactProducerVerified ||
+		created.RegistryCredentialID != registryauth.InternalCredentialID || created.RegistrationKey != "registry-event-event-1" ||
+		evidence.calls != 1 || probe.calls != 1 || probe.credentialID != registryauth.InternalCredentialID ||
+		probe.repository != "registry.example.com/projects/project-1/team/api" ||
+		probe.digest != "sha256:"+strings.Repeat("f", 64) || len(audit.events) != 1 ||
+		audit.events[0].Action != "artifact.register_internal_registry" {
+		t.Fatalf("created=%+v evidence=%+v probe=%+v audit=%+v", created, evidence, probe, audit.events)
+	}
+	replayed, err := useCase.RegisterInternalRegistryArtifact(t.Context(), testPrincipal(security.RoleDeveloper),
+		"project-1", "application-1", digest, "event-1", BuildPlatformLinuxAMD64,
+		runtimespec.Spec{}, "request-2")
+	if err != nil || replayed.ID != created.ID || evidence.calls != 1 || probe.calls != 1 {
+		t.Fatalf("replayed=%+v evidence=%d probe=%d err=%v", replayed, evidence.calls, probe.calls, err)
 	}
 }
 

@@ -117,9 +117,57 @@ func TestViewQueryRejectsUnboundedOrMalformedInput(t *testing.T) {
 		{Limit: 1, Kind: "secret"},
 		{Limit: 1, RuntimeTargetID: " invalid "},
 		{Limit: 1, Cursor: " cursor "},
+		{Limit: 1, Kind: KindImage, State: "running"},
+		{Limit: 1, Kind: KindContainer, State: "RUNNING"},
+		{Limit: 1, Kind: KindContainer, Health: "unknown"},
 	} {
 		if !errors.Is(query.Validate(), ErrInvalidViewQuery) {
 			t.Errorf("Validate(%+v) did not reject query", query)
 		}
+	}
+	for _, query := range []ViewQuery{
+		{Limit: 1, Kind: KindContainer, State: "running"},
+		{Limit: 1, Kind: KindContainer, Health: "none"},
+		{Limit: 1, State: "exited", Health: "unhealthy"},
+	} {
+		if err := query.Validate(); err != nil {
+			t.Errorf("Validate(%+v) error = %v", query, err)
+		}
+	}
+}
+
+type testControl struct{ calls int }
+
+func (c *testControl) Supports(Resource) bool                         { return true }
+func (c *testControl) Change(context.Context, Resource, string) error { c.calls++; return nil }
+
+func TestControlRequiresOwnershipAndAudit(t *testing.T) {
+	id := "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
+	repo := &viewRepositoryStub{page: StatePage{Items: []State{{Presence: PresencePresent, Resource: Resource{Kind: KindContainer, Managed: true, DeploymentID: "d", OrganizationID: "org", ProjectID: "proj", RuntimeID: id, RuntimeTargetID: "target"}}}}}
+	a := &viewAuditStub{}
+	c := &testControl{}
+	u, e := NewViewUseCase(repo, a, func() (string, error) { return "audit", nil }, time.Now)
+	if e != nil {
+		t.Fatal(e)
+	}
+	u.WithController(c)
+	p := security.Principal{UserID: "user", OrganizationID: "org", SessionID: "session", Role: security.RoleViewer}
+	act := func() error { return u.ChangeContainer(t.Context(), p, "proj", "target", id, "stop", "trace") }
+	if !errors.Is(act(), security.ErrForbidden) {
+		t.Fatal("viewer permitted")
+	}
+	p.Role = security.RoleMaintainer
+	p.OrganizationID = "other"
+	if !errors.Is(act(), ErrNotFound) {
+		t.Fatal("cross organization")
+	}
+	p.OrganizationID = "org"
+	a.err = errors.New("audit unavailable")
+	if act() == nil || c.calls != 0 {
+		t.Fatal("missing audit")
+	}
+	a.err = nil
+	if err := act(); err != nil || c.calls != 1 || a.event.Action != "container.stop.succeeded" {
+		t.Fatalf("control error %v", err)
 	}
 }

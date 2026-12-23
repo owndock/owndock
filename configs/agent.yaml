@@ -24,6 +24,7 @@ control:
     - deployment.cancel
     - deployment.runtime.remove
     - deployment.cutover.release
+    - diagnostic.route
     - runtime.inventory.prepare
     - runtime.inventory.chunk
     - runtime.inventory.release
@@ -36,6 +37,16 @@ runtime:
   state_directory: /var/lib/owndock-agent
   result_cache_size: 256
   cutover_watermark_size: 16384
+
+telemetry_docker_proxy:
+  enabled: true
+  socket_path: /run/owndock-agent/telemetry-docker.sock
+
+log_collection:
+  enabled: true
+  poll_interval: 15s
+  initial_backfill: 5m
+  batch_interval: 2s
 
 ingress:
   enabled: false

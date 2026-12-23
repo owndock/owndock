@@ -63,7 +63,7 @@ func (r ProvenanceRecipe) Validate() error {
 		!validText(strings.TrimSpace(r.SourceRef), 512) || !gitCommitPattern.MatchString(r.CommitSHA) ||
 		!validID(strings.TrimSpace(r.ConfigurationID)) || r.ConfigurationVersion == 0 ||
 		!validRelativeBuildPath(r.DockerfilePath, false) || !validRelativeBuildPath(r.ContextPath, true) ||
-		(r.TargetPlatform != "linux/amd64" && r.TargetPlatform != "linux/arm64") ||
+		(r.TargetPlatform != "linux/amd64" && r.TargetPlatform != "linux/arm64" && r.TargetPlatform != "linux/amd64,linux/arm64") ||
 		r.CPUMilli < 100 || r.CPUMilli > 16000 ||
 		r.MemoryBytes < 128*1024*1024 || r.MemoryBytes > 32*1024*1024*1024 ||
 		r.DiskBytes < 1024*1024*1024 || r.DiskBytes > 200*1024*1024*1024 ||

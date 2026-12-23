@@ -134,24 +134,36 @@ func (r *MongoRepository) Create(ctx context.Context, item biz.ApplicationRoute)
 		return biz.ApplicationRoute{}, err
 	}
 	document := documentFromDomain(normalized)
-	for slot := 1; slot <= biz.MaxRoutesPerProject; slot++ {
-		document.Slot = uint16(slot)
-		if _, err := r.routes.InsertOne(ctx, document); err == nil {
-			return normalized, nil
-		} else if !mongo.IsDuplicateKeyError(err) {
+	// A duplicate insert aborts a MongoDB transaction. Pick a free slot before
+	// writing and let the unique indexes arbitrate concurrent requests.
+	filter := bson.M{"organization_id": normalized.OrganizationID, "project_id": normalized.ProjectID, "status": activeStatusExpression()}
+	cursor, err := r.routes.Find(ctx, filter, options.Find().SetProjection(bson.M{"slot": 1, "_id": 0}).SetLimit(biz.MaxRoutesPerProject))
+	if err != nil {
+		return biz.ApplicationRoute{}, fmt.Errorf("list route slots: %w", err)
+	}
+	defer cursor.Close(ctx)
+	var slots []struct {
+		Slot uint16 `bson:"slot"`
+	}
+	if err := cursor.All(ctx, &slots); err != nil {
+		return biz.ApplicationRoute{}, fmt.Errorf("read route slots: %w", err)
+	}
+	used := make(map[uint16]bool, len(slots))
+	for _, v := range slots {
+		used[v.Slot] = true
+	}
+	for slot := uint16(1); slot <= biz.MaxRoutesPerProject; slot++ {
+		if used[slot] {
+			continue
+		}
+		document.Slot = slot
+		if _, err := r.routes.InsertOne(ctx, document); err != nil {
+			if mongo.IsDuplicateKeyError(err) {
+				return biz.ApplicationRoute{}, biz.ErrRouteConflict
+			}
 			return biz.ApplicationRoute{}, fmt.Errorf("insert application route: %w", err)
 		}
-		var existing struct {
-			ID string `bson:"_id"`
-		}
-		err := r.routes.FindOne(ctx, bson.D{{Key: "organization_id", Value: normalized.OrganizationID},
-			{Key: "hostname", Value: normalized.Hostname}, {Key: "status", Value: activeStatusExpression()}}).Decode(&existing)
-		if err == nil {
-			return biz.ApplicationRoute{}, biz.ErrRouteConflict
-		}
-		if !errors.Is(err, mongo.ErrNoDocuments) {
-			return biz.ApplicationRoute{}, fmt.Errorf("resolve application route conflict: %w", err)
-		}
+		return normalized, nil
 	}
 	return biz.ApplicationRoute{}, biz.ErrRouteLimitExceeded
 }

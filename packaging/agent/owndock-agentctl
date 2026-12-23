@@ -59,15 +59,38 @@ EOF
 valid_version() {
     value=$1
     case "$value" in
-        [A-Za-z0-9]*) ;;
-        *) return 1 ;;
+        v*) value=${value#v} ;;
     esac
-    case "$value" in
-        ''|.*|*/*|*' '*|*'?'*|*'#'*|*'%'*|*':'*|*'\\'*) return 1 ;;
-        *[!A-Za-z0-9._+-]*) return 1 ;;
-    esac
-    [ "${#value}" -le 64 ] || return 1
-    printf '%s\n' "$value" | grep -Eq '^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$'
+    printf '%s\n' "$value" | awk '
+    function number(value) { return value ~ /^(0|[1-9][0-9]*)$/ }
+    function identifiers(value, reject_zero, parts, count, i) {
+        if (value == "") return 0
+        count = split(value, parts, /\./)
+        for (i = 1; i <= count; i++) {
+            if (parts[i] == "" || parts[i] !~ /^[0-9A-Za-z-]+$/) return 0
+            if (reject_zero && parts[i] ~ /^[0-9]+$/ && length(parts[i]) > 1 && substr(parts[i], 1, 1) == "0") return 0
+        }
+        return 1
+    }
+    {
+        if (NR != 1 || length($0) > 64) exit 1
+        value = $0
+        plus = index(value, "+")
+        if (plus) {
+            if (index(substr(value, plus + 1), "+") || !identifiers(substr(value, plus + 1), 0)) exit 1
+            value = substr(value, 1, plus - 1)
+        }
+        dash = index(value, "-")
+        if (dash) {
+            if (!identifiers(substr(value, dash + 1), 1)) exit 1
+            value = substr(value, 1, dash - 1)
+        }
+        count = split(value, core, /\./)
+        if (count != 3 || !number(core[1]) || !number(core[2]) || !number(core[3])) exit 1
+        valid = 1
+    }
+    END { if (NR != 1 || !valid) exit 1 }
+    ' >/dev/null
 }
 
 root_path() {
@@ -218,7 +241,7 @@ verify_installed_release() {
     verify_checksum "$release/owndock-agent" "$release/owndock-agent.sha256"
     verify_version "$release/owndock-agent" "$version"
     [ -f "$release/owndock-agent.service" ] && [ ! -L "$release/owndock-agent.service" ] || fail "installed Agent service unit is unsafe"
-    for ingress_file in owndock-ingress.service owndock-ingress.compose.yaml owndock-ingress-bootstrap.json owndock-ingress-image.json; do
+    for ingress_file in owndock-ingress.service owndock-ingress.compose.yaml owndock-ingress-bootstrap.json owndock-ingress-image.json owndock-collector.compose.yaml owndock-collector.yaml observability-images.lock.yaml; do
         [ -f "$release/$ingress_file" ] && [ ! -L "$release/$ingress_file" ] ||
             fail "installed Ingress package file is unsafe"
     done
@@ -231,7 +254,9 @@ secure_ingress_release() {
         "$1/owndock-ingress-bootstrap.json"
     chmod 0640 \
         "$1/owndock-ingress.compose.yaml" \
-        "$1/owndock-ingress-bootstrap.json"
+        "$1/owndock-ingress-bootstrap.json" \
+        "$1/owndock-collector.compose.yaml" \
+        "$1/owndock-collector.yaml"
 }
 
 acquire_lock() {
@@ -337,9 +362,12 @@ install_release() {
     ingress_compose=$SCRIPT_DIR/owndock-ingress.compose.yaml
     ingress_bootstrap=$SCRIPT_DIR/owndock-ingress-bootstrap.json
     ingress_image_lock=$SCRIPT_DIR/owndock-ingress-image.json
+    collector_compose=$SCRIPT_DIR/owndock-collector.compose.yaml
+    collector_config=$SCRIPT_DIR/owndock-collector.yaml
+    observability_image_lock=$SCRIPT_DIR/observability-images.lock.yaml
     example=$SCRIPT_DIR/agent.yaml.example
     manager=$SCRIPT_DIR/owndock-agentctl
-    for required in "$unit" "$ingress_unit" "$ingress_compose" "$ingress_bootstrap" "$ingress_image_lock" "$example" "$manager"; do
+    for required in "$unit" "$ingress_unit" "$ingress_compose" "$ingress_bootstrap" "$ingress_image_lock" "$collector_compose" "$collector_config" "$observability_image_lock" "$example" "$manager"; do
         [ -f "$required" ] && [ ! -L "$required" ] || fail "package file is missing or unsafe: $(basename "$required")"
     done
     verify_checksum "$binary" "$checksum"
@@ -362,7 +390,10 @@ install_release() {
             owndock-ingress.service \
             owndock-ingress.compose.yaml \
             owndock-ingress-bootstrap.json \
-            owndock-ingress-image.json
+            owndock-ingress-image.json \
+            owndock-collector.compose.yaml \
+            owndock-collector.yaml \
+            observability-images.lock.yaml
         do
             [ "$(sha256_file "$SCRIPT_DIR/$package_file")" = "$(sha256_file "$release/$package_file")" ] ||
                 fail "this version is already installed with different package content"
@@ -377,6 +408,9 @@ install_release() {
         install -m 0640 "$ingress_compose" "$temporary/owndock-ingress.compose.yaml"
         install -m 0640 "$ingress_bootstrap" "$temporary/owndock-ingress-bootstrap.json"
         install -m 0644 "$ingress_image_lock" "$temporary/owndock-ingress-image.json"
+        install -m 0640 "$collector_compose" "$temporary/owndock-collector.compose.yaml"
+        install -m 0640 "$collector_config" "$temporary/owndock-collector.yaml"
+        install -m 0644 "$observability_image_lock" "$temporary/observability-images.lock.yaml"
         install -m 0644 "$SCRIPT_DIR/VERSION" "$temporary/VERSION"
         verify_version "$temporary/owndock-agent" "$version"
         mv "$temporary" "$release"

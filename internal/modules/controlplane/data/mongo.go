@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -26,6 +27,8 @@ type MongoStore struct {
 	targets      *mongo.Collection
 	registries   *mongo.Collection
 	environments *mongo.Collection
+	templates    *mongo.Collection
+	builtIns     *BuiltInTemplateCatalog
 }
 
 func NewMongoStore(database *mongo.Database) *MongoStore {
@@ -38,6 +41,8 @@ func NewMongoStore(database *mongo.Database) *MongoStore {
 		targets:      database.Collection("runtime_targets"),
 		registries:   database.Collection("registry_credentials"),
 		environments: database.Collection("environments"),
+		templates:    database.Collection("application_templates"),
+		builtIns:     NewBuiltInTemplateCatalog(),
 	}
 }
 
@@ -58,6 +63,66 @@ func (s *MongoStore) ListProjects(ctx context.Context, organizationID string) ([
 	items := make([]biz.Project, len(documents))
 	for i, document := range documents {
 		items[i] = document.domain()
+	}
+	return items, nil
+}
+
+func (s *MongoStore) SearchProjectResources(
+	ctx context.Context,
+	projectIDs []string,
+	query string,
+	types []biz.SearchResourceType,
+	limit int64,
+) ([]biz.SearchResource, error) {
+	if len(projectIDs) == 0 || len(types) == 0 || limit < 1 || limit > 51 {
+		return []biz.SearchResource{}, nil
+	}
+	matcher := bson.D{{Key: "$regex", Value: regexp.QuoteMeta(strings.ToLower(strings.TrimSpace(query)))}}
+	filter := bson.D{
+		{Key: "project_id", Value: bson.D{{Key: "$in", Value: projectIDs}}},
+		{Key: "name_normalized", Value: matcher},
+		{Key: "status", Value: bson.D{{Key: "$ne", Value: string(biz.ProductResourceStatusRetired)}}},
+	}
+	options := options.Find().SetLimit(limit).SetSort(bson.D{{Key: "name_normalized", Value: 1}, {Key: "_id", Value: 1}}).
+		SetProjection(bson.D{{Key: "project_id", Value: 1}, {Key: "name", Value: 1}, {Key: "status", Value: 1}})
+	type searchDocument struct {
+		ID        string `bson:"_id"`
+		ProjectID string `bson:"project_id"`
+		Name      string `bson:"name"`
+		Status    string `bson:"status,omitempty"`
+	}
+	collections := map[biz.SearchResourceType]*mongo.Collection{
+		biz.SearchResourceApplication:   s.applications,
+		biz.SearchResourceEnvironment:   s.environments,
+		biz.SearchResourceRuntimeTarget: s.targets,
+	}
+	items := make([]biz.SearchResource, 0, len(types)*int(limit))
+	seen := make(map[biz.SearchResourceType]struct{}, len(types))
+	for _, resourceType := range types {
+		collection, ok := collections[resourceType]
+		if !ok {
+			continue
+		}
+		if _, duplicate := seen[resourceType]; duplicate {
+			continue
+		}
+		seen[resourceType] = struct{}{}
+		cursor, err := collection.Find(ctx, filter, options)
+		if err != nil {
+			return nil, fmt.Errorf("search %s resources: %w", resourceType, err)
+		}
+		var documents []searchDocument
+		if err := cursor.All(ctx, &documents); err != nil {
+			_ = cursor.Close(ctx)
+			return nil, fmt.Errorf("decode %s search results: %w", resourceType, err)
+		}
+		_ = cursor.Close(ctx)
+		for _, document := range documents {
+			items = append(items, biz.SearchResource{
+				Type: resourceType, ID: document.ID, Name: document.Name,
+				ProjectID: document.ProjectID, Status: document.Status,
+			})
+		}
 	}
 	return items, nil
 }

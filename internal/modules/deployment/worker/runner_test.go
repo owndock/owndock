@@ -332,3 +332,43 @@ func TestNewRunnerValidatesLeaseConfiguration(t *testing.T) {
 		t.Fatalf("clock error = %v", err)
 	}
 }
+
+func TestRollingFollower(t *testing.T) {
+	for _, status := range []biz.Status{biz.StatusFailed, biz.StatusSucceeded, biz.StatusCanceled} {
+		t.Run(string(status), func(t *testing.T) {
+			repo := data.NewMemoryRepository()
+			now := time.Unix(100, 0)
+			for i, id := range []string{"a", "b"} {
+				d, err := biz.NewFormal(id, "project", "release", "app", "env", "target-"+id, id, now)
+				if err != nil {
+					t.Fatal(err)
+				}
+				d.SourceBuildID = "build"
+				d.TriggerSource = biz.TriggerSourceAutomatic
+				if i == 0 {
+					d.Status = status
+				} else {
+					d.AfterID = "a"
+				}
+				if _, err = repo.Create(t.Context(), d); err != nil {
+					t.Fatal(err)
+				}
+			}
+			run := func(seconds int, want biz.Status) {
+				if err := newTestRunner(t, repo, NoopExecutor{}, now.Add(time.Duration(seconds)*time.Second)).RunOnce(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				got, err := repo.Get(t.Context(), "project", "b")
+				if err != nil || got.Status != want {
+					t.Fatalf("status %s want %s err %v", got.Status, want, err)
+				}
+			}
+			if status == biz.StatusSucceeded {
+				run(1, biz.StatusQueued)
+				run(11, biz.StatusSucceeded)
+			} else {
+				run(1, biz.StatusCanceled)
+			}
+		})
+	}
+}

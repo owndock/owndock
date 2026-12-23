@@ -44,7 +44,7 @@ func TestIdentityHTTPBootstrapAuthenticationAndLogout(t *testing.T) {
 	handler := NewHTTP(useCase, func() (string, error) { return "bootstrap-secret", nil })
 
 	denied := request(handler, http.MethodPost, "/api/v1/auth/bootstrap",
-		`{"organization_name":"Example","email":"owner@example.com","password":"long-enough-password"}`, "")
+		`{"organization_name":"Example","display_name":"Owner Operator","email":"owner@example.com","password":"long-enough-password"}`, "")
 	if denied.Code != http.StatusForbidden {
 		t.Fatalf("bootstrap without token status = %d", denied.Code)
 	}
@@ -52,13 +52,14 @@ func TestIdentityHTTPBootstrapAuthenticationAndLogout(t *testing.T) {
 	bootstrapRequest := httptest.NewRequest(
 		http.MethodPost,
 		"/api/v1/auth/bootstrap",
-		strings.NewReader(`{"organization_name":"Example","email":"owner@example.com","password":"long-enough-password"}`),
+		strings.NewReader(`{"organization_name":"Example","display_name":"Owner Operator","email":"owner@example.com","password":"long-enough-password"}`),
 	)
 	bootstrapRequest.Header.Set("Content-Type", "application/json")
 	bootstrapRequest.Header.Set(bootstrapTokenHeader, "bootstrap-secret")
 	bootstrap := httptest.NewRecorder()
 	handler.ServeHTTP(bootstrap, bootstrapRequest)
 	if bootstrap.Code != http.StatusCreated || !strings.Contains(bootstrap.Body.String(), `"access_token"`) ||
+		!strings.Contains(bootstrap.Body.String(), `"display_name":"Owner Operator"`) ||
 		bootstrap.Header().Get("Cache-Control") != "no-store" || bootstrap.Header().Get("Set-Cookie") != "" {
 		t.Fatalf("bootstrap status=%d body=%s", bootstrap.Code, bootstrap.Body.String())
 	}
@@ -72,6 +73,14 @@ func TestIdentityHTTPBootstrapAuthenticationAndLogout(t *testing.T) {
 	rawToken := tokens.lastRaw
 	if rawToken == "" {
 		t.Fatal("test repository did not capture raw token")
+	}
+	profile := request(
+		handler, http.MethodPut, "/api/v1/auth/me", `{"display_name":"Platform Owner","locale":"zh-CN"}`, rawToken,
+	)
+	if profile.Code != http.StatusOK ||
+		!strings.Contains(profile.Body.String(), `"display_name":"Platform Owner"`) ||
+		!strings.Contains(profile.Body.String(), `"locale":"zh-CN"`) {
+		t.Fatalf("profile update status=%d body=%s", profile.Code, profile.Body.String())
 	}
 	sessionList := request(
 		handler,
@@ -136,7 +145,8 @@ func TestIdentityHTTPBootstrapAuthenticationAndLogout(t *testing.T) {
 	meRequest.Header.Set("Authorization", "Bearer "+rawToken)
 	me := httptest.NewRecorder()
 	handler.ServeHTTP(me, meRequest)
-	if me.Code != http.StatusOK || !strings.Contains(me.Body.String(), `"role":"owner"`) {
+	if me.Code != http.StatusOK || !strings.Contains(me.Body.String(), `"role":"owner"`) ||
+		!strings.Contains(me.Body.String(), `"display_name":"Platform Owner"`) {
 		t.Fatalf("me status=%d body=%s", me.Code, me.Body.String())
 	}
 
@@ -216,7 +226,7 @@ func TestIdentityHTTPInvitationIsOneTimeAndSecretSafe(t *testing.T) {
 		WithAdministrativeSessions(repository)
 	handler := NewHTTP(useCase, func() (string, error) { return "bootstrap-secret", nil })
 	bootstrapRequest := httptest.NewRequest(http.MethodPost, "/api/v1/auth/bootstrap",
-		strings.NewReader(`{"organization_name":"Example","email":"owner@example.com","password":"owner-long-password"}`))
+		strings.NewReader(`{"organization_name":"Example","display_name":"Owner Operator","email":"owner@example.com","password":"owner-long-password"}`))
 	bootstrapRequest.Header.Set("Content-Type", "application/json")
 	bootstrapRequest.Header.Set(bootstrapTokenHeader, "bootstrap-secret")
 	bootstrap := httptest.NewRecorder()
@@ -243,7 +253,7 @@ func TestIdentityHTTPInvitationIsOneTimeAndSecretSafe(t *testing.T) {
 		t.Fatalf("list invitations status/body = %d/%s", listed.Code, listed.Body.String())
 	}
 	accepted := request(handler, http.MethodPost, "/api/v1/auth/invitations:accept",
-		fmt.Sprintf(`{"token":%q,"password":"member-long-password"}`, invitation.Token), "")
+		fmt.Sprintf(`{"token":%q,"display_name":"Team Member","password":"member-long-password"}`, invitation.Token), "")
 	if accepted.Code != http.StatusCreated || !strings.Contains(accepted.Body.String(), `"role":"viewer"`) ||
 		accepted.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("accept invitation status/body = %d/%s", accepted.Code, accepted.Body.String())
@@ -256,6 +266,31 @@ func TestIdentityHTTPInvitationIsOneTimeAndSecretSafe(t *testing.T) {
 		strings.Contains(adminSessions.Body.String(), "token_hash") {
 		t.Fatalf("admin session list status/body = %d/%s", adminSessions.Code, adminSessions.Body.String())
 	}
+	disabled := request(handler, http.MethodPost,
+		"/api/v1/auth/users/"+member.ID+":disable", "", ownerToken)
+	if disabled.Code != http.StatusOK ||
+		!strings.Contains(disabled.Body.String(), `"status":"disabled"`) ||
+		!strings.Contains(disabled.Body.String(), `"revoked_sessions":1`) {
+		t.Fatalf("disable member status/body = %d/%s", disabled.Code, disabled.Body.String())
+	}
+	if response := request(handler, http.MethodGet, "/api/v1/auth/me", "", memberToken); response.Code != http.StatusUnauthorized {
+		t.Fatalf("disabled member session status/body = %d/%s", response.Code, response.Body.String())
+	}
+	if response := request(handler, http.MethodPost, "/api/v1/auth/login",
+		`{"email":"member@example.com","password":"member-long-password"}`, ""); response.Code != http.StatusUnauthorized {
+		t.Fatalf("disabled member login status/body = %d/%s", response.Code, response.Body.String())
+	}
+	enabled := request(handler, http.MethodPost,
+		"/api/v1/auth/users/"+member.ID+":enable", "", ownerToken)
+	if enabled.Code != http.StatusOK || !strings.Contains(enabled.Body.String(), `"status":"active"`) {
+		t.Fatalf("enable member status/body = %d/%s", enabled.Code, enabled.Body.String())
+	}
+	memberLogin := request(handler, http.MethodPost, "/api/v1/auth/login",
+		`{"email":"member@example.com","password":"member-long-password"}`, "")
+	if memberLogin.Code != http.StatusOK {
+		t.Fatalf("enabled member login status/body = %d/%s", memberLogin.Code, memberLogin.Body.String())
+	}
+	memberToken = tokens.lastRaw
 	revokeAll := request(handler, http.MethodDelete,
 		"/api/v1/auth/users/"+member.ID+"/sessions", "", ownerToken)
 	if revokeAll.Code != http.StatusOK || !strings.Contains(revokeAll.Body.String(), `"revoked_sessions":1`) {
@@ -266,7 +301,7 @@ func TestIdentityHTTPInvitationIsOneTimeAndSecretSafe(t *testing.T) {
 		t.Fatalf("member after admin revoke status/body = %d/%s", memberAfterRevoke.Code, memberAfterRevoke.Body.String())
 	}
 	replayed := request(handler, http.MethodPost, "/api/v1/auth/invitations:accept",
-		fmt.Sprintf(`{"token":%q,"password":"member-long-password"}`, invitation.Token), "")
+		fmt.Sprintf(`{"token":%q,"display_name":"Team Member","password":"member-long-password"}`, invitation.Token), "")
 	if replayed.Code != http.StatusUnauthorized || !strings.Contains(replayed.Body.String(), `"code":"invalid_invitation"`) {
 		t.Fatalf("replay invitation status/body = %d/%s", replayed.Code, replayed.Body.String())
 	}
@@ -274,6 +309,64 @@ func TestIdentityHTTPInvitationIsOneTimeAndSecretSafe(t *testing.T) {
 	if users.Code != http.StatusOK || !strings.Contains(users.Body.String(), "member@example.com") ||
 		strings.Contains(users.Body.String(), "password_hash") {
 		t.Fatalf("list users status/body = %d/%s", users.Code, users.Body.String())
+	}
+}
+
+func TestIdentityHTTPPasswordResetIsOneTimeAndRevokesSessions(t *testing.T) {
+	passwords, err := identitydata.NewPasswordHasher()
+	if err != nil {
+		t.Fatal(err)
+	}
+	repository := &memoryIdentityRepository{}
+	tokens := &testTokens{}
+	sequence := 0
+	useCase := biz.NewUseCase(repository, transaction.Passthrough{}, discardAudit{}, passwords, tokens,
+		func() (string, error) { sequence++; return fmt.Sprintf("id-%d", sequence), nil },
+		func() time.Time { return time.Unix(100, 0) }, time.Hour).
+		WithLoginProtection(allowedLoginGuard{}, 5, time.Minute).
+		WithSessionPolicy(10).
+		WithAdministrativeSessions(repository).
+		WithPasswordResetPolicy(repository, 30*time.Minute)
+	handler := NewHTTP(useCase, func() (string, error) { return "bootstrap-secret", nil })
+	bootstrapRequest := httptest.NewRequest(http.MethodPost, "/api/v1/auth/bootstrap",
+		strings.NewReader(`{"organization_name":"Example","email":"owner@example.com","password":"owner-long-password"}`))
+	bootstrapRequest.Header.Set("Content-Type", "application/json")
+	bootstrapRequest.Header.Set(bootstrapTokenHeader, "bootstrap-secret")
+	bootstrap := httptest.NewRecorder()
+	handler.ServeHTTP(bootstrap, bootstrapRequest)
+	if bootstrap.Code != http.StatusCreated {
+		t.Fatalf("bootstrap status/body = %d/%s", bootstrap.Code, bootstrap.Body.String())
+	}
+	ownerToken := tokens.lastRaw
+	ownerID := repository.user.ID
+	created := request(handler, http.MethodPost,
+		"/api/v1/auth/users/"+ownerID+"/password-resets", "", ownerToken)
+	if created.Code != http.StatusCreated || created.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("create reset status/body = %d/%s", created.Code, created.Body.String())
+	}
+	var credential struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(created.Body.Bytes(), &credential); err != nil || len(credential.Token) < 32 {
+		t.Fatalf("reset credential = %+v/%v", credential, err)
+	}
+	completed := request(handler, http.MethodPost, "/api/v1/auth/password-resets:complete",
+		fmt.Sprintf(`{"token":%q,"new_password":"replacement-password"}`, credential.Token), "")
+	if completed.Code != http.StatusOK || !strings.Contains(completed.Body.String(), `"revoked_sessions":1`) {
+		t.Fatalf("complete reset status/body = %d/%s", completed.Code, completed.Body.String())
+	}
+	if response := request(handler, http.MethodGet, "/api/v1/auth/me", "", ownerToken); response.Code != http.StatusUnauthorized {
+		t.Fatalf("old session status/body = %d/%s", response.Code, response.Body.String())
+	}
+	replayed := request(handler, http.MethodPost, "/api/v1/auth/password-resets:complete",
+		fmt.Sprintf(`{"token":%q,"new_password":"another-password"}`, credential.Token), "")
+	if replayed.Code != http.StatusUnauthorized || !strings.Contains(replayed.Body.String(), `"code":"invalid_password_reset"`) {
+		t.Fatalf("replayed reset status/body = %d/%s", replayed.Code, replayed.Body.String())
+	}
+	login := request(handler, http.MethodPost, "/api/v1/auth/login",
+		`{"email":"owner@example.com","password":"replacement-password"}`, "")
+	if login.Code != http.StatusOK {
+		t.Fatalf("new password login status/body = %d/%s", login.Code, login.Body.String())
 	}
 }
 
@@ -291,12 +384,15 @@ func request(handler http.Handler, method, path, body, bearer string) *httptest.
 }
 
 type memoryIdentityRepository struct {
-	organization biz.Organization
-	user         biz.User
-	users        map[string]biz.User
-	usersByID    map[string]biz.User
-	invitations  map[string]biz.Invitation
-	sessions     map[string]biz.Session
+	organization   biz.Organization
+	user           biz.User
+	users          map[string]biz.User
+	usersByID      map[string]biz.User
+	invitations    map[string]biz.Invitation
+	passwordResets map[string]biz.PasswordReset
+	sessions       map[string]biz.Session
+	oidcIdentities map[string]biz.OIDCIdentity
+	oidcExchanges  map[string]biz.OIDCExchange
 }
 
 func (r *memoryIdentityRepository) HasUsers(context.Context) (bool, error) {
@@ -314,8 +410,62 @@ func (r *memoryIdentityRepository) CreateBootstrap(
 	r.users = map[string]biz.User{user.EmailNormalized: user}
 	r.usersByID = map[string]biz.User{user.ID: user}
 	r.invitations = make(map[string]biz.Invitation)
+	r.passwordResets = make(map[string]biz.PasswordReset)
 	r.sessions = map[string]biz.Session{session.TokenHash: session}
 	return nil
+}
+
+func (r *memoryIdentityRepository) CreatePasswordReset(_ context.Context, item biz.PasswordReset) (biz.PasswordReset, error) {
+	for id, current := range r.passwordResets {
+		if current.UserID == item.UserID && current.Status == biz.PasswordResetStatusActive {
+			current.Status, current.TokenHash = biz.PasswordResetStatusRevoked, ""
+			r.passwordResets[id] = current
+		}
+	}
+	r.passwordResets[item.ID] = item
+	return item, nil
+}
+
+func (r *memoryIdentityRepository) FindPasswordResetByTokenHash(_ context.Context, tokenHash string,
+	now time.Time) (biz.PasswordReset, error) {
+	for _, item := range r.passwordResets {
+		if item.TokenHash == tokenHash && item.Status == biz.PasswordResetStatusActive && item.ExpiresAt.After(now) {
+			return item, nil
+		}
+	}
+	return biz.PasswordReset{}, biz.ErrInvalidPasswordReset
+}
+
+func (r *memoryIdentityRepository) ConsumePasswordReset(_ context.Context, consumed biz.PasswordReset,
+	expectedVersion uint64, expectedPasswordHash, newPasswordHash string) (int64, error) {
+	current, ok := r.passwordResets[consumed.ID]
+	user, userOK := r.usersByID[consumed.UserID]
+	if !ok || current.Version != expectedVersion || current.Status != biz.PasswordResetStatusActive ||
+		!userOK || user.PasswordHash != expectedPasswordHash {
+		return 0, biz.ErrInvalidPasswordReset
+	}
+	r.passwordResets[consumed.ID] = consumed
+	user.PasswordHash = newPasswordHash
+	r.usersByID[user.ID], r.users[user.EmailNormalized] = user, user
+	if r.user.ID == user.ID {
+		r.user = user
+	}
+	return r.DeleteUserSessions(context.Background(), user.ID)
+}
+
+func (r *memoryIdentityRepository) GetOrganization(_ context.Context, organizationID string) (biz.Organization, error) {
+	if r.organization.ID != organizationID {
+		return biz.Organization{}, biz.ErrNotFound
+	}
+	return r.organization, nil
+}
+
+func (r *memoryIdentityRepository) UpdateOrganization(_ context.Context, item biz.Organization, expectedVersion uint64) (biz.Organization, error) {
+	if r.organization.ID != item.ID || r.organization.Version != expectedVersion {
+		return biz.Organization{}, biz.ErrOrganizationConflict
+	}
+	r.organization = item
+	return item, nil
 }
 
 func (r *memoryIdentityRepository) FindUserByEmail(_ context.Context, email string) (biz.User, error) {
@@ -414,6 +564,9 @@ func (r *memoryIdentityRepository) CreateSession(
 	_ time.Time,
 	_ int,
 ) error {
+	if user, ok := r.usersByID[session.UserID]; ok && user.Disabled {
+		return biz.ErrInvalidCredentials
+	}
 	r.sessions[session.TokenHash] = session
 	return nil
 }
@@ -424,6 +577,67 @@ func (r *memoryIdentityRepository) GetUserCredential(
 	user, ok := r.usersByID[userID]
 	if !ok || user.OrganizationID != organizationID {
 		return biz.User{}, biz.ErrNotFound
+	}
+	return user, nil
+}
+
+func (r *memoryIdentityRepository) GetOIDCUser(_ context.Context, userID string) (biz.User, error) {
+	user, ok := r.usersByID[userID]
+	if !ok {
+		return biz.User{}, biz.ErrNotFound
+	}
+	return user, nil
+}
+
+func (r *memoryIdentityRepository) FindOIDCIdentity(_ context.Context, issuer, subject string) (biz.OIDCIdentity, error) {
+	item, ok := r.oidcIdentities[issuer+"\x00"+subject]
+	if !ok {
+		return biz.OIDCIdentity{}, biz.ErrNotFound
+	}
+	return item, nil
+}
+
+func (r *memoryIdentityRepository) CreateOIDCIdentity(_ context.Context, item biz.OIDCIdentity) error {
+	if r.oidcIdentities == nil {
+		r.oidcIdentities = make(map[string]biz.OIDCIdentity)
+	}
+	r.oidcIdentities[item.Issuer+"\x00"+item.Subject] = item
+	return nil
+}
+
+func (r *memoryIdentityRepository) CreateOIDCExchange(_ context.Context, item biz.OIDCExchange) error {
+	if r.oidcExchanges == nil {
+		r.oidcExchanges = make(map[string]biz.OIDCExchange)
+	}
+	r.oidcExchanges[item.TokenHash] = item
+	return nil
+}
+
+func (r *memoryIdentityRepository) ConsumeOIDCExchange(_ context.Context, tokenHash string, now time.Time) (biz.OIDCExchange, error) {
+	item, ok := r.oidcExchanges[tokenHash]
+	if !ok || !item.ExpiresAt.After(now) {
+		return biz.OIDCExchange{}, biz.ErrOIDCInvalid
+	}
+	delete(r.oidcExchanges, tokenHash)
+	item.TokenHash, item.UsedAt = "", now
+	return item, nil
+}
+
+func (r *memoryIdentityRepository) UpdateUserProfile(
+	_ context.Context, organizationID, userID, displayName, locale string,
+) (biz.User, error) {
+	user, ok := r.usersByID[userID]
+	if !ok || user.OrganizationID != organizationID {
+		return biz.User{}, biz.ErrNotFound
+	}
+	user.DisplayName = displayName
+	if locale != "" {
+		user.Locale = locale
+	}
+	r.usersByID[userID] = user
+	r.users[user.EmailNormalized] = user
+	if r.user.ID == userID {
+		r.user = user
 	}
 	return user, nil
 }
@@ -497,6 +711,35 @@ func (r *memoryIdentityRepository) DeleteUserSessions(_ context.Context, userID 
 		}
 	}
 	return deleted, nil
+}
+
+func (r *memoryIdentityRepository) SetUserDisabled(_ context.Context, organizationID, userID,
+	actorID string, now time.Time, disabled bool) (biz.User, int64, error) {
+	user, ok := r.usersByID[userID]
+	if !ok || user.OrganizationID != organizationID || user.Role == "owner" || user.Disabled == disabled {
+		return biz.User{}, 0, biz.ErrUserStatusConflict
+	}
+	user.Disabled = disabled
+	if disabled {
+		user.DisabledBy, user.DisabledAt = actorID, now.UTC()
+	} else {
+		user.DisabledBy, user.DisabledAt = "", time.Time{}
+	}
+	r.usersByID[user.ID], r.users[user.EmailNormalized] = user, user
+	if r.user.ID == user.ID {
+		r.user = user
+	}
+	if !disabled {
+		return user, 0, nil
+	}
+	for id, reset := range r.passwordResets {
+		if reset.UserID == userID && reset.Status == biz.PasswordResetStatusActive {
+			reset.Status, reset.TokenHash = biz.PasswordResetStatusRevoked, ""
+			r.passwordResets[id] = reset
+		}
+	}
+	revoked, err := r.DeleteUserSessions(context.Background(), userID)
+	return user, revoked, err
 }
 
 type discardAudit struct{}

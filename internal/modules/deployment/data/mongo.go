@@ -5,6 +5,9 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"github.com/owndock/owndock/internal/shared/rollout"
+	"github.com/owndock/owndock/internal/shared/runtimeidentity"
+	"strings"
 	"time"
 
 	"github.com/owndock/owndock/internal/modules/deployment/biz"
@@ -19,12 +22,14 @@ import (
 type MongoRepository struct {
 	deployments      *mongo.Collection
 	cutoverSequences *mongo.Collection
+	releases         *mongo.Collection
 }
 
 func NewMongoRepository(database *mongo.Database) *MongoRepository {
 	return &MongoRepository{
 		deployments:      database.Collection("deployments"),
 		cutoverSequences: database.Collection("deployment_cutover_sequences"),
+		releases:         database.Collection("releases"),
 	}
 }
 
@@ -51,6 +56,9 @@ func (r *MongoRepository) List(ctx context.Context, projectID, applicationID, en
 		if err != nil {
 			return nil, err
 		}
+	}
+	if err := r.enrichReleaseImageDigests(ctx, items); err != nil {
+		return nil, err
 	}
 	return items, nil
 }
@@ -90,7 +98,15 @@ func (r *MongoRepository) GetByIdempotency(ctx context.Context, projectID, key s
 	if err != nil {
 		return biz.Deployment{}, fmt.Errorf("find deployment idempotency: %w", err)
 	}
-	return doc.domain()
+	item, err := doc.domain()
+	if err != nil {
+		return biz.Deployment{}, err
+	}
+	items := []biz.Deployment{item}
+	if err := r.enrichReleaseImageDigests(ctx, items); err != nil {
+		return biz.Deployment{}, err
+	}
+	return items[0], nil
 }
 
 func (r *MongoRepository) Get(ctx context.Context, projectID, deploymentID string) (biz.Deployment, error) {
@@ -105,7 +121,96 @@ func (r *MongoRepository) Get(ctx context.Context, projectID, deploymentID strin
 	if err != nil {
 		return biz.Deployment{}, fmt.Errorf("find deployment: %w", err)
 	}
-	return doc.domain()
+	item, err := doc.domain()
+	if err != nil {
+		return biz.Deployment{}, err
+	}
+	items := []biz.Deployment{item}
+	if err := r.enrichReleaseImageDigests(ctx, items); err != nil {
+		return biz.Deployment{}, err
+	}
+	return items[0], nil
+}
+
+type releasePresentationDocument struct {
+	ID            string `bson:"_id"`
+	ProjectID     string `bson:"project_id"`
+	ApplicationID string `bson:"application_id"`
+	ImageDigest   string `bson:"image_digest"`
+}
+
+func (r *MongoRepository) enrichReleaseImageDigests(ctx context.Context, items []biz.Deployment) error {
+	if len(items) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(items))
+	seen := make(map[string]struct{}, len(items))
+	for _, item := range items {
+		if item.ReleaseID == "" {
+			continue
+		}
+		if _, exists := seen[item.ReleaseID]; exists {
+			continue
+		}
+		seen[item.ReleaseID] = struct{}{}
+		ids = append(ids, item.ReleaseID)
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+
+	const batchSize = 500
+	releases := make(map[string]releasePresentationDocument, len(ids))
+	for start := 0; start < len(ids); start += batchSize {
+		end := min(start+batchSize, len(ids))
+		cursor, err := r.releases.Find(ctx, bson.D{{Key: "_id", Value: bson.D{{Key: "$in", Value: ids[start:end]}}}},
+			options.Find().SetProjection(bson.D{{Key: "_id", Value: 1}, {Key: "project_id", Value: 1},
+				{Key: "application_id", Value: 1}, {Key: "image_digest", Value: 1}}))
+		if err != nil {
+			return fmt.Errorf("find deployment release presentation: %w", err)
+		}
+		var documents []releasePresentationDocument
+		if err := cursor.All(ctx, &documents); err != nil {
+			_ = cursor.Close(ctx)
+			return fmt.Errorf("decode deployment release presentation: %w", err)
+		}
+		_ = cursor.Close(ctx)
+		for _, document := range documents {
+			releases[document.ID] = document
+		}
+	}
+
+	applyReleaseImageDigests(items, releases)
+	return nil
+}
+
+func applyReleaseImageDigests(items []biz.Deployment, releases map[string]releasePresentationDocument) {
+	for index := range items {
+		release, exists := releases[items[index].ReleaseID]
+		image := strings.TrimSpace(release.ImageDigest)
+		if !exists || release.ProjectID != items[index].ProjectID ||
+			release.ApplicationID != items[index].ApplicationID || !validReleaseImageDigest(image) {
+			continue
+		}
+		items[index].ReleaseImageDigest = image
+	}
+}
+
+func validReleaseImageDigest(value string) bool {
+	if value == "" || len(value) > 512 {
+		return false
+	}
+	const marker = "@sha256:"
+	index := strings.LastIndex(value, marker)
+	if index <= 0 || len(value[index+len(marker):]) != 64 {
+		return false
+	}
+	for _, character := range value[index+len(marker):] {
+		if (character < '0' || character > '9') && (character < 'a' || character > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 // CurrentSucceededForSlot returns the deployment that currently owns the
@@ -198,6 +303,9 @@ func (r *MongoRepository) createWithinTransaction(
 	sequence, err := r.nextCutoverSequence(ctx, item)
 	if err != nil {
 		return biz.Deployment{}, err
+	}
+	if item.ExpectedSequence != 0 && sequence != item.ExpectedSequence+1 {
+		return biz.Deployment{}, biz.ErrStaleExecution
 	}
 	item.CutoverSequence = sequence
 	_, err = r.deployments.InsertOne(ctx, deploymentDocumentFromDomain(item))
@@ -502,29 +610,39 @@ type admissionDocument struct {
 }
 
 type deploymentDocument struct {
-	ID                   string                  `bson:"_id"`
-	OrganizationID       string                  `bson:"organization_id,omitempty"`
-	ProjectID            string                  `bson:"project_id"`
-	ReleaseID            string                  `bson:"release_id"`
-	ApplicationID        string                  `bson:"application_id"`
-	EnvironmentID        string                  `bson:"environment_id"`
-	RuntimeTargetID      string                  `bson:"runtime_target_id"`
-	IdempotencyKey       string                  `bson:"idempotency_key"`
-	Operation            string                  `bson:"operation"`
-	TriggerSource        string                  `bson:"trigger_source"`
-	SourceArtifactID     string                  `bson:"source_artifact_id,omitempty"`
-	SourceBuildID        string                  `bson:"source_build_id,omitempty"`
-	BuildConfigurationID string                  `bson:"build_configuration_id,omitempty"`
-	SourceDeploymentID   string                  `bson:"source_deployment_id,omitempty"`
-	Revision             string                  `bson:"revision"`
-	Status               string                  `bson:"status"`
-	FailureCategory      string                  `bson:"failure_category,omitempty"`
-	CutoverSequence      uint64                  `bson:"cutover_sequence,omitempty"`
-	CreatedAt            time.Time               `bson:"created_at"`
-	UpdatedAt            time.Time               `bson:"updated_at"`
-	Version              uint64                  `bson:"version"`
-	Lease                deploymentLeaseDocument `bson:"lease"`
-	Admission            *admissionDocument      `bson:"admission,omitempty"`
+	AfterID              string                   `bson:"after_id,omitempty"`
+	Recover              bool                     `bson:"recover_group,omitempty"`
+	Bindings             runtimeidentity.Bindings `bson:"bindings,omitempty"`
+	Report               *rollout.Report          `bson:"report,omitempty"`
+	Due                  time.Time                `bson:"watch_due,omitempty"`
+	LeaseUntil           time.Time                `bson:"watch_lease,omitempty"`
+	RequestedBy          string                   `bson:"requested_by,omitempty"`
+	ReviewedBy           string                   `bson:"reviewed_by,omitempty"`
+	ID                   string                   `bson:"_id"`
+	OrganizationID       string                   `bson:"organization_id,omitempty"`
+	ProjectID            string                   `bson:"project_id"`
+	ReleaseID            string                   `bson:"release_id"`
+	ApplicationID        string                   `bson:"application_id"`
+	EnvironmentID        string                   `bson:"environment_id"`
+	RuntimeTargetID      string                   `bson:"runtime_target_id"`
+	IdempotencyKey       string                   `bson:"idempotency_key"`
+	Strategy             string                   `bson:"strategy,omitempty"`
+	Rollout              rollout.Policy           `bson:"rollout,omitempty"`
+	Operation            string                   `bson:"operation"`
+	TriggerSource        string                   `bson:"trigger_source"`
+	SourceArtifactID     string                   `bson:"source_artifact_id,omitempty"`
+	SourceBuildID        string                   `bson:"source_build_id,omitempty"`
+	BuildConfigurationID string                   `bson:"build_configuration_id,omitempty"`
+	SourceDeploymentID   string                   `bson:"source_deployment_id,omitempty"`
+	Revision             string                   `bson:"revision"`
+	Status               string                   `bson:"status"`
+	FailureCategory      string                   `bson:"failure_category,omitempty"`
+	CutoverSequence      uint64                   `bson:"cutover_sequence,omitempty"`
+	CreatedAt            time.Time                `bson:"created_at"`
+	UpdatedAt            time.Time                `bson:"updated_at"`
+	Version              uint64                   `bson:"version"`
+	Lease                deploymentLeaseDocument  `bson:"lease"`
+	Admission            *admissionDocument       `bson:"admission,omitempty"`
 }
 type deploymentLeaseDocument struct {
 	Owner      string    `bson:"owner,omitempty"`
@@ -537,12 +655,16 @@ func deploymentDocumentFromDomain(d biz.Deployment) deploymentDocument {
 	if d.Admission.EvaluationDigest != "" {
 		admission = admissionDocumentFromDomain(d.Admission)
 	}
-	return deploymentDocument{
-		ID: d.ID, OrganizationID: d.OrganizationID, ProjectID: d.ProjectID, ReleaseID: d.ReleaseID,
+	var due time.Time
+	if d.Status == biz.StatusSucceeded && d.Rollout.Watch {
+		due = d.UpdatedAt.Add(time.Duration(d.Rollout.Seconds) * time.Second)
+	}
+	return deploymentDocument{Recover: d.AfterID != "" && (d.Status == biz.StatusFailed || d.Status == biz.StatusCanceled), Due: due, Report: d.Report,
+		RequestedBy: d.RequestedBy, ReviewedBy: d.ReviewedBy, ID: d.ID, OrganizationID: d.OrganizationID, ProjectID: d.ProjectID, ReleaseID: d.ReleaseID,
 		ApplicationID: d.ApplicationID, EnvironmentID: d.EnvironmentID,
-		RuntimeTargetID: d.RuntimeTargetID, IdempotencyKey: d.IdempotencyKey,
+		RuntimeTargetID: d.RuntimeTargetID, IdempotencyKey: d.IdempotencyKey, Strategy: d.Strategy, Rollout: d.Rollout, Bindings: d.Bindings,
 		Operation: string(d.Operation), TriggerSource: string(d.TriggerSource),
-		SourceArtifactID: d.SourceArtifactID, SourceBuildID: d.SourceBuildID,
+		AfterID: d.AfterID, SourceArtifactID: d.SourceArtifactID, SourceBuildID: d.SourceBuildID,
 		BuildConfigurationID: d.BuildConfigurationID,
 		SourceDeploymentID:   d.SourceDeploymentID,
 		Revision:             d.Revision, Status: string(d.Status), FailureCategory: string(d.FailureCategory),
@@ -564,12 +686,12 @@ func (d deploymentDocument) domain() (biz.Deployment, error) {
 	if triggerSource == "" {
 		triggerSource = biz.TriggerSourceManual
 	}
-	item := biz.Deployment{
-		ID: d.ID, OrganizationID: d.OrganizationID, ProjectID: d.ProjectID, ReleaseID: d.ReleaseID,
+	item := biz.Deployment{Report: d.Report,
+		RequestedBy: d.RequestedBy, ReviewedBy: d.ReviewedBy, ID: d.ID, OrganizationID: d.OrganizationID, ProjectID: d.ProjectID, ReleaseID: d.ReleaseID,
 		ApplicationID: d.ApplicationID, EnvironmentID: d.EnvironmentID,
-		RuntimeTargetID: d.RuntimeTargetID, IdempotencyKey: d.IdempotencyKey,
+		RuntimeTargetID: d.RuntimeTargetID, IdempotencyKey: d.IdempotencyKey, Strategy: d.Strategy, Rollout: d.Rollout, Bindings: d.Bindings,
 		Operation: operation, TriggerSource: triggerSource,
-		SourceArtifactID: d.SourceArtifactID, SourceBuildID: d.SourceBuildID,
+		AfterID: d.AfterID, SourceArtifactID: d.SourceArtifactID, SourceBuildID: d.SourceBuildID,
 		BuildConfigurationID: d.BuildConfigurationID,
 		SourceDeploymentID:   d.SourceDeploymentID,
 		Revision:             d.Revision, Status: biz.Status(d.Status), FailureCategory: biz.FailureCategory(d.FailureCategory),
@@ -696,4 +818,21 @@ func admissionCountsDocument(counts biz.AdmissionVulnerabilityCounts) admissionV
 func (d admissionVulnerabilityCountsDocument) domain() biz.AdmissionVulnerabilityCounts {
 	return biz.AdmissionVulnerabilityCounts{Unknown: d.Unknown, Low: d.Low, Medium: d.Medium,
 		High: d.High, Critical: d.Critical, Total: d.Total}
+}
+
+// The recovery flag is committed together with the terminal deployment.
+func (r *MongoRepository) PendingRecovery(ctx context.Context) (biz.Deployment, error) {
+	var d deploymentDocument
+	err := r.deployments.FindOneAndUpdate(ctx, bson.M{"recover_group": true, "$or": bson.A{bson.M{"retry_group": bson.M{"$exists": false}}, bson.M{"retry_group": bson.M{"$lte": time.Now()}}}}, bson.M{"$set": bson.M{"retry_group": time.Now().Add(30 * time.Second)}}).Decode(&d)
+	if err == mongo.ErrNoDocuments {
+		return biz.Deployment{}, nil
+	}
+	if err != nil {
+		return biz.Deployment{}, err
+	}
+	return d.domain()
+}
+func (r *MongoRepository) FinishRecovery(ctx context.Context, id string) error {
+	_, err := r.deployments.UpdateOne(ctx, bson.M{"_id": id}, bson.M{"$unset": bson.M{"recover_group": "", "retry_group": ""}})
+	return err
 }

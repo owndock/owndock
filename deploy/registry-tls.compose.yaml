@@ -1,0 +1,16 @@
+# Production HTTPS edge. Apply after registry.compose.yaml. The base loopback
+# port remains mapped by Compose, but this Caddy configuration has no listener
+# on container port 5000, so all usable client traffic terminates TLS on 443.
+services:
+  registry-edge:
+    environment:
+      OWNDOCK_REGISTRY_DOMAIN: ${OWNDOCK_REGISTRY_DOMAIN:?set the Registry DNS name without a scheme or path}
+    ports:
+      - ${OWNDOCK_REGISTRY_TLS_BIND:-0.0.0.0:443}:5443
+    volumes:
+      - ./registry/Caddyfile.production:/etc/caddy/Caddyfile:ro
+      - ${OWNDOCK_REGISTRY_TLS_DIRECTORY:?set the Registry TLS certificate directory}:/run/owndock-registry-tls:ro
+
+  registry:
+    environment:
+      REGISTRY_AUTH_TOKEN_REALM: https://${OWNDOCK_REGISTRY_DOMAIN:?set the Registry DNS name without a scheme or path}/api/v1/registry/token

@@ -1,0 +1,28 @@
+services:
+  ops:
+    volumes: ["delivery:/delivery:ro"]
+    environment:
+      OWNDOCK_OFFSITE: enabled
+  offsite:
+    image: restic/restic:0.18.1@sha256:39d9072fb5651c80d75c7a811612eb60b4c06b32ffe87c2e9f3c7222e1797e76
+    restart: unless-stopped
+    entrypoint: ["/bin/sh","/upload.sh"]
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [DAC_OVERRIDE]
+    security_opt: ["no-new-privileges:true"]
+    networks: [uplink]
+    tmpfs: ["/tmp:size=128m,mode=1777"]
+    volumes:
+      - ops-backups:/snapshots:ro
+      - delivery:/delivery
+      - ./community-upload.sh:/upload.sh:ro
+      - ${OWNDOCK_REMOTE_CA}:/remote/ca.crt:ro
+      - ${OWNDOCK_REMOTE_DIR}/password:/remote/password:ro
+      - ${OWNDOCK_REMOTE_DIR}/repository:/remote/repository:ro
+    healthcheck:
+      test: ["CMD-SHELL", "test -f /tmp/ready"]
+      interval: 5s
+      retries: 10
+volumes:
+  delivery:

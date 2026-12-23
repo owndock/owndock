@@ -114,7 +114,7 @@ func (s *HTTP) createContainer(w http.ResponseWriter, r *http.Request, principal
 	var request struct {
 		DeploymentID string `json:"deployment_id"`
 	}
-	if !decodeRequest(w, r, &request) {
+	if !httpx.DecodeRequest(w, r, &request) {
 		return
 	}
 	clientIP, ok := trustedClientIP(r)
@@ -192,7 +192,7 @@ type policyRequest struct {
 
 func decodePolicyRequest(w http.ResponseWriter, r *http.Request) (biz.PolicyInput, uint64, bool) {
 	var request policyRequest
-	if !decodeRequest(w, r, &request) {
+	if !httpx.DecodeRequest(w, r, &request) {
 		return biz.PolicyInput{}, 0, false
 	}
 	idle, idleErr := time.ParseDuration(request.IdleTimeout)
@@ -209,17 +209,6 @@ func decodePolicyRequest(w http.ResponseWriter, r *http.Request) (biz.PolicyInpu
 		MaximumPerUser: request.MaximumPerUser, MaximumPerTarget: request.MaximumPerTarget,
 		RevocationGracePeriod: grace,
 	}, request.ExpectedVersion, true
-}
-
-func decodeRequest(w http.ResponseWriter, r *http.Request, target any) bool {
-	if err := httpx.DecodeJSON(w, r, target); errors.Is(err, httpx.ErrUnsupportedMediaType) {
-		httpx.ErrorRequest(w, r, http.StatusUnsupportedMediaType, "unsupported_media_type")
-		return false
-	} else if err != nil {
-		httpx.ErrorRequest(w, r, http.StatusBadRequest, "invalid_json")
-		return false
-	}
-	return true
 }
 
 func trustedClientIP(r *http.Request) (string, bool) {

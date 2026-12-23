@@ -62,7 +62,7 @@ func (s *AgentStream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		httpx.ErrorRequest(w, r, http.StatusUnsupportedMediaType, "unsupported_media_type")
 		return
 	}
-	certificate, err := agentCertificateIdentity(r)
+	certificate, err := AgentCertificateIdentityFromRequest(r)
 	if err != nil {
 		httpx.ErrorRequest(w, r, http.StatusUnauthorized, "invalid_agent_identity")
 		return
@@ -121,10 +121,26 @@ func (s *AgentStream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	streamContext, cancel := context.WithCancel(r.Context())
+	// Protocol support must come from this stream, never a self-declared grant.
+	grants := make([]string, 0, len(session.Capabilities)+1)
+	for _, grant := range session.Capabilities {
+		if grant != "resources.multi" && grant != "resources.v1" && grant != string(agentprotocol.AgentCommandContainerControl) {
+			grants = append(grants, grant)
+		}
+	}
+	if r.Header.Get("OwnDock-Container-Control") == "v1" && capabilityPresent(grants, agentprotocol.CapabilityDeploymentActivate) && capabilityPresent(grants, agentprotocol.CapabilityDeploymentRetire) {
+		grants = append(grants, string(agentprotocol.AgentCommandContainerControl))
+		if r.Header.Get("OwnDock-Resources") == "v1" {
+			grants = append(grants, "resources.v1")
+			if r.Header.Get("OwnDock-Multi-Resources") == "v1" {
+				grants = append(grants, "resources.multi")
+			}
+		}
+	}
 	commands := s.registry.Register(
 		session.ManagedHostID,
 		session.ID,
-		session.Capabilities,
+		grants,
 		cancel,
 	)
 	terminalFrames := s.registry.TerminalFrames(session.ManagedHostID, session.ID)
@@ -356,12 +372,14 @@ func capabilityPresent(values []string, target string) bool {
 }
 
 type agentCommandResult struct {
+	View         *agentprotocol.ContainerView `json:"container_view,omitempty"`
 	CommandID    string                       `json:"command_id"`
 	Status       biz.AgentCommandStatus       `json:"status"`
 	ErrorCode    string                       `json:"error_code,omitempty"`
 	RuntimeProbe *agentRuntimeProbeResult     `json:"runtime_probe,omitempty"`
 	Inventory    *agentRuntimeInventoryResult `json:"runtime_inventory,omitempty"`
 	Ingress      *agentIngressResult          `json:"ingress,omitempty"`
+	Diagnostic   *agentRouteDiagnosticResult  `json:"route_diagnostic,omitempty"`
 }
 
 type agentIngressResult struct {
@@ -371,6 +389,21 @@ type agentIngressResult struct {
 
 type agentRuntimeProbeResult struct {
 	Status biz.RuntimeProbeStatus `json:"status"`
+}
+
+type agentRouteDiagnosticResult struct {
+	ResolvedAddresses []string              `json:"resolved_addresses"`
+	Steps             []agentDiagnosticStep `json:"steps"`
+}
+
+type agentDiagnosticStep struct {
+	Name                 string                   `json:"name"`
+	Status               biz.DiagnosticStepStatus `json:"status"`
+	DurationMilliseconds int64                    `json:"duration_milliseconds"`
+	ErrorCode            string                   `json:"error_code,omitempty"`
+	HTTPStatus           int                      `json:"http_status,omitempty"`
+	TLSVersion           string                   `json:"tls_version,omitempty"`
+	CertificateNotAfter  time.Time                `json:"certificate_not_after,omitzero"`
 }
 
 type agentRuntimeInventoryResult struct {
@@ -390,7 +423,7 @@ type agentRuntimeInventoryManifest struct {
 }
 
 func (r agentCommandResult) domain() biz.AgentCommandResult {
-	result := biz.AgentCommandResult{
+	result := biz.AgentCommandResult{View: r.View,
 		CommandID: r.CommandID,
 		Status:    r.Status,
 		ErrorCode: r.ErrorCode,
@@ -420,6 +453,19 @@ func (r agentCommandResult) domain() biz.AgentCommandResult {
 	if r.Ingress != nil {
 		result.Ingress = &biz.IngressResult{HostRevision: r.Ingress.HostRevision,
 			ConfigDigest: r.Ingress.ConfigDigest}
+	}
+	if r.Diagnostic != nil {
+		result.Diagnostic = &biz.RouteDiagnosticResult{
+			ResolvedAddresses: append([]string(nil), r.Diagnostic.ResolvedAddresses...),
+			Steps:             make([]biz.DiagnosticStep, len(r.Diagnostic.Steps)),
+		}
+		for index, step := range r.Diagnostic.Steps {
+			result.Diagnostic.Steps[index] = biz.DiagnosticStep{
+				Name: step.Name, Status: step.Status, DurationMilliseconds: step.DurationMilliseconds,
+				ErrorCode: step.ErrorCode, HTTPStatus: step.HTTPStatus, TLSVersion: step.TLSVersion,
+				CertificateNotAfter: step.CertificateNotAfter,
+			}
+		}
 	}
 	return result
 }
@@ -511,7 +557,7 @@ func writeAgentOpenError(w http.ResponseWriter, r *http.Request, err error) bool
 	return true
 }
 
-func agentCertificateIdentity(r *http.Request) (biz.AgentCertificateIdentity, error) {
+func AgentCertificateIdentityFromRequest(r *http.Request) (biz.AgentCertificateIdentity, error) {
 	if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 ||
 		len(r.TLS.VerifiedChains) == 0 {
 		return biz.AgentCertificateIdentity{}, biz.ErrInvalidAgentIdentity

@@ -1,0 +1,19 @@
+schema: owndock-observability-image-lock-v1
+reviewed_at: "2026-10-02"
+images:
+  loki:
+    version: "3.7.8"
+    reference: docker.io/grafana/loki:3.7.8@sha256:1107dd5274e0ada47e42472b7a7e71f3b2a2fe878878108f3e2f9e51528f0193
+    platforms: [linux/amd64, linux/arm64]
+  prometheus:
+    version: "3.13.3"
+    reference: docker.io/prom/prometheus:v3.13.3@sha256:6976aa8a60fec930796ce5772b8d12da7a318a5daa8d40d69c5c7819a05eeed7
+    platforms: [linux/amd64, linux/arm64]
+  tempo:
+    version: "2.10.8"
+    reference: docker.io/grafana/tempo:2.10.8@sha256:f0561deb1c68ec44d6e6e7e4487f30106c4e5e768642077695b37958b105812a
+    platforms: [linux/amd64, linux/arm64]
+  otel_collector_contrib:
+    version: "0.161.0"
+    reference: docker.io/otel/opentelemetry-collector-contrib:0.161.0@sha256:fd328de2552466ad78385e1b1289c3f2402b1c45f265b252aab1955b42845ac1
+    platforms: [linux/amd64, linux/arm64]

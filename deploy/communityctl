@@ -1,0 +1,214 @@
+#!/bin/sh
+# Single-node community stack. Drain external workers before upgrade.
+set -eu
+umask 077
+fail(){ echo "$1" >&2; exit 1; }
+[ "$#" = 3 ] || fail 'usage: communityctl install|upgrade /absolute/state/directory verified-image@sha256:digest'
+mode=$1
+state=$2
+image=$3
+base=$(CDPATH= cd -- "$(dirname "$0")" && pwd -P)
+case "$mode" in install|upgrade) ;; *) fail 'unknown operation';; esac
+case "$state" in /*) ;; *) fail 'absolute state directory required';; esac
+if [ -f "$base/SHA256SUMS" ];then
+ (cd "$base" && if command -v sha256sum >/dev/null;then sha256sum -c SHA256SUMS;else shasum -a 256 -c SHA256SUMS;fi) >/dev/null || fail 'damaged release'
+fi
+web=${OWNDOCK_WEB_ROOT:-$base/web}
+[ -f "$web/index.html" ] && [ -d "$web/assets" ] || fail 'missing built Web release in deploy/web or OWNDOCK_WEB_ROOT'
+export OWNDOCK_WEB_ROOT="$web"
+port=${OWNDOCK_HTTP_PORT:-8000}
+case "$port" in ''|*[!0-9]*) fail 'invalid port';; esac
+[ "$port" -ge 1 ] && [ "$port" -le 65535 ] || fail 'invalid port'
+# Local integration images have a separate namespace and may never target a production state directory.
+case "$image" in
+ owndock-community-integration:*)
+  case "$state" in /private/tmp/owndock-community-test.*|/tmp/owndock-community-test.*) ;; *) fail 'integration requires an isolated temporary directory';; esac
+  case "$state" in */../*|*/..|*//*) fail 'unsafe directory';; esac
+  [ "$port" -gt 18000 ] || fail 'integration requires a dedicated port'
+  [ "$(cd "$state" && pwd -P)" = "$state" ] || fail 'unsafe directory'
+  docker image inspect "$image" >/dev/null
+  ;;
+ *)
+  printf '%s\n' "$image" | grep -Eq '^ghcr\.io/owndock/owndock@sha256:[a-f0-9]{64}$' || fail 'use a verified immutable release'
+  sh "$base/preflight-community.sh"
+  docker pull "$image"
+  ;;
+esac
+mkdir -p "$state"
+[ ! -L "$state" ] || fail 'state directory cannot be a symlink'
+mkdir "$state/.lock" || fail 'installation is already locked'
+trap 'rmdir "$state/.lock"' EXIT
+[ ! -e "$state/recovery.pending" ] || fail 'resolve previous interrupted recovery first'
+. "$base/community-recovery.sh"
+platform_ready(){
+ [ "$profile" = full ] || return 0
+ if [ -n "$agent_dir" ];then
+  compose exec -T ops bash -ec 'exec 3<>/dev/tcp/server/8443' 2>/dev/null || return 1
+  compose exec -T agent-bootstrap wget -q -O /dev/null http://server:8000/readyz || return 1
+ fi
+ if [ -n "$domain" ];then
+  bind=${OWNDOCK_REGISTRY_TLS_BIND%:*}
+  [ "$bind" != 0.0.0.0 ] || bind=127.0.0.1
+  set -- --connect-to "$domain:443:$bind:${OWNDOCK_REGISTRY_TLS_BIND##*:}"
+  if [ -n "$private_ca" ];then set -- "$@" --cacert "$tls/ca.crt";fi
+  [ "$(curl --noproxy '*' "$@" -s --max-time 3 -o /dev/null -w '%{http_code}' "https://$domain/v2/")" = 401 ] || return 1
+ else
+  [ "$(curl --noproxy '*' -s --max-time 2 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$regport/v2/")" = 401 ] || return 1
+ fi
+ if [ -n "$optional" ];then compose exec -T offsite test -f /tmp/ready || return 1;fi
+ compose exec -T ops bash -ec 'for target in build-worker:9091/readyz loki:3100/ready prometheus:9090/-/ready;do
+  host=${target%:*}; tail=${target#*:}; port=${tail%%/*}
+  exec 3<>/dev/tcp/$host/$port
+  printf "GET /%s HTTP/1.0\r\nHost: %s\r\n\r\n" "${tail#*/}" "$host" >&3
+  read -r status <&3
+  [[ $status == *" 200 "* ]]
+ done' 2>/dev/null
+}
+trap recover EXIT
+if [ "$mode" = upgrade ]; then port=$(cat "$state/port");fi
+origin=${OWNDOCK_PUBLIC_ORIGIN:-http://127.0.0.1:$port}
+if [ "$mode" = upgrade ] && [ -z "${OWNDOCK_PUBLIC_ORIGIN:-}" ] && [ -f "$state/origin" ];then origin=$(cat "$state/origin");fi
+printf '%s\n' "$origin" | grep -Eq '^https?://[a-zA-Z0-9.-]+(:[0-9]+)?$' || fail 'invalid public origin'
+secret_directory=$state/secrets
+if [ "$mode" = install ]; then
+ [ ! -e "$state/project" ] || fail 'state already exists'
+ . "$base/community-platform.sh"
+ sh "$base/prepare-community-secrets.sh" "$secret_directory"
+ printf 'owndock-%s\n' "$(openssl rand -hex 8)" >"$state/project"
+ echo "$port" >"$state/port"
+else
+ [ -s "$state/current" ] && [ "$(cat "$state/current")" != "$image" ] || fail 'a different installed release is required'
+ cp "$state/community.yaml" "$state/config.previous"
+ for config in build kit;do
+  [ ! -f "$state/$config.yaml" ] || cp "$state/$config.yaml" "$state/$config.previous"
+ done
+ [ ! -f "$state/kit.toml" ] || cp "$state/kit.toml" "$state/kit.previous"
+ . "$base/community-platform.sh"
+fi
+COMPOSE_PROJECT_NAME=$(cat "$state/project")
+export COMPOSE_PROJECT_NAME OWNDOCK_HTTP_PORT="$port" OWNDOCK_SERVER_IMAGE="$image"
+export OWNDOCK_MONGODB_KEYFILE_PATH=$secret_directory/mongodb-keyfile
+export OWNDOCK_MONGODB_ROOT_USERNAME_PATH=$secret_directory/mongodb-root-username
+export OWNDOCK_MONGODB_ROOT_PASSWORD_PATH=$secret_directory/mongodb-root-password
+export OWNDOCK_MONGODB_APP_PASSWORD_PATH=$secret_directory/mongodb-app-password
+export OWNDOCK_MONGODB_TOOLS_PASSWORD_PATH=$secret_directory/mongodb-tools-password
+export OWNDOCK_BOOTSTRAP_TOKEN_PATH=$secret_directory/owndock-bootstrap-token
+export OWNDOCK_MONGODB_URI_PATH=$secret_directory/owndock-mongodb-uri
+export OWNDOCK_MONGODB_TOOLS_CONFIG_PATH=$secret_directory/owndock-mongodb-tools.yaml
+export OWNDOCK_CONFIG_FILE="$state/community.yaml"
+sed -e "s|cors_allowed_origins: \[\]|cors_allowed_origins: [\"$origin\"]|" -e 's|/run/secrets/owndock-bootstrap-token|/api-keys/bootstrap|' -e 's|/run/secrets/owndock-mongodb-uri|/api-keys/uri|' "$base/community.config.yaml" >"$state/config.next"
+if [ "$profile" = full ];then
+ sed -e '/^  logs:/,/^$/s/enabled: false/enabled: true/' -e '/^product:/i\
+  metrics:\
+    enabled: true\
+    endpoint: http://prometheus:9090\
+    query_timeout: 10s\
+    retention: 720h
+' "$state/config.next" >"$state/config.full"
+ sed -n '/^  internal_registry:/,/^$/p' "$base/community.registry.config.yaml" | sed "s/127.0.0.1:5000/127.0.0.1:$regport/" >"$state/registry.fragment"
+ sed "/^product:/r $state/registry.fragment" "$state/config.full" >"$state/config.next"
+ if [ -n "$domain" ];then
+  sed "s|public_url: http://127.0.0.1:$regport|public_url: https://$domain|" "$state/config.next" >"$state/config.tls"
+  if [ -n "$private_ca" ];then
+   sed '/^product:/a\
+  registry_ca_cert_file: /registry-ca.crt
+' "$state/config.tls" >"$state/config.next"
+  else mv "$state/config.tls" "$state/config.next";fi
+ fi
+fi
+if [ -n "${agent_dir:-}" ];then
+ awk '{print} /^server:/ {print "  agent: {enabled: true, address: \"0.0.0.0:8443\"}"} /^security:/ {print "  agent_pki: {enabled: true}"}' "$state/config.next" >"$state/config.agent"
+ mv "$state/config.agent" "$state/config.next"
+fi
+chmod 644 "$state/config.next"
+mv "$state/config.next" "$OWNDOCK_CONFIG_FILE"
+
+compose config --quiet
+if [ "$mode" = upgrade ];then
+ [ -n "$(compose ps -q server)" ] || fail 'existing server must be running'
+ mkdir -p "$state/backups"
+ archive="$state/backups/$(date -u +%Y%m%dT%H%M%SZ).archive.gz"
+ if [ -s "$state/active-base" ] && [ "$(cat "$state/profile")" = "$profile" ];then
+  fingerprint >"$state/schema.before"
+  grep -q '^\[{' "$state/schema.before" || fail 'missing migration metadata'
+  can_recover=1
+ fi
+ if [ -n "$(compose ps -q ops)" ];then
+  compose exec -T ops touch /tmp/drain
+  if ! compose exec -T ops sh -c 'test ! -e /ops/backup-running.json && { test ! -e /ops/status.json || ! grep -q "running" /ops/status.json; }';then
+   compose exec -T ops rm -f /tmp/drain
+   fail 'wait for the active operation before upgrading'
+  fi
+  compose stop ops
+ fi
+ if [ "${previous_profile:-base}" = full ];then compose stop build-worker registry-edge $optional;fi
+ compose stop server
+ if ! sh "$base/backup-community.sh" "$archive"; then
+  compose start server ops
+  if [ "${previous_profile:-base}" = full ];then compose start build-worker registry-edge $optional;fi
+  fail 'backup failed, existing service restarted'
+ fi
+ cp "$state/current" "$state/previous"
+ if [ "${can_recover:-}" = 1 ];then echo "$image" >"$state/recovery.pending";fi
+ if ! compose up --exit-code-from ops-init --force-recreate --no-deps ops-init;then
+  compose start server ops
+  if [ "${previous_profile:-base}" = full ];then compose start build-worker registry-edge $optional;fi
+  fail 'ops initialization failed, previous services restarted'
+ fi
+ if [ "$profile" = full ];then
+  if ! compose up --exit-code-from platform-init --force-recreate --no-deps platform-init;then
+   compose start server ops
+   if [ "${previous_profile:-base}" = full ];then compose start build-worker registry-edge $optional;fi
+   fail 'platform initialization failed'
+  fi
+  if [ -n "$agent_dir" ];then
+   compose up --exit-code-from agent-init --force-recreate --no-deps agent-init
+   compose up -d --no-deps --force-recreate agent-bootstrap
+  fi
+  if [ -n "$credentials" ];then compose up --exit-code-from ci-init --force-recreate --no-deps ci-init;fi
+  compose up -d --no-deps --force-recreate registry loki prometheus build-egress-gateway buildkit
+  compose up -d --no-deps --force-recreate server registry-edge ops build-worker $optional
+ else
+  compose up -d --no-deps --force-recreate server ops
+ fi
+else
+ compose up -d
+fi
+attempt=0
+limit=90
+case "$image" in owndock-community-integration:*) limit=${OWNDOCK_TEST_ATTEMPTS:-90};;esac
+while [ "$attempt" -lt "$limit" ]; do
+ if curl --noproxy '*' --max-time 2 -fsS "http://127.0.0.1:$port/readyz" >/dev/null 2>&1 &&
+    curl --noproxy '*' --max-time 2 -fsS "http://127.0.0.1:$port/" >/dev/null 2>&1 &&
+    [ "$(docker inspect -f '{{.State.Health.Status}}' "$(compose ps -q ops)" 2>/dev/null)" = healthy ] &&
+    platform_ready &&
+    [ "$(docker inspect -f '{{.Image}}' "$(compose ps -q server)")" = "$(docker image inspect -f '{{.Id}}' "$image")" ];then
+  echo "$profile" >"$state/profile"
+  if [ "$profile" = full ];then
+   if [ -n "$agent_dir" ];then echo "$agent_dir" >"$state/agent-directory";fi
+   if [ -n "$credentials" ];then echo "$credentials" >"$state/ci-directory";fi
+   if [ -n "$domain" ];then
+    echo "$domain" >"$state/registry-domain"
+    echo "$tls" >"$state/registry-tls"
+    echo "$OWNDOCK_REGISTRY_TLS_BIND" >"$state/registry-bind"
+   fi
+   echo "$regport" >"$state/registry-port"
+   if [ -n "$optional" ];then echo "$OWNDOCK_REMOTE_DIR" >"$state/remote-dir";fi
+  fi
+  printf '%s %s %s %s %s\n' "$(date -u +%FT%TZ)" "$mode" "$image" "${worker:-}" "${gateway:-}" >>"$state/releases"
+  echo "$origin" >"$state/origin"
+  tail -20 "$state/releases" | compose exec -T ops sh -ec 'umask 077; cat >/ops/releases.tmp; mv /ops/releases.tmp /ops/releases'
+  echo "$image" >"$state/next"
+  mv "$state/next" "$state/current"
+  echo "$base" >"$state/active-base"
+  echo "$web" >"$state/active-web"
+  echo "${worker:-}" >"$state/active-worker"
+  echo "${gateway:-}" >"$state/active-gateway"
+  if [ -f "$state/recovery.pending" ];then mv "$state/recovery.pending" "$state/upgrade.completed";fi
+  echo "OwnDock ready at http://127.0.0.1:$port"
+  exit 0
+ fi
+ sleep 1
+ attempt=$((attempt+1))
+done
+fail 'readiness check failed, inspect logs and schema before recovery'

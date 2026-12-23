@@ -4,3 +4,9 @@ bin
 dist
 vendor
 *.log
+configs/local-dev.yaml
+deploy/registry/secrets
+**/.env*
+**/*.key
+**/*.pem
+.idea

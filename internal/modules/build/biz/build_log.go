@@ -25,6 +25,7 @@ type BuildLogStage string
 
 const (
 	BuildLogStageSystem   BuildLogStage = "system"
+	BuildLogStageCheck    BuildLogStage = "check"
 	BuildLogStageCheckout BuildLogStage = "checkout"
 	BuildLogStageBuild    BuildLogStage = "build"
 	BuildLogStagePush     BuildLogStage = "push"
@@ -33,7 +34,7 @@ const (
 
 func (s BuildLogStage) Valid() bool {
 	return s == BuildLogStageSystem || s == BuildLogStageCheckout ||
-		s == BuildLogStageBuild || s == BuildLogStagePush || s == BuildLogStageRelease
+		s == BuildLogStageCheck || s == BuildLogStageBuild || s == BuildLogStagePush || s == BuildLogStageRelease
 }
 
 type BuildLogAppend struct {
@@ -69,6 +70,7 @@ type BuildLogPage struct {
 }
 
 type BuildLogQuery struct {
+	Check         string
 	AfterSequence uint64
 	Limit         int
 }
@@ -77,7 +79,7 @@ func (q BuildLogQuery) Normalize() (BuildLogQuery, error) {
 	if q.Limit == 0 {
 		q.Limit = DefaultBuildLogPageSize
 	}
-	if q.Limit < 1 || q.Limit > MaximumBuildLogPageSize {
+	if (q.Check != "" && !stageName.MatchString(q.Check)) || q.Limit < 1 || q.Limit > MaximumBuildLogPageSize {
 		return BuildLogQuery{}, ErrInvalidBuildLogQuery
 	}
 	return q, nil

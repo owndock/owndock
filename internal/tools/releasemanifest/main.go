@@ -11,6 +11,9 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/owndock/owndock/internal/shared/evidencefile"
+	"github.com/owndock/owndock/internal/shared/releaseidentity"
 )
 
 const (
@@ -22,9 +25,8 @@ const (
 )
 
 var (
-	validVersion = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$`)
-	validCommit  = regexp.MustCompile(`^[0-9a-f]{40}$`)
-	errInvalid   = errors.New("release manifest input is invalid")
+	validCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	errInvalid  = errors.New("release manifest input is invalid")
 )
 
 type manifestConfig struct {
@@ -58,12 +60,17 @@ func main() {
 }
 
 func createManifest(config manifestConfig) error {
-	if !validVersion.MatchString(config.Version) || len(config.Version) > 64 ||
-		!validCommit.MatchString(config.Commit) || strings.TrimSpace(config.OutputDir) == "" {
+	if !releaseidentity.ValidBareVersion(config.Version) ||
+		!validCommit.MatchString(config.Commit) || strings.TrimSpace(config.OutputDir) == "" ||
+		strings.TrimSpace(config.OutputDir) != config.OutputDir || filepath.Clean(config.OutputDir) != config.OutputDir {
 		return errInvalid
 	}
 	if err := os.MkdirAll(config.OutputDir, 0o755); err != nil {
 		return fmt.Errorf("create release output: %w", err)
+	}
+	outputInfo, err := os.Lstat(config.OutputDir)
+	if err != nil || !outputInfo.IsDir() || outputInfo.Mode()&os.ModeSymlink != 0 {
+		return errors.New("release output must be a real directory")
 	}
 	verifier, err := readReleaseFile(config.VerifierPath)
 	if err != nil {
@@ -103,11 +110,10 @@ func createManifest(config manifestConfig) error {
 	sort.Slice(files, func(left, right int) bool { return files[left].Name < files[right].Name })
 	var checksums strings.Builder
 	for _, file := range files {
-		value, err := readReleaseFile(file.Source)
+		digest, err := digestReleaseFile(file.Source, file.Name)
 		if err != nil {
 			return fmt.Errorf("read release artifact %s: %w", file.Name, err)
 		}
-		digest := sha256.Sum256(value)
 		_, _ = fmt.Fprintf(&checksums, "%s  %s\n", hex.EncodeToString(digest[:]), file.Name)
 	}
 	if err := writeFileAtomically(
@@ -121,14 +127,11 @@ func createManifest(config manifestConfig) error {
 }
 
 func readReleaseFile(path string) ([]byte, error) {
-	info, err := os.Lstat(path)
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Size() > maximumFileSize {
-		return nil, errInvalid
-	}
-	return os.ReadFile(path)
+	return evidencefile.ReadRegular(path, "release file", false, maximumFileSize)
+}
+
+func digestReleaseFile(path, label string) ([sha256.Size]byte, error) {
+	return evidencefile.DigestRegular(path, "release artifact "+label, false, maximumFileSize)
 }
 
 func writeFileAtomically(path string, value []byte, mode os.FileMode) (result error) {
@@ -158,5 +161,13 @@ func writeFileAtomically(path string, value []byte, mode os.FileMode) (result er
 	if err := os.Rename(temporaryPath, path); err != nil {
 		return err
 	}
-	return nil
+	directory, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	if err := directory.Sync(); err != nil {
+		_ = directory.Close()
+		return err
+	}
+	return directory.Close()
 }

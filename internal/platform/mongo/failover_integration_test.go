@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	alertingdata "github.com/owndock/owndock/internal/modules/alerting/data"
 	runtimeinventorybiz "github.com/owndock/owndock/internal/modules/runtimeinventory/biz"
 	runtimeinventorydata "github.com/owndock/owndock/internal/modules/runtimeinventory/data"
 	"github.com/testcontainers/testcontainers-go"
@@ -171,15 +172,30 @@ func TestMongoPrimaryFailoverIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stopTimeout := 5 * time.Second
-	if err := containers[primaryAlias].Stop(ctx, &stopTimeout); err != nil {
-		t.Fatalf("stop primary %s: %v", primaryAlias, err)
+	lease := alertingdata.NewEvaluatorLease(wrapper.Database())
+	started := time.Now().UTC().Truncate(time.Millisecond)
+	if ok, err := lease.TryAcquire(ctx, "original", started, 30*time.Second); err != nil || !ok {
+		t.Fatalf("initial evaluator lease: %v", err)
 	}
+	verifyAlertNotificationLeaseFenceIntegration(t, ctx, wrapper.Database(), func() {
+		stopTimeout := 5 * time.Second
+		if err := containers[primaryAlias].Stop(ctx, &stopTimeout); err != nil {
+			t.Fatalf("stop primary %s: %v", primaryAlias, err)
+		}
 
-	secondPrimary := waitForMongoPrimary(t, ctx, wrapper, firstPrimary)
-	if secondPrimary == firstPrimary {
-		t.Fatalf("primary after failover = %q, want a different member", secondPrimary)
-	}
+		secondPrimary := waitForMongoPrimary(t, ctx, wrapper, firstPrimary)
+		if secondPrimary == firstPrimary {
+			t.Fatalf("primary after failover = %q, want a different member", secondPrimary)
+		}
+
+		t.Logf("primary changed from %s to %s in %s", firstPrimary, secondPrimary, time.Since(started))
+		if ok, err := lease.TryAcquire(ctx, "replacement", started.Add(29*time.Second), 30*time.Second); err != nil || ok {
+			t.Fatalf("lease not preserved: %v", err)
+		}
+		if ok, err := lease.TryAcquire(ctx, "replacement", started.Add(31*time.Second), 30*time.Second); err != nil || !ok {
+			t.Fatalf("evaluator takeover: %v", err)
+		}
+	})
 	insertTransactionalProbe(t, ctx, wrapper, "after-failover")
 	if err := inventoryRepository.Append(ctx, inventoryChunk); err != nil {
 		t.Fatalf("append runtime inventory after failover: %v", err)
@@ -202,7 +218,8 @@ func TestMongoPrimaryFailoverIntegration(t *testing.T) {
 		t.Fatalf("read runtime inventory after failover: %v", err)
 	}
 	if len(page.Items) != 1 || page.Items[0].RuntimeID != "failover-container" ||
-		page.Items[0].Presence != runtimeinventorybiz.PresencePresent {
+		page.Items[0].Presence != runtimeinventorybiz.PresencePresent ||
+		page.Items[0].RuntimeTargetName != "Failover target" {
 		t.Fatalf("runtime inventory after failover = %+v, want one present container", page)
 	}
 
@@ -235,6 +252,7 @@ func beginRuntimeInventoryFailoverProbe(
 	}
 	if _, err := client.Database().Collection("runtime_targets").InsertOne(ctx, bson.D{
 		{Key: "_id", Value: targetID},
+		{Key: "name", Value: "Failover target"},
 		{Key: "organization_id", Value: organizationID},
 		{Key: "project_id", Value: projectID},
 		{Key: "managed_host_id", Value: hostID},

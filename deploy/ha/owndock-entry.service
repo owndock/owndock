@@ -1,0 +1,15 @@
+[Unit]
+Description=OwnDock private application ingress
+After=docker.service
+Requires=docker.service
+
+[Service]
+ExecStart=/usr/local/bin/owndock-entry /etc/owndock-entry.json
+Restart=always
+RestartSec=3
+NoNewPrivileges=yes
+ProtectHome=yes
+MemoryLimit=96M
+
+[Install]
+WantedBy=multi-user.target

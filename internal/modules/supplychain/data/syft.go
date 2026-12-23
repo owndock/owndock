@@ -26,6 +26,7 @@ type SyftOptions struct {
 	MaxLayerBytes      int64
 	Credentials        biz.RegistryCredentialProvider
 	ImageGuard         SBOMImageGuard
+	AllowPlainHTTP     bool
 	RegistryCACertFile string
 	RegistryHTTPSProxy string
 }
@@ -37,6 +38,7 @@ type SyftGenerator struct {
 	maxLayerBytes      int64
 	credentials        biz.RegistryCredentialProvider
 	imageGuard         SBOMImageGuard
+	allowPlainHTTP     bool
 	registryCACertFile string
 	registryHTTPSProxy string
 }
@@ -55,7 +57,8 @@ func NewSyftGenerator(options SyftOptions) (*SyftGenerator, error) {
 	return &SyftGenerator{
 		executable: executable, expectedVersion: version, maxOutputBytes: options.MaxOutputBytes,
 		maxLayerBytes: options.MaxLayerBytes, credentials: options.Credentials, imageGuard: options.ImageGuard,
-		registryCACertFile: options.RegistryCACertFile, registryHTTPSProxy: options.RegistryHTTPSProxy,
+		allowPlainHTTP: options.AllowPlainHTTP, registryCACertFile: options.RegistryCACertFile,
+		registryHTTPSProxy: options.RegistryHTTPSProxy,
 	}, nil
 }
 
@@ -100,6 +103,9 @@ func (g *SyftGenerator) GenerateSBOM(ctx context.Context, request biz.SBOMReques
 	command.Env = append(registryProxyEnvironment(
 		registryCAEnvironment(syftEnvironment(), g.registryCACertFile), g.registryHTTPSProxy),
 		"SYFT_SOURCE_IMAGE_MAX_LAYER_SIZE="+strconv.FormatInt(g.maxLayerBytes, 10))
+	if g.allowPlainHTTP {
+		command.Env = append(command.Env, "SYFT_REGISTRY_INSECURE_USE_HTTP=true")
+	}
 	if credential.AuthenticationMode == registryauth.ModeBasic {
 		command.Env = append(command.Env,
 			"SYFT_REGISTRY_AUTH_AUTHORITY="+registry,

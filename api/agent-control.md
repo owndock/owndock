@@ -292,6 +292,12 @@ Agent 从本机可信配置取得固定系统账号、Shell 和终止宽限，�
 
 容器 executor 固定尝试 `/bin/sh`、`/bin/bash`、`/bin/ash`；主机 executor 只使用本机可信配置中的单个 Shell。协议没有 Docker endpoint、socket path、shell、command、user、env、workdir、detach 或 privileged 字段。终端字节不进入 MongoDB、命令结果缓存、普通日志、Trace 或审计事件。
 
+## 受管容器启停
+
+Agent 在控制连接请求中发送 `OwnDock-Container-Control: v1`。Server 仅在已认证的会话同时具备 `deployment.activate` 和 `deployment.retire` 时允许 `container.control`。此请求头只声明协议支持，不能授予权限。
+
+`container_control` 包含 `organization_id`、`project_id`、`managed_host_id`、`runtime_target_id`、`deployment_id`、完整的 64 位小写十六进制 `runtime_id` 和 `action`。操作仅限 `start`、`stop`、`restart`。Agent 重新检查容器 ID、归属标签和当前部署槽名称，拒绝操作候选容器或上一版本。命令使用持久结果缓存，同一命令 ID 不能改换目标或动作。
+
 ## Runtime Inventory 拉取协议
 
 Runtime Inventory 不把一台主机的全部 Container、Image、Network 和 Volume 塞进一条 command result。Server 使用三步拉取：
@@ -425,14 +431,14 @@ sequenceDiagram
 Agent 部署不能简单地把现有 Server 直连 Docker 操作整体搬到远端。候选容器健康后，Server 必须重新验证 MongoDB 中当前 Deployment 的 worker owner、lease generation、状态、过期时间，以及它仍是部署槽位的当前序号，才能允许候选接管稳定容器名。每个命令还携带同一部署槽位内单调递增的 `cutover_sequence`：lease generation 区分同一 Deployment 的 Worker 尝试，cutover sequence 区分不同 Deployment 的新旧。内部 `v1` 契约使用下面七种类型化命令：
 
 - `deployment.prepare`：按不可变 digest 检查或拉取镜像；只有该命令可携带有界 Registry authorization；
-- `deployment.stage`：使用受约束的 Runtime Spec 和 Environment 创建候选容器并等待健康；managed ingress 时只允许加入固定 `owndock-ingress` 网络，network alias 由 Deployment ID 单向派生；
+- `deployment.stage`：使用受约束的 Runtime Spec 和 Environment 创建候选容器并等待健康；控制平面通过既有 v1 Environment/Runtime Spec 通道加入绑定完整部署身份的内部遥测证明，Agent 将它转换为 Trace 资源属性，服务端校验后立即删除，因此没有改变严格的 v1 JSON 形状；managed ingress 时只允许加入固定 `owndock-ingress` 网络，network alias 由 Deployment ID 单向派生；
 - `deployment.activate`：Server 重新通过 lease fence 后下发，幂等切换最终名称但保留旧 backend；
 - `deployment.retire`：仅在 route 提交和有界 drain 之后删除精确 previous backend；无 managed route 的路径会紧接 activate 执行它；
 - `deployment.cancel`：先持久化当前 Deployment/sequence 的取消墓碑，再只清理由同一 Deployment ID、fencing token 和 cutover sequence 拥有的候选或稳定容器；若 activate 已保留旧 backend，则恢复旧 backend 的稳定名称。较旧 cancel 不替换较新水位，只能清理自己的精确身份。
 - `deployment.runtime.remove`：产品资源进入 `retiring` 且在途命令排空后，只按稳定容器名、Deployment ID 和 cutover sequence 删除精确受管运行资源；持久水位必须足以拒绝所有延迟旧命令；
 - `deployment.cutover.release`：产品资源已进入不可恢复终态后，精确释放一个槽位水位；只携带 Deployment ID、cutover sequence、Runtime Target ID 和稳定容器名，不携带 Worker、凭据、运行规格或任意 Docker 参数。
 
-`prepare/stage/activate/retire/cancel` 都固定 Deployment、Worker、generation、cutover sequence、Runtime Target 和稳定容器名，不能携带 Docker endpoint 或 Shell。`stage` 的 Environment 必须与 Release Runtime Spec 声明的键完全一致；除 `stage` 外的生命周期命令禁止携带 managed-ingress 标记、Registry、Environment 或镜像字段。Agent 会把 cutover sequence 写入候选和稳定容器标签，并在独立的本机文件中保存每个稳定容器槽位的最高 sequence、Deployment ID 与取消墓碑。该水位不随结果缓存淘汰；因此即使 Agent 重启或稳定容器被删除，延迟到达的旧命令仍返回 `stale_execution`，同一已取消 Deployment 的新 command ID 也不能重新创建候选。较旧 `cancel` 仍可按完整执行身份清理自己的候选，不会删除新 Deployment；`retire` 必须先确认稳定名称仍由同一执行持有。水位文件损坏、写入失败或达到配置上限时失败关闭。
+`prepare/stage/activate/retire/cancel` 都固定 Deployment、Worker、generation、cutover sequence、Runtime Target 和稳定容器名，不能携带 Docker endpoint 或 Shell。`stage` 的 Environment 必须与命令中 Runtime Spec 声明的键完全一致；当前 Server 会在 Release 快照之外追加一个保留的 `OWNDOCK_TELEMETRY_PROOF` 键和 43 字符 URL-safe 值，Agent 不把这个独立键传给应用，而是只把值并入受管 `OTEL_RESOURCE_ATTRIBUTES`。这复用既有字段，旧 Agent 仍能解码和完成部署；由于旧 Agent 不执行转换，连接到新 Server 时其 Trace 会因缺少证明而失败关闭，升级 Agent 后恢复。除 `stage` 外的生命周期命令禁止携带 managed-ingress 标记、Registry、Environment 或镜像字段。Agent 会把 cutover sequence 写入候选和稳定容器标签，并在独立的本机文件中保存每个稳定容器槽位的最高 sequence、Deployment ID 与取消墓碑。该水位不随结果缓存淘汰；因此即使 Agent 重启或稳定容器被删除，延迟到达的旧命令仍返回 `stale_execution`，同一已取消 Deployment 的新 command ID 也不能重新创建候选。较旧 `cancel` 仍可按完整执行身份清理自己的候选，不会删除新 Deployment；`retire` 必须先确认稳定名称仍由同一执行持有。水位文件损坏、写入失败或达到配置上限时失败关闭。
 
 水位不能用 TTL 或“满了就删最旧记录”回收，因为旧命令可能在网络恢复后才到达。Runtime Target `DELETE` 先原子写入 `retiring`，因此新 Deployment 失去 ready 门禁；非终态 Deployment 被置为 `canceling`，API 返回 `202`，由 Worker 使用只允许 ready/retiring 的清理解析器排空。重试删除时，Server 先用 `deployment.runtime.remove` 删除每个槽位最新成功 Deployment 的稳定容器；如果后续失败 Deployment 已推进水位，较新水位仍可保护较旧稳定容器。随后 Server 按 sequence 从高到低尝试 `deployment.cutover.release`，Agent 只在精确匹配当前水位时原子删除；不匹配返回 `cutover_conflict` 并保留记录，不存在则按已释放幂等成功。两步命令的安全结果都会持久化，响应丢失可重试。真实双主机、网络分区和网络层延迟命令的系统验收仍未完成，因此当前不能据此宣称 Agent 模式生产就绪。
 

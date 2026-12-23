@@ -58,21 +58,8 @@ func TestEvidenceLoopPollsAndStops(t *testing.T) {
 	}
 }
 
-func TestEvidenceLoopValidatesConfigurationAndBoundsResults(t *testing.T) {
+func TestEvidenceLoopValidatesConfiguration(t *testing.T) {
 	if _, err := NewLoop(nil, time.Second, time.Second, nil); err == nil {
 		t.Fatal("nil runner accepted")
-	}
-	for _, test := range []struct {
-		err  error
-		want string
-	}{
-		{err: nil, want: "success"},
-		{err: context.DeadlineExceeded, want: "timeout"},
-		{err: context.Canceled, want: "canceled"},
-		{err: biz.ErrUnavailable, want: "error"},
-	} {
-		if got := loopResult(test.err); got != test.want {
-			t.Errorf("loopResult(%v) = %q, want %q", test.err, got, test.want)
-		}
 	}
 }

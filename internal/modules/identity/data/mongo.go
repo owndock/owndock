@@ -14,21 +14,107 @@ import (
 )
 
 type MongoRepository struct {
-	organizations *mongo.Collection
-	users         *mongo.Collection
-	sessions      *mongo.Collection
-	loginAttempts *mongo.Collection
-	invitations   *mongo.Collection
+	organizations  *mongo.Collection
+	users          *mongo.Collection
+	sessions       *mongo.Collection
+	loginAttempts  *mongo.Collection
+	invitations    *mongo.Collection
+	passwordResets *mongo.Collection
+	oidcIdentities *mongo.Collection
+	oidcExchanges  *mongo.Collection
 }
 
 func NewMongoRepository(database *mongo.Database) *MongoRepository {
 	return &MongoRepository{
-		organizations: database.Collection("organizations"),
-		users:         database.Collection("users"),
-		sessions:      database.Collection("sessions"),
-		loginAttempts: database.Collection("login_attempts"),
-		invitations:   database.Collection("user_invitations"),
+		organizations:  database.Collection("organizations"),
+		users:          database.Collection("users"),
+		sessions:       database.Collection("sessions"),
+		loginAttempts:  database.Collection("login_attempts"),
+		invitations:    database.Collection("user_invitations"),
+		passwordResets: database.Collection("password_resets"),
+		oidcIdentities: database.Collection("oidc_identities"),
+		oidcExchanges:  database.Collection("oidc_login_exchanges"),
 	}
+}
+
+func (r *MongoRepository) CreatePasswordReset(ctx context.Context, item biz.PasswordReset) (biz.PasswordReset, error) {
+	lock, err := r.users.UpdateOne(ctx, bson.D{
+		{Key: "_id", Value: item.UserID}, {Key: "organization_id", Value: item.OrganizationID},
+		{Key: "disabled", Value: bson.D{{Key: "$ne", Value: true}}},
+	}, bson.D{{Key: "$inc", Value: bson.D{{Key: "password_reset_revision", Value: 1}}}})
+	if err != nil {
+		return biz.PasswordReset{}, fmt.Errorf("lock password reset set: %w", err)
+	}
+	if lock.MatchedCount != 1 {
+		return biz.PasswordReset{}, biz.ErrNotFound
+	}
+	if _, err := r.passwordResets.UpdateMany(ctx, bson.D{
+		{Key: "organization_id", Value: item.OrganizationID}, {Key: "user_id", Value: item.UserID},
+		{Key: "status", Value: biz.PasswordResetStatusActive},
+	}, bson.D{
+		{Key: "$set", Value: bson.D{{Key: "status", Value: biz.PasswordResetStatusRevoked}}},
+		{Key: "$unset", Value: bson.D{{Key: "token_hash", Value: ""}}},
+	}); err != nil {
+		return biz.PasswordReset{}, fmt.Errorf("revoke prior password resets: %w", err)
+	}
+	if _, err := r.passwordResets.InsertOne(ctx, passwordResetDocumentFromDomain(item)); err != nil {
+		if mongo.IsDuplicateKeyError(err) {
+			return biz.PasswordReset{}, biz.ErrInvalidPasswordReset
+		}
+		return biz.PasswordReset{}, fmt.Errorf("insert password reset: %w", err)
+	}
+	return item, nil
+}
+
+func (r *MongoRepository) FindPasswordResetByTokenHash(ctx context.Context, tokenHash string,
+	now time.Time) (biz.PasswordReset, error) {
+	var document passwordResetDocument
+	err := r.passwordResets.FindOne(ctx, bson.D{
+		{Key: "token_hash", Value: tokenHash}, {Key: "status", Value: biz.PasswordResetStatusActive},
+		{Key: "expires_at", Value: bson.D{{Key: "$gt", Value: now.UTC()}}},
+	}).Decode(&document)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return biz.PasswordReset{}, biz.ErrInvalidPasswordReset
+	}
+	if err != nil {
+		return biz.PasswordReset{}, fmt.Errorf("find password reset token: %w", err)
+	}
+	return document.domain(), nil
+}
+
+func (r *MongoRepository) ConsumePasswordReset(ctx context.Context, consumed biz.PasswordReset,
+	expectedVersion uint64, expectedPasswordHash, newPasswordHash string) (int64, error) {
+	result, err := r.passwordResets.ReplaceOne(ctx, bson.D{
+		{Key: "_id", Value: consumed.ID}, {Key: "organization_id", Value: consumed.OrganizationID},
+		{Key: "user_id", Value: consumed.UserID}, {Key: "status", Value: biz.PasswordResetStatusActive},
+		{Key: "version", Value: expectedVersion},
+		{Key: "expires_at", Value: bson.D{{Key: "$gt", Value: consumed.UsedAt}}},
+	}, passwordResetDocumentFromDomain(consumed))
+	if err != nil {
+		return 0, fmt.Errorf("consume password reset: %w", err)
+	}
+	if result.MatchedCount != 1 {
+		return 0, biz.ErrInvalidPasswordReset
+	}
+	userResult, err := r.users.UpdateOne(ctx, bson.D{
+		{Key: "_id", Value: consumed.UserID}, {Key: "organization_id", Value: consumed.OrganizationID},
+		{Key: "password_hash", Value: expectedPasswordHash},
+		{Key: "disabled", Value: bson.D{{Key: "$ne", Value: true}}},
+	}, bson.D{
+		{Key: "$set", Value: bson.D{{Key: "password_hash", Value: newPasswordHash}}},
+		{Key: "$inc", Value: bson.D{{Key: "session_revision", Value: 1}}},
+	})
+	if err != nil {
+		return 0, fmt.Errorf("reset password: %w", err)
+	}
+	if userResult.MatchedCount != 1 {
+		return 0, biz.ErrPasswordConflict
+	}
+	revoked, err := r.sessions.DeleteMany(ctx, bson.D{{Key: "user_id", Value: consumed.UserID}})
+	if err != nil {
+		return 0, fmt.Errorf("revoke sessions after password reset: %w", err)
+	}
+	return revoked.DeletedCount, nil
 }
 
 func (r *MongoRepository) ListUsers(ctx context.Context, organizationID string) ([]biz.User, error) {
@@ -161,7 +247,9 @@ func (r *MongoRepository) CreateBootstrap(
 	session biz.Session,
 ) error {
 	if _, err := r.organizations.InsertOne(ctx, organizationDocument{
-		ID: organization.ID, SingletonKey: "default", Name: organization.Name, CreatedAt: organization.CreatedAt,
+		ID: organization.ID, SingletonKey: "default", Name: organization.Name, Version: organization.Version,
+		CreatedBy: organization.CreatedBy, UpdatedBy: organization.UpdatedBy,
+		CreatedAt: organization.CreatedAt, UpdatedAt: organization.UpdatedAt,
 	}); err != nil {
 		if mongo.IsDuplicateKeyError(err) {
 			return biz.ErrAlreadyBootstrapped
@@ -178,6 +266,31 @@ func (r *MongoRepository) CreateBootstrap(
 		return err
 	}
 	return nil
+}
+
+func (r *MongoRepository) GetOrganization(ctx context.Context, organizationID string) (biz.Organization, error) {
+	var document organizationDocument
+	err := r.organizations.FindOne(ctx, bson.D{{Key: "_id", Value: organizationID}}).Decode(&document)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return biz.Organization{}, biz.ErrNotFound
+	}
+	if err != nil {
+		return biz.Organization{}, fmt.Errorf("find organization: %w", err)
+	}
+	return document.domain(), nil
+}
+
+func (r *MongoRepository) UpdateOrganization(ctx context.Context, organization biz.Organization, expectedVersion uint64) (biz.Organization, error) {
+	result, err := r.organizations.ReplaceOne(ctx, bson.D{
+		{Key: "_id", Value: organization.ID}, {Key: "version", Value: expectedVersion},
+	}, organizationDocumentFromDomain(organization))
+	if err != nil {
+		return biz.Organization{}, fmt.Errorf("update organization: %w", err)
+	}
+	if result.MatchedCount != 1 {
+		return biz.Organization{}, biz.ErrOrganizationConflict
+	}
+	return organization, nil
 }
 
 func (r *MongoRepository) FindUserByEmail(ctx context.Context, normalizedEmail string) (biz.User, error) {
@@ -209,6 +322,27 @@ func (r *MongoRepository) GetUserCredential(
 	return document.domain(), nil
 }
 
+func (r *MongoRepository) UpdateUserProfile(
+	ctx context.Context, organizationID, userID, displayName, locale string,
+) (biz.User, error) {
+	set := bson.D{{Key: "display_name", Value: displayName}}
+	if locale != "" {
+		set = append(set, bson.E{Key: "locale", Value: locale})
+	}
+	var document userDocument
+	err := r.users.FindOneAndUpdate(ctx, bson.D{
+		{Key: "_id", Value: userID}, {Key: "organization_id", Value: organizationID},
+	}, bson.D{{Key: "$set", Value: set}},
+		options.FindOneAndUpdate().SetReturnDocument(options.After)).Decode(&document)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return biz.User{}, biz.ErrNotFound
+	}
+	if err != nil {
+		return biz.User{}, fmt.Errorf("update user display name: %w", err)
+	}
+	return document.domain(), nil
+}
+
 func (r *MongoRepository) GetOrganizationUser(
 	ctx context.Context, organizationID, userID string,
 ) (biz.User, error) {
@@ -227,6 +361,55 @@ func (r *MongoRepository) GetOrganizationUser(
 	return item, nil
 }
 
+func (r *MongoRepository) SetUserDisabled(ctx context.Context, organizationID, userID,
+	actorID string, now time.Time, disabled bool) (biz.User, int64, error) {
+	filter := bson.D{
+		{Key: "_id", Value: userID}, {Key: "organization_id", Value: organizationID},
+		{Key: "role", Value: bson.D{{Key: "$ne", Value: security.RoleOwner}}},
+	}
+	update := bson.D{{Key: "$inc", Value: bson.D{{Key: "session_revision", Value: 1}}}}
+	if disabled {
+		filter = append(filter, bson.E{Key: "disabled", Value: bson.D{{Key: "$ne", Value: true}}})
+		update = append(update, bson.E{Key: "$set", Value: bson.D{
+			{Key: "disabled", Value: true}, {Key: "disabled_by", Value: actorID},
+			{Key: "disabled_at", Value: now.UTC()},
+		}})
+	} else {
+		filter = append(filter, bson.E{Key: "disabled", Value: true})
+		update = append(update, bson.E{Key: "$unset", Value: bson.D{
+			{Key: "disabled", Value: ""}, {Key: "disabled_by", Value: ""},
+			{Key: "disabled_at", Value: ""},
+		}})
+	}
+	var document userDocument
+	err := r.users.FindOneAndUpdate(ctx, filter, update,
+		options.FindOneAndUpdate().SetReturnDocument(options.After)).Decode(&document)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return biz.User{}, 0, biz.ErrUserStatusConflict
+	}
+	if err != nil {
+		return biz.User{}, 0, fmt.Errorf("update user disabled state: %w", err)
+	}
+	var revoked int64
+	if disabled {
+		if _, revokeErr := r.passwordResets.UpdateMany(ctx, bson.D{
+			{Key: "organization_id", Value: organizationID}, {Key: "user_id", Value: userID},
+			{Key: "status", Value: biz.PasswordResetStatusActive},
+		}, bson.D{
+			{Key: "$set", Value: bson.D{{Key: "status", Value: biz.PasswordResetStatusRevoked}}},
+			{Key: "$unset", Value: bson.D{{Key: "token_hash", Value: ""}}},
+		}); revokeErr != nil {
+			return biz.User{}, 0, fmt.Errorf("revoke disabled user password resets: %w", revokeErr)
+		}
+		result, deleteErr := r.sessions.DeleteMany(ctx, bson.D{{Key: "user_id", Value: userID}})
+		if deleteErr != nil {
+			return biz.User{}, 0, fmt.Errorf("revoke disabled user sessions: %w", deleteErr)
+		}
+		revoked = result.DeletedCount
+	}
+	return document.domain(), revoked, nil
+}
+
 func (r *MongoRepository) CreateSession(
 	ctx context.Context,
 	session biz.Session,
@@ -243,7 +426,8 @@ func (r *MongoRepository) CreateSession(
 	lock, err := r.users.UpdateOne(
 		ctx,
 		bson.D{{Key: "_id", Value: session.UserID},
-			{Key: "password_hash", Value: expectedPasswordHash}},
+			{Key: "password_hash", Value: expectedPasswordHash},
+			{Key: "disabled", Value: bson.D{{Key: "$ne", Value: true}}}},
 		bson.D{{Key: "$inc", Value: bson.D{
 			{Key: "session_revision", Value: 1},
 		}}},
@@ -417,7 +601,25 @@ type organizationDocument struct {
 	ID           string    `bson:"_id"`
 	SingletonKey string    `bson:"singleton_key"`
 	Name         string    `bson:"name"`
+	Version      uint64    `bson:"version"`
+	CreatedBy    string    `bson:"created_by,omitempty"`
+	UpdatedBy    string    `bson:"updated_by,omitempty"`
 	CreatedAt    time.Time `bson:"created_at"`
+	UpdatedAt    time.Time `bson:"updated_at"`
+}
+
+func organizationDocumentFromDomain(item biz.Organization) organizationDocument {
+	return organizationDocument{
+		ID: item.ID, SingletonKey: "default", Name: item.Name, Version: item.Version,
+		CreatedBy: item.CreatedBy, UpdatedBy: item.UpdatedBy, CreatedAt: item.CreatedAt, UpdatedAt: item.UpdatedAt,
+	}
+}
+
+func (d organizationDocument) domain() biz.Organization {
+	return biz.Organization{
+		ID: d.ID, Name: d.Name, Version: d.Version, CreatedBy: d.CreatedBy, UpdatedBy: d.UpdatedBy,
+		CreatedAt: d.CreatedAt, UpdatedAt: d.UpdatedAt,
+	}
 }
 
 type userDocument struct {
@@ -425,16 +627,23 @@ type userDocument struct {
 	OrganizationID  string        `bson:"organization_id"`
 	Email           string        `bson:"email"`
 	EmailNormalized string        `bson:"email_normalized"`
+	DisplayName     string        `bson:"display_name,omitempty"`
+	Locale          string        `bson:"locale,omitempty"`
 	PasswordHash    string        `bson:"password_hash"`
 	Role            security.Role `bson:"role"`
 	CreatedAt       time.Time     `bson:"created_at"`
+	Disabled        bool          `bson:"disabled,omitempty"`
+	DisabledBy      string        `bson:"disabled_by,omitempty"`
+	DisabledAt      time.Time     `bson:"disabled_at,omitempty"`
 }
 
 func userDocumentFromDomain(user biz.User) userDocument {
 	return userDocument{
 		ID: user.ID, OrganizationID: user.OrganizationID,
 		Email: user.Email, EmailNormalized: user.EmailNormalized,
+		DisplayName: user.DisplayName, Locale: user.Locale,
 		PasswordHash: user.PasswordHash, Role: user.Role, CreatedAt: user.CreatedAt,
+		Disabled: user.Disabled, DisabledBy: user.DisabledBy, DisabledAt: user.DisabledAt,
 	}
 }
 
@@ -442,7 +651,9 @@ func (d userDocument) domain() biz.User {
 	return biz.User{
 		ID: d.ID, OrganizationID: d.OrganizationID,
 		Email: d.Email, EmailNormalized: d.EmailNormalized,
+		DisplayName: d.DisplayName, Locale: d.Locale,
 		PasswordHash: d.PasswordHash, Role: d.Role, CreatedAt: d.CreatedAt,
+		Disabled: d.Disabled, DisabledBy: d.DisabledBy, DisabledAt: d.DisabledAt,
 	}
 }
 
@@ -471,6 +682,37 @@ type invitationDocument struct {
 	RevokedAt       time.Time            `bson:"revoked_at,omitempty"`
 }
 
+type passwordResetDocument struct {
+	ID             string                  `bson:"_id"`
+	OrganizationID string                  `bson:"organization_id"`
+	UserID         string                  `bson:"user_id"`
+	TokenHash      string                  `bson:"token_hash,omitempty"`
+	Status         biz.PasswordResetStatus `bson:"status"`
+	Version        uint64                  `bson:"version"`
+	CreatedBy      string                  `bson:"created_by"`
+	CreatedAt      time.Time               `bson:"created_at"`
+	ExpiresAt      time.Time               `bson:"expires_at"`
+	UsedAt         time.Time               `bson:"used_at,omitempty"`
+}
+
+func passwordResetDocumentFromDomain(item biz.PasswordReset) passwordResetDocument {
+	return passwordResetDocument{
+		ID: item.ID, OrganizationID: item.OrganizationID, UserID: item.UserID,
+		TokenHash: item.TokenHash, Status: item.Status, Version: item.Version,
+		CreatedBy: item.CreatedBy, CreatedAt: item.CreatedAt, ExpiresAt: item.ExpiresAt,
+		UsedAt: item.UsedAt,
+	}
+}
+
+func (d passwordResetDocument) domain() biz.PasswordReset {
+	return biz.PasswordReset{
+		ID: d.ID, OrganizationID: d.OrganizationID, UserID: d.UserID,
+		TokenHash: d.TokenHash, Status: d.Status, Version: d.Version,
+		CreatedBy: d.CreatedBy, CreatedAt: d.CreatedAt, ExpiresAt: d.ExpiresAt,
+		UsedAt: d.UsedAt,
+	}
+}
+
 func invitationDocumentFromDomain(item biz.Invitation) invitationDocument {
 	return invitationDocument{
 		ID: item.ID, OrganizationID: item.OrganizationID, Email: item.Email,
@@ -492,6 +734,8 @@ func (d invitationDocument) domain() biz.Invitation {
 		RevokedBy: d.RevokedBy, RevokedAt: d.RevokedAt,
 	}
 }
+
+var _ biz.PasswordResetRepository = (*MongoRepository)(nil)
 
 func (d sessionDocument) domain() biz.Session {
 	return biz.Session{

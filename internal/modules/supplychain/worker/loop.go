@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"time"
+
+	"github.com/owndock/owndock/internal/platform/polling"
 )
 
 type ErrorHandler func(error)
@@ -40,37 +42,5 @@ func (l *Loop) WithObservability(observe func(string, time.Duration)) *Loop {
 }
 
 func (l *Loop) Run(ctx context.Context) error {
-	timer := time.NewTimer(0)
-	defer timer.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-timer.C:
-			startedAt := time.Now()
-			operationContext, cancel := context.WithTimeout(ctx, l.operationTimeout)
-			err := l.runner.RunOnce(operationContext)
-			cancel()
-			if l.observePoll != nil {
-				l.observePoll(loopResult(err), time.Since(startedAt))
-			}
-			if err != nil && !errors.Is(err, context.Canceled) && l.onError != nil {
-				l.onError(err)
-			}
-			timer.Reset(l.pollInterval)
-		}
-	}
-}
-
-func loopResult(err error) string {
-	switch {
-	case err == nil:
-		return "success"
-	case errors.Is(err, context.DeadlineExceeded):
-		return "timeout"
-	case errors.Is(err, context.Canceled):
-		return "canceled"
-	default:
-		return "error"
-	}
+	return polling.Run(ctx, l.pollInterval, l.operationTimeout, l.runner.RunOnce, l.observePoll, l.onError)
 }

@@ -1,0 +1,10 @@
+services:
+  server:
+    volumes: ["${OWNDOCK_REGISTRY_TLS_DIRECTORY}/ca.crt:/registry-ca.crt:ro"]
+  buildkit:
+    volumes:
+      - ${OWNDOCK_REGISTRY_TLS_DIRECTORY}/ca.crt:/registry-ca.crt:ro
+      - ${OWNDOCK_KIT_CONFIG}:/etc/buildkit/buildkitd.toml:ro
+  build-worker:
+    environment: {SSL_CERT_FILE: /registry-ca.crt}
+    volumes: ["${OWNDOCK_REGISTRY_TLS_DIRECTORY}/ca.crt:/registry-ca.crt:ro"]

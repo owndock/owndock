@@ -18,7 +18,7 @@ import (
 	testmongo "github.com/testcontainers/testcontainers-go/modules/mongodb"
 )
 
-const pinnedServerIngressMongoImage = "mongo:8.3.7-noble@sha256:8444a416f2fc991f15064df9f6ea31ee02877607a70fd352ea998e6dbb5714b3"
+const pinnedServerIngressMongoImage = "mongo:8.3.13-noble@sha256:8b4c6e2dc240ee37161808e3fedd0de3f128b38ec7d371a572a83d0bde0983ab"
 
 func TestServerProcessIngressDoesNotReflectSecrets(t *testing.T) {
 	if os.Getenv("OWNDOCK_RUN_SERVER_INGRESS_INTEGRATION") != "1" {

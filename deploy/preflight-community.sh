@@ -34,6 +34,7 @@ docker_api=$(/usr/bin/docker version --format '{{.Server.APIVersion}}') || \
 docker_os=$(/usr/bin/docker info --format '{{.OSType}}') || fail "Docker information is unavailable"
 docker_arch=$(/usr/bin/docker info --format '{{.Architecture}}') || fail "Docker architecture is unavailable"
 docker_cgroup=$(/usr/bin/docker info --format '{{.CgroupVersion}}') || fail "Docker cgroup mode is unavailable"
+docker_kernel=$(/usr/bin/docker info --format '{{.KernelVersion}}') || fail "Docker kernel version is unavailable"
 [ "$docker_os" = linux ] || fail "a Linux Docker Engine is required"
 case "$architecture:$docker_arch" in
     amd64:x86_64|amd64:amd64|arm64:aarch64|arm64:arm64) ;;
@@ -43,6 +44,15 @@ esac
 /usr/bin/docker compose version >/dev/null 2>&1 || fail "Docker Compose v2 is required"
 printf '%s\n' "$docker_api" | grep -Eq '^[0-9A-Za-z._+-]{1,32}$' || \
     fail "Docker API version is invalid"
+printf '%s\n' "$docker_kernel" | grep -Eq '^[0-9A-Za-z._+-]{1,64}$' || \
+    fail "Docker kernel version is invalid"
 
-printf '{"status":"passed","os":"ubuntu","os_version":"24.04","architecture":"%s","docker_engine":"29.6.1","docker_api":"%s","systemd":true,"cgroup_v2":true,"docker_socket":true,"docker_compose":true}\n' \
-    "$architecture" "$docker_api"
+script_directory=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P) || \
+    fail "preflight directory is unavailable"
+kernel_check="$script_directory/check-mongodb-kernel.sh"
+[ -f "$kernel_check" ] && [ ! -L "$kernel_check" ] || \
+    fail "MongoDB kernel compatibility check is unavailable or unsafe"
+kernel_error=$(/bin/sh "$kernel_check" "$docker_kernel" 2>&1) || fail "$kernel_error"
+
+printf '{"status":"passed","os":"ubuntu","os_version":"24.04","architecture":"%s","docker_engine":"29.6.1","docker_api":"%s","docker_kernel":"%s","systemd":true,"cgroup_v2":true,"docker_socket":true,"docker_compose":true,"mongodb_kernel_compatible":true}\n' \
+    "$architecture" "$docker_api" "$docker_kernel"

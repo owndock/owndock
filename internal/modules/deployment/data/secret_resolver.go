@@ -89,7 +89,12 @@ func (r *EnvironmentSecretResolver) ResolveConfigurationValue(
 }
 
 func NewEnvironmentSecretResolver() *EnvironmentSecretResolver {
-	return &EnvironmentSecretResolver{lookup: os.LookupEnv}
+	return &EnvironmentSecretResolver{lookup: func(name string) (string, bool) {
+		if strings.HasPrefix(name, "OWNDOCK_REGISTRY_") {
+			return secretref.Lookup(name)
+		}
+		return os.LookupEnv(name)
+	}}
 }
 
 func (r *EnvironmentSecretResolver) ResolveCredential(

@@ -81,12 +81,22 @@ func TestSplitLargeHostSnapshotRemainsBoundedAndLossless(t *testing.T) {
 }
 
 func TestAllowedLabelUsesExactAllowlist(t *testing.T) {
-	if !AllowedLabel("net.owndock.deployment_id") {
-		t.Fatal("deployment label should be allowed")
+	for _, key := range []string{
+		"net.owndock.organization_id",
+		"net.owndock.project_id",
+		"net.owndock.application_id",
+		"net.owndock.environment_id",
+		"net.owndock.release_id",
+		"net.owndock.runtime_target_id",
+		"net.owndock.managed_host_id",
+		"net.owndock.deployment_id",
+	} {
+		if !AllowedLabel(key) {
+			t.Fatalf("label %q should be allowed", key)
+		}
 	}
 	for _, key := range []string{
 		"net.owndock.deployment_id.secret",
-		"net.owndock.environment_id",
 		"net.owndock.fencing_token",
 		"com.example.password",
 	} {

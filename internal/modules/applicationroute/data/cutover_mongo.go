@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/owndock/owndock/internal/shared/rollout"
 	"sort"
 	"time"
 
@@ -527,7 +528,7 @@ func buildDesiredConfig(
 	}
 	sort.Strings(probeIDs)
 	return applicationroutebiz.HostDesiredConfig{ManagedHostID: request.ManagedHostID,
-		HostRevision: document.Revision + 1, Routes: desiredRoutes, ProbeRouteIDs: probeIDs}, nil
+		Strategy: request.Strategy, Rollout: request.Rollout, HostRevision: document.Revision + 1, Routes: desiredRoutes, ProbeRouteIDs: probeIDs}, nil
 }
 
 func pendingFilter(transactionValue applicationroutebiz.CutoverTransaction, state any) bson.D {
@@ -556,6 +557,8 @@ type cutoverDocument struct {
 }
 
 type cutoverRequestDocument struct {
+	Strategy        string         `bson:"strategy,omitempty"`
+	Rollout         rollout.Policy `bson:"rollout,omitempty"`
 	OrganizationID  string         `bson:"organization_id"`
 	ProjectID       string         `bson:"project_id"`
 	ApplicationID   string         `bson:"application_id"`
@@ -616,7 +619,7 @@ func cutoverDocumentFromDomain(value applicationroutebiz.CutoverTransaction) *cu
 		OrganizationID: value.Request.OrganizationID, ProjectID: value.Request.ProjectID,
 		ApplicationID: value.Request.ApplicationID, EnvironmentID: value.Request.EnvironmentID,
 		RuntimeTargetID: value.Request.RuntimeTargetID, ManagedHostID: value.Request.ManagedHostID,
-		DeploymentID: value.Request.DeploymentID, WorkerID: value.Request.WorkerID,
+		DeploymentID: value.Request.DeploymentID, WorkerID: value.Request.WorkerID, Strategy: value.Request.Strategy, Rollout: value.Request.Rollout,
 		ContainerName: value.Request.ContainerName, FencingToken: value.Request.FencingToken,
 		CutoverSequence: value.Request.CutoverSequence, Ports: ports,
 	}, Desired: hostDesiredDocument{HostRevision: value.Desired.HostRevision, Routes: routes,
@@ -638,7 +641,7 @@ func (d *cutoverDocument) domain(managedHostID string) (applicationroutebiz.Cuto
 		ProjectID: d.Request.ProjectID, ApplicationID: d.Request.ApplicationID,
 		EnvironmentID: d.Request.EnvironmentID, RuntimeTargetID: d.Request.RuntimeTargetID,
 		ManagedHostID: managedHostID, DeploymentID: d.Request.DeploymentID,
-		WorkerID: d.Request.WorkerID, ContainerName: d.Request.ContainerName,
+		WorkerID: d.Request.WorkerID, Strategy: d.Request.Strategy, Rollout: d.Request.Rollout, ContainerName: d.Request.ContainerName,
 		FencingToken: d.Request.FencingToken, CutoverSequence: d.Request.CutoverSequence,
 		Ports: ports}
 	if request.Validate() != nil || request.ManagedHostID != d.Request.ManagedHostID {
@@ -650,7 +653,7 @@ func (d *cutoverDocument) domain(managedHostID string) (applicationroutebiz.Cuto
 	}
 	value := applicationroutebiz.CutoverTransaction{Request: request,
 		Desired: applicationroutebiz.HostDesiredConfig{ManagedHostID: managedHostID,
-			HostRevision: d.Desired.HostRevision, Routes: routes,
+			Strategy: request.Strategy, Rollout: request.Rollout, HostRevision: d.Desired.HostRevision, Routes: routes,
 			ProbeRouteIDs: append([]string(nil), d.Desired.ProbeRouteIDs...)},
 		ControlPlaneCommitted: d.State == cutoverStateControlPlaneCommitted ||
 			d.State == cutoverStateGatewayCommitted}

@@ -69,9 +69,11 @@ func TestCreateManifestBindsArtifactsVersionAndCommit(t *testing.T) {
 func TestCreateManifestRejectsInvalidOrUnsafeInput(t *testing.T) {
 	validCommit := strings.Repeat("b", 40)
 	for name, config := range map[string]manifestConfig{
-		"tag prefix":   {Version: "v1.0.0", Commit: validCommit, OutputDir: t.TempDir()},
-		"short commit": {Version: "1.0.0", Commit: "abc", OutputDir: t.TempDir()},
-		"empty output": {Version: "1.0.0", Commit: validCommit, OutputDir: " "},
+		"tag prefix":                  {Version: "v1.0.0", Commit: validCommit, OutputDir: t.TempDir()},
+		"numeric prerelease zero":     {Version: "1.0.0-01", Commit: validCommit, OutputDir: t.TempDir()},
+		"empty prerelease identifier": {Version: "1.0.0-rc..1", Commit: validCommit, OutputDir: t.TempDir()},
+		"short commit":                {Version: "1.0.0", Commit: "abc", OutputDir: t.TempDir()},
+		"empty output":                {Version: "1.0.0", Commit: validCommit, OutputDir: " "},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if err := createManifest(config); err == nil {
@@ -91,6 +93,19 @@ func TestCreateManifestRejectsInvalidOrUnsafeInput(t *testing.T) {
 		Version: "1.0.0", Commit: validCommit, OutputDir: output, VerifierPath: verifierLink,
 	}); err == nil {
 		t.Fatal("symlink verifier unexpectedly succeeded")
+	}
+	outputTarget := filepath.Join(t.TempDir(), "target")
+	if err := os.Mkdir(outputTarget, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outputLink := filepath.Join(t.TempDir(), "output-link")
+	if err := os.Symlink(outputTarget, outputLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := createManifest(manifestConfig{
+		Version: "1.0.0", Commit: validCommit, OutputDir: outputLink, VerifierPath: verifierTarget,
+	}); err == nil {
+		t.Fatal("symlink output directory unexpectedly succeeded")
 	}
 }
 

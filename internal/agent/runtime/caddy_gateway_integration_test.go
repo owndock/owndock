@@ -289,7 +289,7 @@ func startIngressCaddy(
 				config.CapAdd = []string{"NET_BIND_SERVICE"}
 				config.SecurityOpt = []string{"no-new-privileges:true"}
 				config.Tmpfs = map[string]string{
-					"/tmp": "rw,noexec,nosuid,nodev,size=16m,mode=0700",
+					"/tmp": fmt.Sprintf("rw,noexec,nosuid,nodev,size=16m,mode=0700,uid=%d,gid=%d", os.Getuid(), os.Getgid()),
 				}
 				config.PortBindings = networktypes.PortMap{
 					networktypes.MustParsePort(caddyIntegrationPort): {

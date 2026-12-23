@@ -42,8 +42,10 @@ func TestSelectPreviousRequiresMonotonicRelease(t *testing.T) {
 }
 
 func TestSelectPreviousValidatesInputAndBounds(t *testing.T) {
-	if _, err := selectPrevious("1.0.0", strings.NewReader("v0.9.0\n"), false); err == nil {
-		t.Fatal("accepted a tag without the v prefix")
+	for _, current := range []string{"1.0.0", "v1.0.0-01", "v1.0.0-rc..1"} {
+		if _, err := selectPrevious(current, strings.NewReader("v0.9.0\n"), false); err == nil {
+			t.Fatalf("accepted invalid release tag %q", current)
+		}
 	}
 	tooMany := strings.Repeat("invalid\n", 1001)
 	if _, err := selectPrevious("v1.0.0", strings.NewReader(tooMany), false); err == nil {

@@ -1,6 +1,8 @@
 package biz
 
 import (
+	"github.com/owndock/owndock/internal/shared/rollout"
+	"github.com/owndock/owndock/internal/shared/runtimeidentity"
 	"path"
 	"sort"
 	"strings"
@@ -24,6 +26,9 @@ const (
 // into every Build snapshot. Presence means enabled; an empty list means that
 // every Environment remains manual.
 type AutomaticDeploymentRule struct {
+	Bindings        runtimeidentity.Bindings
+	Strategy        string
+	Rollout         rollout.Policy
 	EnvironmentID   string
 	RuntimeTargetID string
 }
@@ -32,12 +37,12 @@ func normalizeAutomaticDeployments(values []AutomaticDeploymentRule) ([]Automati
 	if len(values) > MaximumAutomaticDeployments {
 		return nil, false
 	}
-	result := append([]AutomaticDeploymentRule(nil), values...)
+	result := cloneAutomaticDeployments(values)
 	seen := make(map[string]struct{}, len(result))
 	for index := range result {
 		result[index].EnvironmentID = strings.TrimSpace(result[index].EnvironmentID)
 		result[index].RuntimeTargetID = strings.TrimSpace(result[index].RuntimeTargetID)
-		if !validIdentifier(result[index].EnvironmentID) || !validIdentifier(result[index].RuntimeTargetID) {
+		if !result[index].Bindings.Valid() || !result[index].Rollout.Valid(result[index].Strategy) || !validIdentifier(result[index].EnvironmentID) || !validIdentifier(result[index].RuntimeTargetID) {
 			return nil, false
 		}
 		key := result[index].EnvironmentID + "\x00" + result[index].RuntimeTargetID
@@ -56,18 +61,23 @@ func normalizeAutomaticDeployments(values []AutomaticDeploymentRule) ([]Automati
 }
 
 func cloneAutomaticDeployments(values []AutomaticDeploymentRule) []AutomaticDeploymentRule {
-	return append([]AutomaticDeploymentRule(nil), values...)
+	out := append([]AutomaticDeploymentRule(nil), values...)
+	for i := range out {
+		out[i].Bindings = out[i].Bindings.Clone()
+	}
+	return out
 }
 
 type BuildPlatform string
 
 const (
+	BuildPlatformLinuxMulti BuildPlatform = "linux/amd64,linux/arm64"
 	BuildPlatformLinuxAMD64 BuildPlatform = "linux/amd64"
 	BuildPlatformLinuxARM64 BuildPlatform = "linux/arm64"
 )
 
 func (p BuildPlatform) Valid() bool {
-	return p == BuildPlatformLinuxAMD64 || p == BuildPlatformLinuxARM64
+	return p == BuildPlatformLinuxAMD64 || p == BuildPlatformLinuxARM64 || p == BuildPlatformLinuxMulti
 }
 
 type BuildResources struct {
@@ -93,12 +103,36 @@ func (r BuildResources) valid() bool {
 		r.DiskBytes >= 1024*1024*1024 && r.DiskBytes <= 200*1024*1024*1024
 }
 
+type Schedule struct {
+	Ref     string
+	Minutes int
+	Cron    string
+}
+
+func (s Schedule) Valid(refs []string) bool {
+	if !s.Enabled() {
+		return true
+	}
+	if !validExactRef(s.Ref) || !containsString(refs, s.Ref) {
+		return false
+	}
+	if s.Cron == "" {
+		return s.Minutes >= 1 && s.Minutes <= 43200
+	}
+	return s.Minutes == 0 && !s.Next(time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC), time.Time{}).IsZero()
+}
+
 type BuildConfiguration struct {
+	Schedule             Schedule
+	NextBuild            time.Time
+	ScheduleOrg          string
+	History              []BuildConfiguration
 	ID                   string
 	ProjectID            string
 	ApplicationID        string
 	Name                 string
 	SourceRepositoryID   string
+	Pipeline             Pipeline
 	DockerfilePath       string
 	ContextPath          string
 	AllowedRefs          []string
@@ -119,8 +153,11 @@ type BuildConfiguration struct {
 }
 
 type BuildConfigurationPatch struct {
+	Schedule             *Schedule
+	RestoreVersion       uint64
 	Name                 *string
 	SourceRepositoryID   *string
+	Pipeline             *Pipeline
 	DockerfilePath       *string
 	ContextPath          *string
 	AllowedRefs          *[]string
@@ -136,8 +173,8 @@ type BuildConfigurationPatch struct {
 }
 
 func (p BuildConfigurationPatch) Empty() bool {
-	return p.Name == nil && p.SourceRepositoryID == nil &&
-		p.DockerfilePath == nil && p.ContextPath == nil && p.AllowedRefs == nil &&
+	return p.Schedule == nil && p.RestoreVersion == 0 && p.Name == nil && p.SourceRepositoryID == nil &&
+		p.Pipeline == nil && p.DockerfilePath == nil && p.ContextPath == nil && p.AllowedRefs == nil &&
 		p.RegistryCredentialID == nil && p.ImageRepository == nil &&
 		p.TargetPlatform == nil && p.Resources == nil && p.TimeoutSeconds == nil &&
 		p.MaxConcurrency == nil && p.AutoCreateRelease == nil && p.ReleaseRuntimeSpec == nil &&
@@ -239,11 +276,57 @@ func (c BuildConfiguration) Apply(
 	updatedBy string,
 	now time.Time,
 ) (BuildConfiguration, error) {
+	previous := c
+	previous.History = nil
+	history := append([]BuildConfiguration{previous}, c.History[:min(len(c.History), 19)]...)
+	restoring := patch.RestoreVersion != 0
+	if restoring {
+		version := patch.RestoreVersion
+		patch.RestoreVersion = 0
+		if !patch.Empty() {
+			return BuildConfiguration{}, ErrInvalidBuildConfiguration
+		}
+		found := false
+		for _, old := range c.History {
+			if old.Version == version && old.Version < c.Version && old.ID == c.ID && old.ApplicationID == c.ApplicationID && old.ProjectID == c.ProjectID {
+				old.Version = c.Version
+				old.CreatedAt = c.CreatedAt
+				old.CreatedBy = c.CreatedBy
+				c = old
+				found = true
+				break
+			}
+		}
+		if !found {
+			return BuildConfiguration{}, ErrInvalidBuildConfiguration
+		}
+	}
+	c.History = history
+	if patch.Schedule != nil {
+		c.Schedule = *patch.Schedule
+	}
+	if !c.Schedule.Valid(c.AllowedRefs) && patch.AllowedRefs == nil {
+		return BuildConfiguration{}, ErrInvalidBuildConfiguration
+	}
+	if patch.Schedule != nil || c.Schedule != previous.Schedule || restoring {
+		c.NextBuild = time.Time{}
+		if c.Schedule.Enabled() {
+			c.NextBuild = c.Schedule.Next(now, time.Time{})
+			if c.NextBuild.IsZero() {
+				return BuildConfiguration{}, ErrInvalidBuildConfiguration
+			}
+		}
+	} else {
+		c.NextBuild = previous.NextBuild
+	}
 	if patch.Name != nil {
 		c.Name = *patch.Name
 	}
 	if patch.SourceRepositoryID != nil {
 		c.SourceRepositoryID = *patch.SourceRepositoryID
+	}
+	if patch.Pipeline != nil {
+		c.Pipeline = patch.Pipeline.Clone()
 	}
 	if patch.DockerfilePath != nil {
 		c.DockerfilePath = *patch.DockerfilePath
@@ -284,6 +367,9 @@ func (c BuildConfiguration) Apply(
 	c.UpdatedBy = updatedBy
 	c.UpdatedAt = now
 	c.Version++
+	if !c.Schedule.Valid(c.AllowedRefs) {
+		return BuildConfiguration{}, ErrInvalidBuildConfiguration
+	}
 	return normalizeBuildConfiguration(c)
 }
 
@@ -296,7 +382,7 @@ func normalizeBuildConfiguration(item BuildConfiguration) (BuildConfiguration, e
 	item.RegistryCredentialID = strings.TrimSpace(item.RegistryCredentialID)
 	item.CreatedBy = strings.TrimSpace(item.CreatedBy)
 	item.UpdatedBy = strings.TrimSpace(item.UpdatedBy)
-	if !validIdentifier(item.ID) || !validIdentifier(item.ProjectID) ||
+	if !item.Pipeline.Valid() || !validIdentifier(item.ID) || !validIdentifier(item.ProjectID) ||
 		!validIdentifier(item.ApplicationID) || !validIdentifier(item.SourceRepositoryID) ||
 		!validIdentifier(item.RegistryCredentialID) || !validIdentifier(item.CreatedBy) ||
 		!validIdentifier(item.UpdatedBy) || !validName(item.Name) ||

@@ -36,6 +36,10 @@ type RuntimeInventoryManifest = agentprotocol.RuntimeInventoryManifest
 type IngressCommand = agentprotocol.IngressCommand
 type IngressRoute = agentprotocol.IngressRoute
 type IngressResult = agentprotocol.IngressResult
+type RouteDiagnosticCommand = agentprotocol.RouteDiagnosticCommand
+type RouteDiagnosticResult = agentprotocol.RouteDiagnosticResult
+type DiagnosticStep = agentprotocol.DiagnosticStep
+type DiagnosticStepStatus = agentprotocol.DiagnosticStepStatus
 
 const (
 	AgentCommandRuntimeProbe       = agentprotocol.AgentCommandRuntimeProbe
@@ -52,6 +56,7 @@ const (
 	AgentCommandIngressPrepare     = agentprotocol.AgentCommandIngressPrepare
 	AgentCommandIngressCommit      = agentprotocol.AgentCommandIngressCommit
 	AgentCommandIngressAbort       = agentprotocol.AgentCommandIngressAbort
+	AgentCommandDiagnosticRoute    = agentprotocol.AgentCommandDiagnosticRoute
 	AgentCommandSucceeded          = agentprotocol.AgentCommandSucceeded
 	AgentCommandFailed             = agentprotocol.AgentCommandFailed
 	RuntimeProbeReady              = agentprotocol.RuntimeProbeReady

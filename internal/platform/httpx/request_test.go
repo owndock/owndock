@@ -50,3 +50,24 @@ func TestDecodeJSONRejectsOversizedBody(t *testing.T) {
 		t.Fatal("DecodeJSON() should reject an oversized body")
 	}
 }
+
+func TestDecodeRequestResponses(t *testing.T) {
+	for _, tc := range []struct {
+		media, body string
+		status      int
+		code        string
+	}{
+		{"application/json", "{}", 200, ""},
+		{"text/plain", "{}", 415, "unsupported_media_type"},
+		{"application/json", "{} {}", 400, "invalid_json"},
+		{"application/json", `{"unexpected":1}`, 400, "invalid_json"},
+	} {
+		r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(tc.body))
+		r.Header.Set("Content-Type", tc.media)
+		w := httptest.NewRecorder()
+		ok := DecodeRequest(w, r, &struct{}{})
+		if ok != (tc.status == 200) || w.Code != tc.status || !strings.Contains(w.Body.String(), tc.code) {
+			t.Errorf("decode %s %s returned %v, %d, %s", tc.media, tc.body, ok, w.Code, w.Body.String())
+		}
+	}
+}

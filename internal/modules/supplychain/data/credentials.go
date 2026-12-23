@@ -3,7 +3,6 @@ package data
 import (
 	"context"
 	"errors"
-	"os"
 	"strings"
 
 	controlplanebiz "github.com/owndock/owndock/internal/modules/controlplane/biz"
@@ -28,7 +27,7 @@ type EnvironmentRegistryCredentialProvider struct {
 func NewEnvironmentRegistryCredentialProvider(
 	source registryCredentialSource,
 ) *EnvironmentRegistryCredentialProvider {
-	return &EnvironmentRegistryCredentialProvider{source: source, lookup: os.LookupEnv}
+	return &EnvironmentRegistryCredentialProvider{source: source, lookup: secretref.Lookup}
 }
 
 func (p *EnvironmentRegistryCredentialProvider) ResolveRegistryCredential(

@@ -60,6 +60,94 @@ func (p *credentialCaptureProvider) cleared() bool {
 	return true
 }
 
+func TestRegistrySharedStorageReplicasWithRealRegistry(t *testing.T) {
+	if os.Getenv("OWNDOCK_RUN_SUPPLY_CHAIN_INTEGRATION") != "1" {
+		t.Skip("set OWNDOCK_RUN_SUPPLY_CHAIN_INTEGRATION=1 to run the OCI Registry integration test")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	suffix := time.Now().UnixNano()
+	networkName := fmt.Sprintf("owndock-registry-replicas-%d", suffix)
+	volumeName := fmt.Sprintf("owndock-registry-shared-%d", suffix)
+	replicaA := fmt.Sprintf("owndock-registry-a-%d", suffix)
+	replicaB := fmt.Sprintf("owndock-registry-b-%d", suffix)
+	runDockerCommand(t, ctx, "network", "create", networkName)
+	runDockerCommand(t, ctx, "volume", "create", volumeName)
+	t.Cleanup(func() {
+		cleanupContext, cleanupCancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cleanupCancel()
+		for _, name := range []string{replicaA, replicaB} {
+			_ = exec.CommandContext(cleanupContext, "docker", "rm", "--force", "--volumes", name).Run()
+		}
+		_ = exec.CommandContext(cleanupContext, "docker", "volume", "rm", "--force", volumeName).Run()
+		_ = exec.CommandContext(cleanupContext, "docker", "network", "rm", networkName).Run()
+	})
+	for _, name := range []string{replicaA, replicaB} {
+		runDockerCommand(t, ctx, "run", "--detach", "--name", name,
+			"--network", networkName, "--publish", "127.0.0.1::5000",
+			"--env", "REGISTRY_HTTP_SECRET=owndock-shared-upload-secret",
+			"--volume", volumeName+":/var/lib/registry", pinnedRegistryImage)
+	}
+	baseA := "http://" + strings.TrimSpace(runDockerCommand(t, ctx, "port", replicaA, "5000/tcp"))
+	baseB := "http://" + strings.TrimSpace(runDockerCommand(t, ctx, "port", replicaB, "5000/tcp"))
+	waitForRegistry(t, ctx, baseA, nil)
+	waitForRegistry(t, ctx, baseB, nil)
+
+	type uploadedBlob struct {
+		repository string
+		digest     string
+		body       []byte
+	}
+	const parallelUploads = 12
+	items := make([]uploadedBlob, parallelUploads)
+	errorsChannel := make(chan error, parallelUploads)
+	for index := range items {
+		body := []byte(fmt.Sprintf("owndock-concurrent-registry-upload-%02d-%s", index, strings.Repeat("x", 32*1024)))
+		items[index] = uploadedBlob{repository: fmt.Sprintf("acceptance/concurrent-%02d", index), digest: digestBytes(body), body: body}
+		base := baseA
+		if index%2 == 1 {
+			base = baseB
+		}
+		item := items[index]
+		go func() {
+			errorsChannel <- uploadRegistryBlobRequest(ctx, base, item.repository, item.digest, item.body, nil)
+		}()
+	}
+	for range items {
+		if err := <-errorsChannel; err != nil {
+			t.Fatalf("concurrent Registry upload: %v", err)
+		}
+	}
+	for index, item := range items {
+		readBase := baseB
+		if index%2 == 1 {
+			readBase = baseA
+		}
+		stored := getRegistryBody(t, ctx, readBase+"/v2/"+item.repository+"/blobs/"+item.digest, "application/octet-stream", nil)
+		if !bytes.Equal(stored, item.body) {
+			t.Fatalf("cross-replica blob %d differs", index)
+		}
+	}
+
+	runDockerCommand(t, ctx, "stop", replicaA)
+	duringRollout := []byte("written while registry replica A is unavailable")
+	duringRolloutDigest := digestBytes(duringRollout)
+	uploadRegistryBlob(t, ctx, baseB, "acceptance/rolling", duringRolloutDigest, duringRollout, nil)
+	runDockerCommand(t, ctx, "start", replicaA)
+	baseA = "http://" + strings.TrimSpace(runDockerCommand(t, ctx, "port", replicaA, "5000/tcp"))
+	waitForRegistry(t, ctx, baseA, nil)
+	if stored := getRegistryBody(t, ctx, baseA+"/v2/acceptance/rolling/blobs/"+duringRolloutDigest, "application/octet-stream", nil); !bytes.Equal(stored, duringRollout) {
+		t.Fatal("restarted replica did not observe data written during rollout")
+	}
+	runDockerCommand(t, ctx, "stop", replicaB)
+	for index, item := range items {
+		stored := getRegistryBody(t, ctx, baseA+"/v2/"+item.repository+"/blobs/"+item.digest, "application/octet-stream", nil)
+		if !bytes.Equal(stored, item.body) {
+			t.Fatalf("remaining replica lost blob %d during rollout", index)
+		}
+	}
+}
+
 func TestOCIReferrerClientWithRealRegistry(t *testing.T) {
 	if os.Getenv("OWNDOCK_RUN_SUPPLY_CHAIN_INTEGRATION") != "1" {
 		t.Skip("set OWNDOCK_RUN_SUPPLY_CHAIN_INTEGRATION=1 to run the OCI Registry integration test")
@@ -1281,21 +1369,33 @@ func uploadRegistryBlob(
 	auth *registryTestAuth,
 ) {
 	t.Helper()
+	if err := uploadRegistryBlobRequest(ctx, base, repository, blobDigest, body, auth); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func uploadRegistryBlobRequest(
+	ctx context.Context,
+	base, repository, blobDigest string,
+	body []byte,
+	auth *registryTestAuth,
+) error {
 	request, _ := http.NewRequestWithContext(ctx, http.MethodPost,
 		base+"/v2/"+repository+"/blobs/uploads/", nil)
 	auth.apply(request)
 	response, err := http.DefaultClient.Do(request)
 	if err != nil || response.StatusCode != http.StatusAccepted {
+		status := responseStatus(response)
 		if response != nil {
 			_ = response.Body.Close()
 		}
-		t.Fatalf("start Registry blob upload: status=%v error=%v", responseStatus(response), err)
+		return fmt.Errorf("start Registry blob upload: status=%v error=%v", status, err)
 	}
 	location := response.Header.Get("Location")
 	_ = response.Body.Close()
 	parsedLocation, err := url.Parse(location)
 	if err != nil {
-		t.Fatalf("parse Registry upload location: %v", err)
+		return fmt.Errorf("parse Registry upload location: %w", err)
 	}
 	if !parsedLocation.IsAbs() {
 		parsedBase, _ := url.Parse(base)
@@ -1309,12 +1409,16 @@ func uploadRegistryBlob(
 	auth.apply(request)
 	response, err = http.DefaultClient.Do(request)
 	if err != nil || response.StatusCode != http.StatusCreated {
+		status := responseStatus(response)
+		var detail []byte
 		if response != nil {
+			detail, _ = io.ReadAll(io.LimitReader(response.Body, 4096))
 			_ = response.Body.Close()
 		}
-		t.Fatalf("complete Registry blob upload: status=%v error=%v", responseStatus(response), err)
+		return fmt.Errorf("complete Registry blob upload: status=%v error=%v detail=%s", status, err, detail)
 	}
 	_ = response.Body.Close()
+	return nil
 }
 
 const ociManifestMediaType = "application/vnd.oci.image.manifest.v1+json"

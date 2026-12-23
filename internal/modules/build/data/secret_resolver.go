@@ -3,7 +3,6 @@ package data
 import (
 	"context"
 	"errors"
-	"os"
 	"strings"
 
 	"github.com/owndock/owndock/internal/modules/build/biz"
@@ -21,7 +20,7 @@ type EnvironmentRepositorySecretResolver struct {
 }
 
 func NewEnvironmentRepositorySecretResolver() *EnvironmentRepositorySecretResolver {
-	return &EnvironmentRepositorySecretResolver{lookup: os.LookupEnv}
+	return &EnvironmentRepositorySecretResolver{lookup: secretref.Lookup}
 }
 
 func (r *EnvironmentRepositorySecretResolver) ResolveRepositoryCredential(

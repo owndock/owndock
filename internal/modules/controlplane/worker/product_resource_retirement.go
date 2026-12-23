@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"time"
+
+	"github.com/owndock/owndock/internal/platform/polling"
 )
 
 var ErrInvalidProductResourceRetirementWorker = errors.New("product resource retirement worker is invalid")
@@ -48,24 +50,8 @@ func (l *ProductResourceRetirementLoop) WithObservability(
 }
 
 func (l *ProductResourceRetirementLoop) Run(ctx context.Context) error {
-	timer := time.NewTimer(0)
-	defer timer.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-timer.C:
-			startedAt := time.Now()
-			operationContext, cancel := context.WithTimeout(ctx, l.operationTimeout)
-			_, err := l.useCase.ContinueProductResourceRetirements(operationContext, l.batchSize)
-			cancel()
-			if l.observePoll != nil {
-				l.observePoll(runtimeTargetRetirementResult(err), time.Since(startedAt))
-			}
-			if err != nil && !errors.Is(err, context.Canceled) && l.onError != nil {
-				l.onError(err)
-			}
-			timer.Reset(l.pollInterval)
-		}
-	}
+	return polling.Run(ctx, l.pollInterval, l.operationTimeout, func(ctx context.Context) error {
+		_, err := l.useCase.ContinueProductResourceRetirements(ctx, l.batchSize)
+		return err
+	}, l.observePoll, l.onError)
 }

@@ -21,7 +21,10 @@ for path in "$archive" "$checksum"; do
     echo "restore inputs must be regular files, not symlinks" >&2
     exit 2
   fi
-  permissions=$(stat -f '%Lp' "$path" 2>/dev/null || stat -c '%a' "$path")
+  case "$(uname -s)" in
+    Darwin) permissions=$(stat -f %Lp "$path") ;;
+    *) permissions=$(stat -c %a "$path") ;;
+  esac
   case "$permissions" in
     *[2367]?|*?[2367]) echo "restore inputs must not be group/world writable" >&2; exit 2 ;;
   esac

@@ -90,18 +90,3 @@ func TestRuntimeTargetRetirementLoopReportsErrorsAndValidatesInput(t *testing.T)
 		t.Fatalf("invalid input error = %v", err)
 	}
 }
-
-func TestRuntimeTargetRetirementResultClassifiesFailures(t *testing.T) {
-	for _, test := range []struct {
-		err  error
-		want string
-	}{
-		{err: context.DeadlineExceeded, want: "timeout"},
-		{err: context.Canceled, want: "canceled"},
-		{err: errors.New("failure"), want: "error"},
-	} {
-		if got := runtimeTargetRetirementResult(test.err); got != test.want {
-			t.Fatalf("result for %v = %q, want %q", test.err, got, test.want)
-		}
-	}
-}

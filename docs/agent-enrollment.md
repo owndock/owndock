@@ -2,7 +2,7 @@
 
 OwnDock Agent 适合控制面无法主动访问的内网主机。主机上的 Agent 后续会主动向 OwnDock Server 建立出站连接；管理员不需要为了部署而把 Docker API 或 SSH 端口暴露到公网。
 
-当前已实现首次接入身份、自动安装客户端、双端控制连接和认证证书轮换：Owner 创建一次性接入凭据，安装器在主机本地生成私钥和 CSR，Server 签发只用于客户端认证的证书，并把证书固定到 Organization、Managed Host、Agent Identity 和本次安装实例。兑换时提交的 capabilities 会写入 Agent Identity，成为该身份的能力授权上限；后续 mTLS hello 只能声明其子集，不能通过重连自行增加权限。`owndock-agent` 可以使用已落盘的证书通过独立 TLS 1.3 端口完成身份校验、`v1` 协商、心跳和安全重连，Server 据此维护 `online/offline`；受控协议可执行本机 Docker probe、两阶段 Deployment、Runtime Inventory，以及分别授权的 `terminal.container` 和 `terminal.host` 临时会话。首次兑换和后续证书轮换都支持严格的同请求响应丢失恢复。真实双主机、断线、轮换故障注入和网络分区系统验收仍待完成。
+当前已实现首次接入身份、自动安装客户端、双端控制连接和认证证书轮换：Owner 创建一次性接入凭据，安装器在主机本地生成私钥和 CSR，Server 签发只用于客户端认证的证书，并把证书固定到 Organization、Managed Host、Agent Identity 和本次安装实例。兑换时提交的 capabilities 会写入 Agent Identity，成为该身份的能力授权上限；后续 mTLS hello 只能声明其子集，不能通过重连自行增加权限。`owndock-agent` 可以使用已落盘的证书通过独立 TLS 1.3 端口完成身份校验、`v1` 协商、心跳和安全重连，Server 据此维护 `online/offline`；受控协议可执行本机 Docker probe、两阶段 Deployment、Runtime Inventory、固定 Application Route 的 `diagnostic.route` 四阶段网络诊断，以及分别授权的 `terminal.container` 和 `terminal.host` 临时会话。诊断命令不接受任意地址、端口、Header、凭据或 Shell，结果也不进入 Agent 持久结果缓存。首次兑换和后续证书轮换都支持严格的同请求响应丢失恢复。真实双主机、断线、轮换故障注入和网络分区系统验收仍待完成。
 
 ## 通俗理解
 

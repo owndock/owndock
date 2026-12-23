@@ -104,6 +104,39 @@ func TestVerifierRejectsTamperingWrongVersionAndBadSignature(t *testing.T) {
 	}
 }
 
+func TestReleaseVerifiersRejectNonSemanticVersionsBeforeInputs(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("release verifiers are POSIX scripts")
+	}
+	root := repositoryRoot(t)
+	verifiers := []struct {
+		path string
+		args func(string) []string
+		want string
+	}{
+		{
+			path: filepath.Join(root, "packaging/release/verify-agent-release"),
+			args: func(version string) []string {
+				return []string{version, "/missing/archive", "/missing/checksums", "/missing/bundle"}
+			},
+			want: "invalid version",
+		},
+		{
+			path: filepath.Join(root, "packaging/release/verify-community-release"),
+			args: func(version string) []string { return []string{version, "/missing/artifacts"} },
+			want: "version must be SemVer",
+		},
+	}
+	for _, verifier := range verifiers {
+		for _, version := range []string{"1.2.3-01", "1.2.3-rc..1", "01.2.3"} {
+			output, err := exec.Command("sh", append([]string{verifier.path}, verifier.args(version)...)...).CombinedOutput()
+			if err == nil || !strings.Contains(string(output), verifier.want) {
+				t.Errorf("%s accepted %q or failed too late: %v\n%s", verifier.path, version, err, output)
+			}
+		}
+	}
+}
+
 func TestVerifierRejectsUnsafeChecksumManifest(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("release verifier is a POSIX script")
@@ -131,17 +164,26 @@ func TestCommunityVerifierBindsReportsImagesAndReleaseIdentity(t *testing.T) {
 	directory := t.TempDir()
 	version := "1.2.3"
 	files := map[string]string{
-		"owndock-community_1.2.3.tar.gz":    "community archive",
-		"CONTAINER_IMAGES.txt":              communityImageManifest(),
-		"COMMUNITY_COMPATIBILITY_amd64.txt": communityReport(version, "amd64"),
-		"COMMUNITY_COMPATIBILITY_arm64.txt": communityReport(version, "arm64"),
+		"owndock-community_1.2.3.tar.gz":          "community archive",
+		"CONTAINER_IMAGES.txt":                    communityImageManifest(),
+		"COMMUNITY_COMPATIBILITY_amd64.txt":       communityReport(version, "amd64"),
+		"COMMUNITY_COMPATIBILITY_arm64.txt":       communityReport(version, "arm64"),
+		"generate-container-manifest":             "container manifest generator",
+		"generate-community-package":              "community package generator",
+		"generate-production-attachment-manifest": "production attachment manifest generator",
+		"generate-production-evidence":            "production evidence generator",
+		"generate-production-report":              "production report generator",
+		"generate-release-checksums":              "community checksum generator",
+		"verify-production-evidence":              "production evidence verifier",
 		"verify-community-release": readFile(
 			t, filepath.Join(repositoryRoot(t), "packaging/release/verify-community-release"),
 		),
 	}
 	for name, value := range files {
 		mode := os.FileMode(0o644)
-		if name == "verify-community-release" {
+		if name == "verify-community-release" || name == "generate-container-manifest" || name == "generate-community-package" ||
+			name == "generate-production-report" ||
+			name == "generate-production-attachment-manifest" || name == "generate-production-evidence" || name == "generate-release-checksums" {
 			mode = 0o755
 		}
 		writeFile(t, filepath.Join(directory, name), value, mode)
@@ -152,6 +194,13 @@ func TestCommunityVerifierBindsReportsImagesAndReleaseIdentity(t *testing.T) {
 		"CONTAINER_IMAGES.txt",
 		"COMMUNITY_COMPATIBILITY_amd64.txt",
 		"COMMUNITY_COMPATIBILITY_arm64.txt",
+		"generate-container-manifest",
+		"generate-community-package",
+		"generate-production-attachment-manifest",
+		"generate-production-evidence",
+		"generate-production-report",
+		"generate-release-checksums",
+		"verify-production-evidence",
 		"verify-community-release",
 	} {
 		digest := sha256.Sum256([]byte(files[name]))
@@ -197,6 +246,133 @@ func TestCommunityVerifierBindsReportsImagesAndReleaseIdentity(t *testing.T) {
 		"COMMUNITY_COMPATIBILITY_arm64.txt", unsafeReport)
 	if output, err := run(); err == nil || !strings.Contains(string(output), "compatibility report is invalid") {
 		t.Fatalf("compatibility report with an unknown field passed: %s", output)
+	}
+
+	invalidPrevious := strings.ReplaceAll(communityReport(version, "arm64"), "previous_tag=v1.2.2", "previous_tag=v1.2.3-01")
+	invalidPrevious = strings.ReplaceAll(invalidPrevious, "previous_version=1.2.2", "previous_version=1.2.3-01")
+	writeFile(t, filepath.Join(directory, "COMMUNITY_COMPATIBILITY_arm64.txt"), invalidPrevious, 0o644)
+	rewriteChecksumEntry(t, filepath.Join(directory, "COMMUNITY_SHA256SUMS"),
+		"COMMUNITY_COMPATIBILITY_arm64.txt", invalidPrevious)
+	if output, err := run(); err == nil || !strings.Contains(string(output), "previous version is invalid") {
+		t.Fatalf("compatibility report with invalid previous SemVer passed: %s", output)
+	}
+}
+
+func TestCommunityArchiveIncludesOperationalStacks(t *testing.T) {
+	workflow := readFile(t, filepath.Join(repositoryRoot(t), ".github/workflows/release.yml"))
+	if !strings.Contains(workflow, "./internal/tools/communitypackage") ||
+		!strings.Contains(workflow, "dist/generate-community-package") {
+		t.Fatal("release workflow does not build and execute the community package generator")
+	}
+	archive := readFile(t, filepath.Join(repositoryRoot(t), "internal/tools/communitypackage/main.go"))
+	requiredFiles := []string{
+		"deploy/backup-community.sh",
+		"deploy/buildkitd.toml",
+		"deploy/check-mongodb-kernel.sh",
+		"deploy/community-online",
+		"deploy/community-ops.js",
+		"deploy/community-platform.sh",
+		"deploy/community-recovery.sh",
+		"deploy/community-upload.sh",
+		"deploy/community.agent.Caddyfile",
+		"deploy/community.agent.compose.yaml",
+		"deploy/community.build.yaml",
+		"deploy/community.ca.compose.yaml",
+		"deploy/community.config.yaml",
+		"deploy/community.credentials.compose.yaml",
+		"deploy/community.full.compose.yaml",
+		"deploy/community.https.compose.yaml",
+		"deploy/community.offsite.compose.yaml",
+		"deploy/community.ops.compose.yaml",
+		"deploy/communityctl",
+		"deploy/empty-ca.crt",
+		"deploy/generate-buildkit-certs.sh",
+		"deploy/mongodb/init-replica-set.sh",
+		"deploy/observability/community-prometheus.yaml",
+		"deploy/observability/loki.yaml",
+		"deploy/offsite-community.sh",
+		"deploy/package-community.sh",
+		"deploy/preflight-community.sh",
+		"deploy/prepare-community-secrets.sh",
+		"deploy/registry/Caddyfile.community",
+		"deploy/restore-community.sh",
+		"docs/local-ops-validation.md",
+		"deploy/community.compose.yaml",
+		"deploy/observability.compose.yaml",
+		"deploy/verify-observability-images.sh",
+		"deploy/community.registry.config.yaml",
+		"deploy/community.registry.override.yaml",
+		"deploy/registry.compose.yaml",
+		"deploy/registry-tls.compose.yaml",
+		"deploy/registry-s3.compose.yaml",
+		"deploy/registry-s3-static-credentials.compose.yaml",
+		"deploy/registry-images.lock.yaml",
+		"deploy/registry/Caddyfile",
+		"deploy/registry/Caddyfile.production",
+		"deploy/registry/config.yaml",
+		"deploy/registry/config-s3.yaml",
+		"deploy/prepare-registry-signing-key.sh",
+		"deploy/prepare-registry-signing-rotation.sh",
+		"deploy/verify-registry-images.sh",
+		"docs/internal-registry.md",
+		"docs/observability-acceptance.md",
+		"docs/production-evidence.md",
+	}
+	for _, required := range requiredFiles {
+		if info, err := os.Stat(filepath.Join(repositoryRoot(t), required)); err != nil || !info.Mode().IsRegular() {
+			t.Errorf("community archive source %s is missing or not a regular file", required)
+		}
+		if !strings.Contains(archive, `"`+required+`"`) {
+			t.Errorf("community archive is missing %s", required)
+		}
+	}
+}
+
+func TestPublishJobRestoresReleaseToolModes(t *testing.T) {
+	workflow := readFile(t, filepath.Join(repositoryRoot(t), ".github/workflows/release.yml"))
+	start := strings.Index(workflow, "- name: Restore fixed release-tool modes")
+	if start < 0 {
+		t.Fatal("publish workflow does not explicitly restore executable tool modes")
+	}
+	end := strings.Index(workflow[start+1:], "- name:")
+	if end < 0 {
+		t.Fatal("release-tool mode step has no bounded workflow block")
+	}
+	block := workflow[start : start+1+end]
+	for _, tool := range []string{
+		"generate-container-manifest",
+		"generate-community-package",
+		"generate-production-attachment-manifest",
+		"generate-production-evidence",
+		"generate-production-report",
+		"generate-release-checksums",
+		"verify-production-evidence",
+		"verify-community-release",
+		"verify-owndock-agent-release",
+	} {
+		if !strings.Contains(block, "dist/"+tool) {
+			t.Errorf("publish workflow does not restore executable mode for %s", tool)
+		}
+	}
+	if !strings.Contains(block, "chmod 0755") {
+		t.Fatal("release-tool mode step does not use fixed executable permissions")
+	}
+}
+
+func TestProductionEvidenceGeneratorIsSignedReleaseArtifact(t *testing.T) {
+	workflow := readFile(t, filepath.Join(repositoryRoot(t), ".github/workflows/release.yml"))
+	for _, expected := range []string{
+		"go build -trimpath -o dist/generate-production-evidence",
+		"./internal/tools/productionevidence",
+		"dist/generate-production-evidence",
+	} {
+		if !strings.Contains(workflow, expected) {
+			t.Errorf("release workflow is missing %q", expected)
+		}
+	}
+	compatibility := readFile(t, filepath.Join(repositoryRoot(t), ".github/workflows/community-release-compatibility.yml"))
+	if strings.Count(compatibility, "--pattern generate-production-evidence") != 2 {
+		t.Fatal("community compatibility workflow must fetch the current and previous signed production evidence generator")
 	}
 }
 

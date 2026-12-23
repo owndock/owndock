@@ -18,6 +18,9 @@ import (
 )
 
 func TestHTTPImplementationMatchesOpenAPI(t *testing.T) {
+	const registryEventMediaType = "application/vnd.docker.distribution.events.v2+json"
+	openapi3filter.RegisterBodyDecoder(registryEventMediaType, openapi3filter.JSONBodyDecoder)
+	t.Cleanup(func() { openapi3filter.UnregisterBodyDecoder(registryEventMediaType) })
 	document := loadOpenAPI(t)
 	router, err := gorillamux.NewRouter(document)
 	if err != nil {
@@ -48,9 +51,31 @@ func TestHTTPImplementationMatchesOpenAPI(t *testing.T) {
 			body:       `{"email":"owner@example.com","password":"long-enough-password"}`,
 			wantStatus: http.StatusOK,
 		},
+		{name: "discover disabled OIDC login", method: http.MethodGet, target: "/api/v1/auth/oidc", wantStatus: http.StatusOK},
+		{name: "reject disabled OIDC start", method: http.MethodGet, target: "/api/v1/auth/oidc/start", wantStatus: http.StatusNotFound},
+		{name: "reject disabled OIDC callback", method: http.MethodGet, target: "/api/v1/auth/oidc/callback?state=ssssssssssssssssssssssssssssssss", wantStatus: http.StatusNotFound},
+		{
+			name: "reject disabled OIDC exchange", method: http.MethodPost, target: "/api/v1/auth/oidc/exchange",
+			body: `{"token":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"}`, wantStatus: http.StatusNotFound,
+		},
 		{
 			name: "current identity", method: http.MethodGet, target: "/api/v1/auth/me",
 			headers: bearerHeaders(), wantStatus: http.StatusOK,
+		},
+		{
+			name: "unconfigured backup center", method: http.MethodGet, target: "/api/v1/ops-center", headers: bearerHeaders(), wantStatus: http.StatusForbidden,
+		},
+		{name: "unconfigured backup request", method: http.MethodPost, target: "/api/v1/ops-center", headers: bearerHeaders(), body: `{"action":"backup"}`, wantStatus: http.StatusForbidden},
+		{name: "get organization settings", method: http.MethodGet, target: "/api/v1/organization-settings",
+			headers: bearerHeaders(), wantStatus: http.StatusOK,
+		},
+		{
+			name: "update organization settings", method: http.MethodPatch, target: "/api/v1/organization-settings",
+			body: `{"name":"Example Operations","expected_version":1}`, headers: bearerHeaders(), wantStatus: http.StatusOK,
+		},
+		{
+			name: "update current identity", method: http.MethodPut, target: "/api/v1/auth/me",
+			body: `{"display_name":"Platform Owner","locale":"en-US"}`, headers: bearerHeaders(), wantStatus: http.StatusOK,
 		},
 		{
 			name: "change password", method: http.MethodPut, target: "/api/v1/auth/password",
@@ -102,6 +127,16 @@ func TestHTTPImplementationMatchesOpenAPI(t *testing.T) {
 			headers: bearerHeaders(), wantStatus: http.StatusOK,
 		},
 		{
+			name: "disable organization member", method: http.MethodPost,
+			target:  "/api/v1/auth/users/contract-member-id:disable",
+			headers: bearerHeaders(), wantStatus: http.StatusOK,
+		},
+		{
+			name: "enable organization member", method: http.MethodPost,
+			target:  "/api/v1/auth/users/contract-member-id:enable",
+			headers: bearerHeaders(), wantStatus: http.StatusOK,
+		},
+		{
 			name: "reject revoking accepted invitation", method: http.MethodPost,
 			target:  "/api/v1/auth/invitations/test-id:revoke",
 			headers: bearerHeaders(), wantStatus: http.StatusConflict,
@@ -109,6 +144,262 @@ func TestHTTPImplementationMatchesOpenAPI(t *testing.T) {
 		{
 			name: "create project", method: http.MethodPost, target: "/api/v1/projects",
 			body: `{"name":"Delivery"}`, headers: bearerHeaders(), wantStatus: http.StatusCreated,
+		},
+		{
+			name: "organization overview", method: http.MethodGet, target: "/api/v1/overview",
+			headers: bearerHeaders(), wantStatus: http.StatusOK,
+		},
+		{
+			name: "organization resource search", method: http.MethodGet, target: "/api/v1/search?q=ap&limit=20",
+			headers: bearerHeaders(), wantStatus: http.StatusOK,
+		},
+		{
+			name: "query product metrics", method: http.MethodGet,
+			target:  "/api/v1/monitoring/query?from=1970-01-01T00%3A00%3A40Z&to=1970-01-01T00%3A01%3A40Z&step=10s",
+			headers: bearerHeaders(), wantStatus: http.StatusOK,
+		},
+		{
+			name: "get service overview", method: http.MethodGet,
+			target:  "/api/v1/projects/test-id/services/test-id?from=1970-01-01T00%3A00%3A40Z&to=1970-01-01T00%3A01%3A40Z&step=10s",
+			headers: bearerHeaders(), wantStatus: http.StatusOK,
+		},
+		{
+			name: "search distributed traces", method: http.MethodGet,
+			target:  "/api/v1/traces?from=1970-01-01T00%3A00%3A40Z&to=1970-01-01T00%3A01%3A40Z&project_id=test-id&limit=50",
+			headers: bearerHeaders(), wantStatus: http.StatusOK,
+		},
+		{
+			name: "get distributed trace", method: http.MethodGet,
+			target:  "/api/v1/traces/0123456789abcdef0123456789abcdef?from=1970-01-01T00%3A00%3A40Z&to=1970-01-01T00%3A01%3A40Z&project_id=test-id",
+			headers: bearerHeaders(), wantStatus: http.StatusOK,
+		},
+		{
+			name: "run route diagnostic", method: http.MethodPost,
+			target: "/api/v1/projects/test-id/diagnostic-jobs", body: `{"route_id":"test-id"}`,
+			headers: bearerHeaders(), wantStatus: http.StatusCreated,
+		},
+		{
+			name: "list route diagnostics", method: http.MethodGet,
+			target:  "/api/v1/projects/test-id/diagnostic-jobs?route_id=test-id&limit=50",
+			headers: bearerHeaders(), wantStatus: http.StatusOK,
+		},
+		{
+			name: "get route diagnostic", method: http.MethodGet,
+			target:  "/api/v1/projects/test-id/diagnostic-jobs/test-id",
+			headers: bearerHeaders(), wantStatus: http.StatusOK,
+		},
+		{
+			name: "query runtime logs", method: http.MethodGet,
+			target:  "/api/v1/logs?from=1970-01-01T00%3A00%3A40Z&to=1970-01-01T00%3A01%3A40Z&limit=100",
+			headers: bearerHeaders(), wantStatus: http.StatusOK,
+		},
+		{
+			name: "get advanced log analysis", method: http.MethodGet,
+			target:  "/api/v1/logs/advanced-analysis",
+			headers: bearerHeaders(), wantStatus: http.StatusOK,
+		},
+		{
+			name: "get internal registry", method: http.MethodGet,
+			target:  "/api/v1/projects/test-id/internal-registry",
+			headers: bearerHeaders(), wantStatus: http.StatusOK,
+		},
+		{
+			name: "issue internal registry credential", method: http.MethodPost,
+			target:  "/api/v1/projects/test-id/internal-registry/credentials",
+			body:    `{"repository":"api","actions":["pull","push"]}`,
+			headers: bearerHeaders(), wantStatus: http.StatusCreated,
+		},
+		{
+			name: "exchange internal registry token", method: http.MethodGet,
+			target: "/api/v1/registry/token?service=registry.example.com&scope=repository%3Aprojects%2Ftest-id%2Fapi%3Apull%2Cpush",
+			headers: map[string]string{
+				"Authorization": "Basic b3duZG9ja190ZXN0LWlkOmNvbnRyYWN0LXBhc3N3b3Jk",
+			},
+			wantStatus: http.StatusOK,
+		},
+		{
+			name: "create member password reset", method: http.MethodPost,
+			target:  "/api/v1/auth/users/contract-member-id/password-resets",
+			headers: bearerHeaders(), wantStatus: http.StatusCreated,
+		},
+		{
+			name: "complete member password reset", method: http.MethodPost,
+			target:     "/api/v1/auth/password-resets:complete",
+			body:       fmt.Sprintf(`{"token":%q,"new_password":"member-replacement-password"}`, contractMemberToken),
+			wantStatus: http.StatusOK,
+		},
+		{
+			name: "receive internal registry manifest event", method: http.MethodPost,
+			target: "/api/v1/registry/events",
+			body:   `{"events":[{"id":"contract-registry-event-1","timestamp":"1970-01-01T00:01:39Z","action":"push","target":{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","size":512,"repository":"projects/test-id/api","tag":"contract"},"actor":{"name":"owndock_test-id"}}]}`,
+			headers: map[string]string{
+				"Authorization": "Bearer contract-registry-event-secret",
+				"Content-Type":  "application/vnd.docker.distribution.events.v2+json",
+			},
+			wantStatus: http.StatusAccepted,
+		},
+		{
+			name: "list internal registry images", method: http.MethodGet,
+			target:  "/api/v1/projects/test-id/internal-registry/images",
+			headers: bearerHeaders(), wantStatus: http.StatusOK,
+		},
+		{
+			name: "read cleanup schedule", method: http.MethodGet, target: "/api/v1/projects/test-id/internal-registry/cleanup-schedule", headers: bearerHeaders(), wantStatus: http.StatusOK,
+		}, {
+			name: "enable cleanup schedule", method: http.MethodPut, target: "/api/v1/projects/test-id/internal-registry/cleanup-schedule", body: `{"enabled":true,"keep":5,"days":30,"hour_utc":19,"version":0}`, headers: bearerHeaders(), wantStatus: http.StatusOK,
+		}, {
+			name: "preview registry cleanup", method: http.MethodPost, target: "/api/v1/projects/test-id/internal-registry/cleanup", body: `{"keep":5,"days":30}`, headers: bearerHeaders(), wantStatus: http.StatusOK,
+		}, {
+			name: "import internal registry image", method: http.MethodPost,
+			target:  "/api/v1/projects/test-id/internal-registry/images/contract-registry-event-1:import",
+			body:    `{"application_id":"test-id","target_platform":"linux/amd64"}`,
+			headers: bearerHeaders(), wantStatus: http.StatusCreated,
+		},
+		{
+			name: "reject invalid runtime log stream cursor", method: http.MethodGet,
+			target:  "/api/v1/logs/stream?cursor=invalid",
+			headers: bearerHeaders(), wantStatus: http.StatusBadRequest,
+		},
+		{
+			name: "create runtime log export", method: http.MethodPost,
+			target: "/api/v1/log-exports", body: `{"from":"1970-01-01T00:00:40Z","to":"1970-01-01T00:01:40Z","project_id":"test-id"}`,
+			headers: bearerHeaders(), wantStatus: http.StatusAccepted,
+		},
+		{
+			name: "list runtime log exports", method: http.MethodGet,
+			target: "/api/v1/log-exports?limit=20", headers: bearerHeaders(), wantStatus: http.StatusOK,
+		},
+		{
+			name: "get runtime log export", method: http.MethodGet,
+			target: "/api/v1/log-exports/test-id", headers: bearerHeaders(), wantStatus: http.StatusOK,
+		},
+		{
+			name: "download runtime log export", method: http.MethodGet,
+			target: "/api/v1/log-exports/test-id/content", headers: bearerHeaders(), wantStatus: http.StatusOK,
+		},
+		{
+			name: "create service level objective", method: http.MethodPost,
+			target:  "/api/v1/projects/test-id/slos",
+			body:    `{"name":"API availability","enabled":true,"objective_percent":99.9,"window":"7d","application_id":"test-id"}`,
+			headers: bearerHeaders(), wantStatus: http.StatusCreated,
+		},
+		{
+			name: "list service level objectives", method: http.MethodGet,
+			target: "/api/v1/projects/test-id/slos", headers: bearerHeaders(), wantStatus: http.StatusOK,
+		},
+		{
+			name: "get service level objective", method: http.MethodGet,
+			target: "/api/v1/projects/test-id/slos/test-id", headers: bearerHeaders(), wantStatus: http.StatusOK,
+		},
+		{
+			name: "update service level objective", method: http.MethodPatch,
+			target:  "/api/v1/projects/test-id/slos/test-id",
+			body:    `{"name":"API availability","enabled":true,"objective_percent":99.95,"window":"30d","application_id":"test-id","expected_version":1}`,
+			headers: bearerHeaders(), wantStatus: http.StatusOK,
+		},
+		{
+			name: "get service level objective status", method: http.MethodGet,
+			target: "/api/v1/projects/test-id/slos/test-id/status", headers: bearerHeaders(), wantStatus: http.StatusOK,
+		},
+		{
+			name: "create alert rule", method: http.MethodPost,
+			target:  "/api/v1/projects/test-id/alert-rules",
+			body:    `{"name":"High memory usage","enabled":true,"severity":"warning","metric":"memory_usage","comparator":"gte","threshold":536870912,"for":"5m"}`,
+			headers: bearerHeaders(), wantStatus: http.StatusCreated,
+		},
+		{
+			name: "list alert rules", method: http.MethodGet,
+			target:  "/api/v1/projects/test-id/alert-rules",
+			headers: bearerHeaders(), wantStatus: http.StatusOK,
+		},
+		{
+			name: "get alert rule", method: http.MethodGet,
+			target:  "/api/v1/projects/test-id/alert-rules/test-id",
+			headers: bearerHeaders(), wantStatus: http.StatusOK,
+		},
+		{
+			name: "update alert rule", method: http.MethodPatch,
+			target:  "/api/v1/projects/test-id/alert-rules/test-id",
+			body:    `{"name":"High memory usage","enabled":true,"severity":"critical","metric":"memory_usage","comparator":"gte","threshold":805306368,"for":"10m","expected_version":1}`,
+			headers: bearerHeaders(), wantStatus: http.StatusOK,
+		},
+		{
+			name: "create alert maintenance window", method: http.MethodPost,
+			target:  "/api/v1/projects/test-id/alert-maintenance-windows",
+			body:    `{"name":"Release window","reason":"Planned rollout","enabled":true,"application_id":"test-id","starts_at":"2099-01-01T00:00:00Z","ends_at":"2099-01-01T01:00:00Z"}`,
+			headers: bearerHeaders(), wantStatus: http.StatusCreated,
+		},
+		{
+			name: "list alert maintenance windows", method: http.MethodGet,
+			target: "/api/v1/projects/test-id/alert-maintenance-windows", headers: bearerHeaders(), wantStatus: http.StatusOK,
+		},
+		{
+			name: "get alert maintenance window", method: http.MethodGet,
+			target: "/api/v1/projects/test-id/alert-maintenance-windows/test-id", headers: bearerHeaders(), wantStatus: http.StatusOK,
+		},
+		{
+			name: "update alert maintenance window", method: http.MethodPatch,
+			target:  "/api/v1/projects/test-id/alert-maintenance-windows/test-id",
+			body:    `{"name":"Release window","reason":"Rollout finished","enabled":false,"application_id":"test-id","starts_at":"2099-01-01T00:00:00Z","ends_at":"2099-01-01T01:00:00Z","expected_version":1}`,
+			headers: bearerHeaders(), wantStatus: http.StatusOK,
+		},
+		{
+			name: "create alert notification channel", method: http.MethodPost,
+			target:  "/api/v1/projects/test-id/alert-channels",
+			body:    `{"name":"Primary webhook","kind":"webhook","enabled":false,"events":["opened","recovered"],"endpoint_ref":"secret://primary-hook","signing_secret_ref":"secret://primary-signing"}`,
+			headers: bearerHeaders(), wantStatus: http.StatusCreated,
+		},
+		{
+			name: "list alert notification channels", method: http.MethodGet,
+			target:  "/api/v1/projects/test-id/alert-channels",
+			headers: bearerHeaders(), wantStatus: http.StatusOK,
+		},
+		{
+			name: "update alert notification channel", method: http.MethodPatch,
+			target:  "/api/v1/projects/test-id/alert-channels/test-id",
+			body:    `{"name":"Primary webhook","kind":"webhook","enabled":false,"events":["opened","recovered"],"expected_version":1}`,
+			headers: bearerHeaders(), wantStatus: http.StatusOK,
+		},
+		{
+			name: "verify alert notification channel ownership", method: http.MethodPost,
+			target:  "/api/v1/projects/test-id/alert-channels/test-id:verify",
+			body:    `{"expected_version":1}`,
+			headers: bearerHeaders(), wantStatus: http.StatusOK,
+		},
+		{
+			name: "list alert incidents", method: http.MethodGet,
+			target:  "/api/v1/alerts?project_id=test-id&status=open&severity=warning&limit=50",
+			headers: bearerHeaders(), wantStatus: http.StatusOK,
+		},
+		{
+			name: "get alert incident", method: http.MethodGet,
+			target:  "/api/v1/alerts/test-id",
+			headers: bearerHeaders(), wantStatus: http.StatusOK,
+		},
+		{
+			name: "list alert notification deliveries", method: http.MethodGet,
+			target:  "/api/v1/alerts/test-id/deliveries",
+			headers: bearerHeaders(), wantStatus: http.StatusOK,
+		},
+		{
+			name: "acknowledge alert incident", method: http.MethodPost,
+			target: "/api/v1/alerts/test-id:acknowledge", body: `{"expected_version":1,"reason":"Investigating"}`,
+			headers: bearerHeaders(), wantStatus: http.StatusOK,
+		},
+		{
+			name: "assign alert incident", method: http.MethodPost,
+			target: "/api/v1/alerts/test-id:assign", body: `{"expected_version":1,"assignee_id":"test-id"}`,
+			headers: bearerHeaders(), wantStatus: http.StatusOK,
+		},
+		{
+			name: "silence alert incident", method: http.MethodPost,
+			target: "/api/v1/alerts/test-id:silence", body: `{"expected_version":1,"reason":"Maintenance","silenced_until":"1970-01-02T00:01:40Z"}`,
+			headers: bearerHeaders(), wantStatus: http.StatusOK,
+		},
+		{
+			name: "resolve alert incident", method: http.MethodPost,
+			target: "/api/v1/alerts/test-id:resolve", body: `{"expected_version":1,"reason":"Mitigated"}`,
+			headers: bearerHeaders(), wantStatus: http.StatusOK,
 		},
 		{
 			name: "create deployment policy", method: http.MethodPost,
@@ -213,7 +504,7 @@ func TestHTTPImplementationMatchesOpenAPI(t *testing.T) {
 			headers: bearerHeaders(), wantStatus: http.StatusOK,
 		},
 		{
-			name: "list built-in templates", method: http.MethodGet,
+			name: "list application templates", method: http.MethodGet,
 			target: "/api/v1/templates", headers: bearerHeaders(),
 			wantStatus: http.StatusOK,
 		},
@@ -221,6 +512,18 @@ func TestHTTPImplementationMatchesOpenAPI(t *testing.T) {
 			name: "get built-in template", method: http.MethodGet,
 			target: "/api/v1/templates/http-service", headers: bearerHeaders(),
 			wantStatus: http.StatusOK,
+		},
+		{
+			name: "create custom template", method: http.MethodPost,
+			target:  "/api/v1/templates",
+			body:    `{"id":"custom-service","name":{"en-US":"Custom service","zh-CN":"自定义服务"},"description":{"en-US":"Organization service defaults","zh-CN":"组织服务默认值"},"preset":{"dockerfile_path":"Dockerfile","context_path":".","runtime_spec":{"ports":[{"name":"http","container_port":8080,"protocol":"tcp"}],"environment_keys":[],"resources":{"cpu_milli":500,"memory_bytes":536870912}}}}`,
+			headers: bearerHeaders(), wantStatus: http.StatusConflict,
+		},
+		{
+			name: "reject update of built-in template", method: http.MethodPatch,
+			target:  "/api/v1/templates/http-service",
+			body:    `{"expected_version":1,"name":{"en-US":"HTTP service","zh-CN":"HTTP 服务"},"description":{"en-US":"Updated service defaults","zh-CN":"更新的服务默认值"},"preset":{"dockerfile_path":"Dockerfile","context_path":".","runtime_spec":{"ports":[{"name":"http","container_port":8080,"protocol":"tcp"}],"environment_keys":[],"resources":{"cpu_milli":500,"memory_bytes":536870912}}}}`,
+			headers: bearerHeaders(), wantStatus: http.StatusConflict,
 		},
 		{
 			name: "create project member", method: http.MethodPost, target: "/api/v1/projects/test-id/members",
@@ -240,6 +543,8 @@ func TestHTTPImplementationMatchesOpenAPI(t *testing.T) {
 			headers: bearerHeaders(), wantStatus: http.StatusNoContent,
 		},
 		{
+			name: "reject unmanaged container command", method: http.MethodPost, target: "/api/v1/projects/test-id/runtime-inventory", body: `{"runtime_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","runtime_target_id":"test-id","action":"stop"}`, headers: bearerHeaders(), wantStatus: http.StatusNotFound,
+		}, {
 			name: "list project runtime inventory", method: http.MethodGet,
 			target:  "/api/v1/projects/test-id/runtime-inventory?kind=container&limit=100",
 			headers: bearerHeaders(), wantStatus: http.StatusOK,
@@ -394,6 +699,11 @@ func TestHTTPImplementationMatchesOpenAPI(t *testing.T) {
 			headers: bearerHeaders(), wantStatus: http.StatusAccepted,
 		},
 		{
+			name: "reject approval without a configured gate", method: http.MethodPost,
+			target:  "/api/v1/projects/test-id/builds/test-id:approve",
+			headers: bearerHeaders(), wantStatus: http.StatusConflict,
+		},
+		{
 			name: "cancel queued build", method: http.MethodPost,
 			target:  "/api/v1/projects/test-id/builds/test-id:cancel",
 			headers: bearerHeaders(), wantStatus: http.StatusAccepted,
@@ -538,7 +848,10 @@ func TestHTTPImplementationMatchesOpenAPI(t *testing.T) {
 			headers: bearerHeaders(), wantStatus: http.StatusServiceUnavailable,
 		},
 		{
-			name: "create project deployment", method: http.MethodPost, target: "/api/v1/projects/test-id/deployments",
+			name: "compose history without scheduler", method: http.MethodGet, target: "/api/v1/projects/test-id/deployments/compose", headers: bearerHeaders(), wantStatus: http.StatusServiceUnavailable},
+		{name: "compose action without scheduler", method: http.MethodPost, target: "/api/v1/projects/test-id/deployments/compose/actions", headers: map[string]string{"Authorization": "Bearer " + contractAccessToken, "Idempotency-Key": "test"}, body: `{"id":"job","action":"retry"}`, wantStatus: http.StatusServiceUnavailable},
+		{name: "compose submit without scheduler", method: http.MethodPost, target: "/api/v1/projects/test-id/deployments/compose", headers: map[string]string{"Authorization": "Bearer " + contractAccessToken, "Idempotency-Key": "test"}, body: `{"environment_id":"dev","runtime_target_id":"target","steps":[{"application_id":"app","release_id":"rel"}]}`, wantStatus: http.StatusServiceUnavailable},
+		{name: "create project deployment", method: http.MethodPost, target: "/api/v1/projects/test-id/deployments",
 			body: `{"release_id":"test-id","application_id":"test-id","environment_id":"test-id","runtime_target_id":"test-id"}`,
 			headers: map[string]string{
 				"Authorization":   "Bearer " + contractAccessToken,
@@ -572,6 +885,14 @@ func TestHTTPImplementationMatchesOpenAPI(t *testing.T) {
 				"Idempotency-Key": "contract-rollback",
 			},
 			wantStatus: http.StatusConflict,
+		},
+		{
+			name: "approve project deployment", method: http.MethodPost, target: "/api/v1/projects/test-id/deployments/test-id/approve",
+			headers: bearerHeaders(), wantStatus: http.StatusConflict,
+		},
+		{
+			name: "reject project deployment", method: http.MethodPost, target: "/api/v1/projects/test-id/deployments/test-id/reject",
+			headers: bearerHeaders(), wantStatus: http.StatusConflict,
 		},
 		{
 			name: "cancel project deployment", method: http.MethodPost, target: "/api/v1/projects/test-id/deployments/test-id/cancel",
@@ -620,6 +941,10 @@ func TestHTTPImplementationMatchesOpenAPI(t *testing.T) {
 		},
 		{
 			name: "list audit events", method: http.MethodGet, target: "/api/v1/audit-events?project_id=test-id&limit=100",
+			headers: bearerHeaders(), wantStatus: http.StatusOK,
+		},
+		{
+			name: "export audit events", method: http.MethodGet, target: "/api/v1/audit-events/export?project_id=test-id",
 			headers: bearerHeaders(), wantStatus: http.StatusOK,
 		},
 		{

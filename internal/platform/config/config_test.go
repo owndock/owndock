@@ -47,6 +47,52 @@ func TestConfigRejectsInvalidDuration(t *testing.T) {
 	}
 }
 
+func TestOIDCValidation(t *testing.T) {
+	valid := OIDC{
+		Enabled: true, ProviderName: "Company SSO", Issuer: "https://identity.example.com",
+		ClientID: "owndock", ClientSecretFile: "/run/secrets/oidc-client-secret",
+		RedirectURL: "https://ops.example.com/api/v1/auth/oidc/callback",
+		WebLoginURL: "https://ops.example.com/login",
+	}
+	if err := valid.Validate(); err != nil {
+		t.Fatalf("valid OIDC configuration rejected: %v", err)
+	}
+	loopback := valid
+	loopback.RedirectURL = "http://127.0.0.1:5173/api/v1/auth/oidc/callback"
+	loopback.WebLoginURL = "http://127.0.0.1:5173/login"
+	if err := loopback.Validate(); err != nil {
+		t.Fatalf("loopback development OIDC configuration rejected: %v", err)
+	}
+
+	tests := []struct {
+		name   string
+		mutate func(*OIDC)
+	}{
+		{name: "missing secret file", mutate: func(value *OIDC) { value.ClientSecretFile = "" }},
+		{name: "relative secret file", mutate: func(value *OIDC) { value.ClientSecretFile = "secret" }},
+		{name: "insecure issuer", mutate: func(value *OIDC) { value.Issuer = "http://identity.example.com" }},
+		{name: "remote HTTP callback", mutate: func(value *OIDC) {
+			value.RedirectURL = "http://ops.example.com/api/v1/auth/oidc/callback"
+			value.WebLoginURL = "http://ops.example.com/login"
+		}},
+		{name: "wrong callback path", mutate: func(value *OIDC) { value.RedirectURL = "https://ops.example.com/callback" }},
+		{name: "cross-origin login", mutate: func(value *OIDC) { value.WebLoginURL = "https://other.example.com/login" }},
+		{name: "login query", mutate: func(value *OIDC) { value.WebLoginURL = "https://ops.example.com/login?next=/admin" }},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			value := valid
+			test.mutate(&value)
+			if err := value.Validate(); err == nil {
+				t.Fatal("invalid OIDC configuration was accepted")
+			}
+		})
+	}
+	if err := (OIDC{}).Validate(); err != nil {
+		t.Fatalf("disabled OIDC configuration rejected: %v", err)
+	}
+}
+
 func TestHTTPValidatesExactCORSOrigins(t *testing.T) {
 	valid := HTTP{CORSAllowedOrigins: []string{
 		"https://console.owndock.net",
@@ -93,6 +139,40 @@ func TestHTTPValidatesExactCORSOrigins(t *testing.T) {
 	}
 }
 
+func TestGrafanaValidatesAdministratorDestination(t *testing.T) {
+	valid := []string{
+		"https://grafana.owndock.net/explore",
+		"https://grafana.owndock.net/d/ops/logs",
+		"http://127.0.0.1:3000/explore",
+		"http://localhost:3000/explore",
+	}
+	for _, value := range valid {
+		if err := (Grafana{Enabled: true, ExternalURL: value}).Validate(); err != nil {
+			t.Fatalf("valid Grafana URL %q rejected: %v", value, err)
+		}
+	}
+
+	invalid := []string{
+		"",
+		"http://grafana.owndock.net/explore",
+		"https://user:secret@grafana.owndock.net/explore",
+		"https://grafana.owndock.net/explore?token=secret",
+		"https://grafana.owndock.net/explore#token",
+		" https://grafana.owndock.net/explore",
+		"https://Grafana.owndock.net/explore",
+		"javascript:alert(1)",
+		"https://grafana.owndock.net/../admin",
+	}
+	for _, value := range invalid {
+		if err := (Grafana{Enabled: true, ExternalURL: value}).Validate(); err == nil {
+			t.Fatalf("invalid Grafana URL %q accepted", value)
+		}
+	}
+	if err := (Grafana{Enabled: false, ExternalURL: ""}).Validate(); err != nil {
+		t.Fatalf("disabled Grafana rejected: %v", err)
+	}
+}
+
 func TestTracingValidation(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -123,6 +203,131 @@ func TestTracingEffectiveSampleRatio(t *testing.T) {
 	}
 }
 
+func TestLogsValidation(t *testing.T) {
+	tests := []struct {
+		name    string
+		logs    Logs
+		wantErr bool
+	}{
+		{name: "disabled"},
+		{name: "enabled", logs: Logs{Enabled: true, Endpoint: "http://loki:3100", QueryTimeout: "10s", Retention: "720h"}},
+		{name: "credentials", logs: Logs{Enabled: true, Endpoint: "http://user:pass@loki:3100", QueryTimeout: "10s", Retention: "720h"}, wantErr: true},
+		{name: "path", logs: Logs{Enabled: true, Endpoint: "http://loki:3100/api", QueryTimeout: "10s", Retention: "720h"}, wantErr: true},
+		{name: "unbounded timeout", logs: Logs{Enabled: true, Endpoint: "http://loki:3100", QueryTimeout: "31s", Retention: "720h"}, wantErr: true},
+		{name: "unbounded retention", logs: Logs{Enabled: true, Endpoint: "http://loki:3100", QueryTimeout: "10s", Retention: "2161h"}, wantErr: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if err := test.logs.Validate(); (err != nil) != test.wantErr {
+				t.Fatalf("Validate() error = %v, wantErr %v", err, test.wantErr)
+			}
+		})
+	}
+}
+
+func TestTracesValidation(t *testing.T) {
+	tests := []struct {
+		name    string
+		traces  Traces
+		wantErr bool
+	}{
+		{name: "disabled"},
+		{name: "enabled", traces: Traces{Enabled: true, Endpoint: "http://tempo:3200", QueryTimeout: "10s", Retention: "720h"}},
+		{name: "credentials", traces: Traces{Enabled: true, Endpoint: "http://user:pass@tempo:3200", QueryTimeout: "10s", Retention: "720h"}, wantErr: true},
+		{name: "path", traces: Traces{Enabled: true, Endpoint: "http://tempo:3200/api", QueryTimeout: "10s", Retention: "720h"}, wantErr: true},
+		{name: "unbounded timeout", traces: Traces{Enabled: true, Endpoint: "http://tempo:3200", QueryTimeout: "31s", Retention: "720h"}, wantErr: true},
+		{name: "unbounded retention", traces: Traces{Enabled: true, Endpoint: "http://tempo:3200", QueryTimeout: "10s", Retention: "2161h"}, wantErr: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if err := test.traces.Validate(); (err != nil) != test.wantErr {
+				t.Fatalf("Validate() error = %v, wantErr %v", err, test.wantErr)
+			}
+		})
+	}
+}
+
+func TestMetricsValidation(t *testing.T) {
+	tests := []struct {
+		name    string
+		metrics Metrics
+		wantErr bool
+	}{
+		{name: "disabled"},
+		{name: "enabled", metrics: Metrics{Enabled: true, Endpoint: "http://prometheus:9090", QueryTimeout: "10s", Retention: "720h"}},
+		{name: "credentials", metrics: Metrics{Enabled: true, Endpoint: "http://user:pass@prometheus:9090", QueryTimeout: "10s", Retention: "720h"}, wantErr: true},
+		{name: "path", metrics: Metrics{Enabled: true, Endpoint: "http://prometheus:9090/api", QueryTimeout: "10s", Retention: "720h"}, wantErr: true},
+		{name: "unbounded timeout", metrics: Metrics{Enabled: true, Endpoint: "http://prometheus:9090", QueryTimeout: "31s", Retention: "720h"}, wantErr: true},
+		{name: "unbounded retention", metrics: Metrics{Enabled: true, Endpoint: "http://prometheus:9090", QueryTimeout: "10s", Retention: "2161h"}, wantErr: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if err := test.metrics.Validate(); (err != nil) != test.wantErr {
+				t.Fatalf("Validate() error = %v, wantErr %v", err, test.wantErr)
+			}
+		})
+	}
+}
+
+func TestObservabilityRetentionCanComeFromEnvironment(t *testing.T) {
+	t.Setenv("OWNDOCK_TEST_RETENTION", "168h")
+	for name, resolve := range map[string]func() (time.Duration, error){
+		"logs":    (Logs{RetentionEnv: "OWNDOCK_TEST_RETENTION"}).RetentionDuration,
+		"metrics": (Metrics{RetentionEnv: "OWNDOCK_TEST_RETENTION"}).RetentionDuration,
+		"traces":  (Traces{RetentionEnv: "OWNDOCK_TEST_RETENTION"}).RetentionDuration,
+	} {
+		value, err := resolve()
+		if err != nil || value != 7*24*time.Hour {
+			t.Fatalf("%s retention = %s, %v", name, value, err)
+		}
+	}
+	if _, err := (Metrics{RetentionEnv: "OWNDOCK_TEST_MISSING_RETENTION"}).RetentionDuration(); err == nil {
+		t.Fatal("missing retention environment variable was accepted")
+	}
+}
+
+func TestInternalRegistryValidation(t *testing.T) {
+	valid := InternalRegistry{
+		Enabled: true, PublicURL: "https://registry.example.com", Service: "owndock-registry", Issuer: "owndock",
+		SigningCertificate: "/run/secrets/registry.crt", SigningPrivateKey: "/run/secrets/registry.key",
+		NotificationTokenFile: "/run/secrets/registry-notification-token",
+		CredentialTTL:         "15m", TokenTTL: "5m",
+	}
+	if err := valid.Validate(true); err != nil {
+		t.Fatalf("valid Registry rejected: %v", err)
+	}
+	loopback := valid
+	loopback.PublicURL = "http://127.0.0.1:5000"
+	if err := loopback.Validate(true); err != nil {
+		t.Fatalf("loopback development Registry rejected: %v", err)
+	}
+
+	tests := []struct {
+		name   string
+		mutate func(*InternalRegistry)
+	}{
+		{name: "product disabled", mutate: func(*InternalRegistry) {}},
+		{name: "remote plaintext HTTP", mutate: func(item *InternalRegistry) { item.PublicURL = "http://registry.example.com" }},
+		{name: "URL path", mutate: func(item *InternalRegistry) { item.PublicURL = "https://registry.example.com/v2" }},
+		{name: "URL credentials", mutate: func(item *InternalRegistry) { item.PublicURL = "https://user@registry.example.com" }},
+		{name: "relative certificate", mutate: func(item *InternalRegistry) { item.SigningCertificate = "registry.crt" }},
+		{name: "relative notification token", mutate: func(item *InternalRegistry) { item.NotificationTokenFile = "registry-token" }},
+		{name: "short credential TTL", mutate: func(item *InternalRegistry) { item.CredentialTTL = "4m" }},
+		{name: "long token TTL", mutate: func(item *InternalRegistry) { item.TokenTTL = "16m" }},
+		{name: "token exceeds credential", mutate: func(item *InternalRegistry) { item.CredentialTTL, item.TokenTTL = "5m", "6m" }},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			item := valid
+			test.mutate(&item)
+			productEnabled := test.name != "product disabled"
+			if err := item.Validate(productEnabled); err == nil {
+				t.Fatal("invalid Registry configuration was accepted")
+			}
+		})
+	}
+}
+
 func TestLoadDefaultsTraceSampleRatio(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	contents := []byte("server:\n  http:\n    address: 127.0.0.1:8000\n")
@@ -136,6 +341,14 @@ func TestLoadDefaultsTraceSampleRatio(t *testing.T) {
 	}
 	if got := cfg.Observability.Tracing.SampleRatio; got != defaultTraceSampleRatio {
 		t.Fatalf("sample ratio = %v, want %v", got, defaultTraceSampleRatio)
+	}
+	if cfg.Observability.Metrics.QueryTimeout != defaultMetricsQueryTimeout.String() ||
+		cfg.Observability.Metrics.Retention != defaultMetricsRetention.String() {
+		t.Fatalf("metrics defaults = %+v", cfg.Observability.Metrics)
+	}
+	if cfg.Observability.Traces.QueryTimeout != defaultTracesQueryTimeout.String() ||
+		cfg.Observability.Traces.Retention != defaultTracesRetention.String() {
+		t.Fatalf("traces defaults = %+v", cfg.Observability.Traces)
 	}
 	if cfg.Database.Mongo.Enabled {
 		t.Fatal("MongoDB must be disabled by default")
@@ -297,6 +510,22 @@ func TestLoadCommunityDeploymentConfig(t *testing.T) {
 		cfg.Security.BootstrapTokenEnv != "" || cfg.Security.BootstrapTokenFile != "/run/secrets/owndock-bootstrap-token" ||
 		!cfg.Runtime.DeploymentWorker.Enabled || !cfg.Runtime.InventoryWorker.Enabled {
 		t.Fatalf("community deployment config = %+v", cfg)
+	}
+}
+
+func TestLoadLocalDevelopmentConfig(t *testing.T) {
+	path := filepath.Join("..", "..", "..", "configs", "local-dev.yaml")
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if cfg.Server.HTTP.Address != "127.0.0.1:8000" ||
+		len(cfg.Server.HTTP.CORSAllowedOrigins) != 2 ||
+		!cfg.Product.Enabled || !cfg.Database.Mongo.Enabled ||
+		cfg.Database.Mongo.URIEnv != "OWNDOCK_MONGODB_URI" || cfg.Database.Mongo.URIFile != "" ||
+		cfg.Security.BootstrapTokenEnv != "OWNDOCK_BOOTSTRAP_TOKEN" ||
+		cfg.Runtime.DeploymentWorker.Enabled || cfg.Runtime.InventoryWorker.Enabled {
+		t.Fatalf("local development config = %+v", cfg)
 	}
 }
 
@@ -800,6 +1029,28 @@ func TestUserInvitationTTLValidation(t *testing.T) {
 	}
 }
 
+func TestPasswordResetTTLValidation(t *testing.T) {
+	for _, value := range []string{"", "15m", "30m", "24h"} {
+		securityConfig := Security{BootstrapTokenEnv: "TEST_BOOTSTRAP_TOKEN", SessionTTL: "1h",
+			MaxActiveSessions: 10, LoginAttemptLimit: 5, LoginAttemptWindow: "15m",
+			PasswordResetTTL: value}
+		if err := securityConfig.Validate(true); err != nil {
+			t.Errorf("password reset TTL %q error = %v", value, err)
+		}
+	}
+	for _, value := range []string{"14m59s", "24h1s", "invalid"} {
+		securityConfig := Security{BootstrapTokenEnv: "TEST_BOOTSTRAP_TOKEN", SessionTTL: "1h",
+			MaxActiveSessions: 10, LoginAttemptLimit: 5, LoginAttemptWindow: "15m",
+			PasswordResetTTL: value}
+		if err := securityConfig.Validate(true); err == nil {
+			t.Errorf("password reset TTL %q accepted", value)
+		}
+	}
+	if got, err := (Security{}).PasswordResetTTLDuration(); err != nil || got != 30*time.Minute {
+		t.Fatalf("default password reset TTL = %s/%v", got, err)
+	}
+}
+
 func TestSessionPolicyConfigurationValidation(t *testing.T) {
 	securityConfig := Security{
 		BootstrapTokenEnv: "TEST_BOOTSTRAP_TOKEN",
@@ -940,5 +1191,28 @@ func TestSecretFileRejectsUnsafeInputs(t *testing.T) {
 				t.Fatal("unsafe secret file was accepted")
 			}
 		})
+	}
+}
+
+func TestAgentMaterialDirectory(t *testing.T) {
+	const name = "OWNDOCK_AGENT_CA_KEY_PEM"
+	dir := t.TempDir()
+	t.Setenv("OWNDOCK_AGENT_PKI_DIR", dir)
+	t.Setenv(name, "stale")
+	if _, err := requiredEnvironmentValue(name); err == nil {
+		t.Fatal("unexpected fallback")
+	}
+	f := filepath.Join(dir, name)
+	if err := os.WriteFile(f, []byte("key"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := requiredEnvironmentValue(name); err != nil || v != "key" {
+		t.Fatal("missing key", err)
+	}
+	if err := os.Chmod(f, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := requiredEnvironmentValue(name); err == nil {
+		t.Fatal("accepted public key file")
 	}
 }

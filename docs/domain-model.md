@@ -4,6 +4,7 @@ OwnDock 已接受外部 OCI 镜像部署、Git-to-Deploy、多主机 Agent 和�
 
 ```text
 Organization 1 --* Managed Host
+Organization 1 --* User 1 --0..1 OIDC Identity
 Managed Host 1 --0..1 active Agent Identity
 Managed Host 1 --* Runtime Target
 Organization 1 --* Project
@@ -33,6 +34,7 @@ Managed Host 1 --* Host Terminal Session
 ```
 
 - Managed Host 是 Organization 纳管的实际 Linux 主机；
+- OIDC Identity 把一个已存在用户固定绑定到一个 Provider 的 `issuer + subject`；一次性 Login Exchange 只用于把已验证回调换成普通 Session，不承担用户创建；
 - Agent Enrollment 是短时一次性首次接入凭据，Agent Identity 是固定到 Host 和安装 instance 的机器身份；
 - Source Repository 表示平台无关的标准 Git HTTPS/SSH 代码来源，Repository Credential 只保存外部秘密引用和安全展示元数据；
 - Build Configuration 描述 Dockerfile、上下文、Registry、平台、资源限制和可选 development 自动部署目标；
@@ -49,7 +51,7 @@ Managed Host 1 --* Host Terminal Session
 - Template 是可选的 Application 创建预设，不参与运行期隐式继承。
 - Terminal Access Policy 固定角色、环境/目标范围、超时与并发；Terminal Session 固定操作者和受管目标，只保存安全元数据。
 
-Template 已以社区版只读内置目录进入正式 API；创建 Application 时复制带版本的构建路径和运行规格快照，后续目录升级不会隐式修改已有 Application。团队私有模板、继承、自动同步和市场不在社区版当前边界。Build Configuration、三类 Build 触发入口、状态机、Mongo queue/lease/generation fence、Artifact/Release 交接和 development 自动 Deployment 已进入正式契约。
+Template 已以内置目录和 Organization 级版本化自定义目录进入正式 API；创建 Application 时复制带版本的构建路径和运行规格快照，后续目录升级不会隐式修改已有 Application。模板继承、自动同步和市场不在社区版当前边界。Build Configuration、三类 Build 触发入口、状态机、Mongo queue/lease/generation fence、Artifact/Release 交接和 development 自动 Deployment 已进入正式契约。
 独立 Build Worker 已完成固定 Git 2.55.0、HTTPS/SSH 临时凭据、Host Key 固定、Commit 二次验证、受限工作区、rootless BuildKit 构建、认证 Registry push，以及 Artifact/Release 幂等交接；真实 OCI digest 在 lease generation fence 下形成唯一 Artifact。Source Repository 与 Repository Credential 已实现安全登记、执行期秘密解析和受限只读 Git probe；自建 CA/代理兼容矩阵仍待完成。
 Agent Enrollment、Agent Identity、Server 端 mTLS/版本/心跳在线基础、类型化 probe/部署/Inventory 命令传输、`owndock-agent` 本机 Docker executor、secret-safe 小结果缓存与部署槽位持久水位已经实现。首次安装支持本地 Ed25519 私钥/CSR、稳定 instance、一次性 token 私有文件、完全相同请求的 10 分钟响应恢复、pending 恢复和原子配置落盘。Agent 证书支持到期前本地生成密钥和 CSR、pending 请求恢复、Server 幂等响应、最多 10 分钟旧证书过渡、单文件 identity bundle 原子安装和新 hello 确认。Agent 正式发行路径已提供确定性双架构包、GitHub OIDC Sigstore keyless 签名、精确 Tag 身份约束和离线验签，首个受保护 Tag 尚待执行。Runtime Inventory 已实现安全领域投影、分块 generation、MongoDB Repository、显式 present/absent current state、direct/Agent 编排、真实 Runtime Target/短时凭据接线、带 Mongo 分布式租约的全量与 Event 调度和传输故障门禁；Event 安全提示、调度合并、direct/Agent snapshot window、有界持续读取、Docker 时间游标和失败不推进语义已实现。成功 Deployment 归属核验、Project/Host 权限分离、固定过滤与不透明游标的公开审计查询也已实现；真实双主机断线/事件洪峰系统验收尚未完成。Enrollment、证书轮换和部署/终端的真实多主机故障系统验收仍未完成。
 
@@ -69,7 +71,7 @@ Managed Host 的初始状态由连接模式决定：`agent` 为 `enrolling`，`d
 - Managed Host 位于 Organization 下，连接模式固定为 `agent` 或 `direct`；Owner 可注册、创建 enrollment 和禁用，Maintainer 可读取，Project 权限不会自动授予主机权限；
 - Agent Enrollment 永不保存原始 token，只保存 token hash 和过期/消费状态；首次响应恢复窗口内还保存精确请求 hash、Identity ID 和公开证书/CA。Agent Identity 保存固定 Host/instance、证书序列号/指纹/到期时间、Agent/协议版本和声明能力；
 - Project 以 Organization 为查询、名称和所有权边界；Owner 隐式访问全部 Project，其他用户必须通过 Project Member 获得 Maintainer、Developer 或 Viewer 角色；
-- Application 位于 Project 下；可选引用只读内置 Template，并持久化与目录后续版本脱钩的 `template_snapshot`；
+- Application 位于 Project 下；可选引用内置或 Organization 自定义 Template，并持久化与目录后续版本脱钩的 `template_snapshot`；
 - Release 位于 Application 下，只接受固定 SHA-256 digest 的 OCI image reference，创建后不可变，并固定端口、配置键、CPU/内存与可选健康检查；
 - Registry Credential 位于 Project 下，只保存 registry server、username 和外部 `password_ref`，不保存密码正文；公开 API 只返回 `password_configured`，不回传引用；
 - Repository Credential 位于 Project 下，只保存 SSH Deploy Key/HTTPS Access Token 类型、展示元数据和外部 `secret_ref`；API 只返回 `secret_configured`；
@@ -78,13 +80,14 @@ Managed Host 的初始状态由连接模式决定：`agent` 为 `enrolling`，`d
 - Build 位于 Project 下，触发时固定 Application、Build Configuration、精确 ref、完整 Commit SHA 和非秘密配置快照；状态只能通过领域状态机转换，Worker 使用 lease/generation fencing，取消协作收敛，失败重试创建带来源关系的新 Build；Application 退役会按有界批次把非终态 Build 转为 `canceling` 并等待 Worker 收敛，但保留全部终态历史；相同 Project 幂等键只回放相同触发意图，资源变更与审计原子提交；
 - Build Trigger 绑定一个 Build Configuration，允许 ref 只能收窄配置范围；外部请求只能提交 ref 和 Commit SHA，Trigger ID 进入 Build 幂等意图与审计，撤销后不可恢复；
 - Build Hook 绑定一个平台和 Build Configuration，Webhook Secret 与 Repository Credential 分离；原始 body 验签后才解析，provider + Hook + delivery ID 唯一，合法但不适用的事件记录为 ignored；
-- Artifact 位于 Project/Application 下，来源固定为 `owndock_build` 或 `external`。外部登记只接受完整 OCI SHA-256 digest，先用所选 Registry Credential 回读并验证 manifest，再在同一事务中保存 Artifact、审计和 Evidence Jobs；Application 退役会把尚未创建 Release 的自动交接明确终结为 `release_skipped`，围栏前已创建的 Release 则补齐为 `release_created`；登记幂等键不公开，外部 Artifact 没有 Build/Build Configuration ID，也不会生成 OwnDock Build Provenance 或由平台自动补签；
+- Artifact 位于 Project/Application 下，来源固定为 `owndock_build`、`external` 或 `internal_registry`。外部登记只接受完整 OCI SHA-256 digest，先用所选 Registry Credential 回读并验证 manifest；内置 Registry 只接受经 Distribution 回调验证的 manifest push，由用户显式选择 Application，再用新签发的 Project 级 pull-only 服务凭据回读精确 digest。两条导入路径都在同一事务中保存 Artifact、审计和 Evidence Jobs，并以稳定登记键幂等；Application 退役会把尚未创建 Release 的自动交接明确终结为 `release_skipped`，围栏前已创建的 Release 则补齐为 `release_created`。非 Build Artifact 没有 Build/Build Configuration ID，也不会生成 OwnDock Build Provenance 或由平台自动补签；
 - Environment 位于 Project 下，阶段固定为 `development`、`staging` 或 `production`，保存 Release 配置键的普通值或 `secret://` 引用；
 - Runtime Target 位于 Project 下，必须绑定同一 Organization 的 Managed Host，且连接模式必须一致；`direct` 要求带端口的 `tcp://` endpoint、TLS server name 和外部 `credential_ref`，`agent` 禁止这些直连字段；公开 API 只返回 `credential_configured`，显式探测只公开安全状态；删除先持久化 `retiring` 关闭 ready 门禁，再收敛容器 TerminalSession、清除可重建 Runtime Inventory、排空 Deployment、删除精确运行资源并回收 Agent 水位；
 - Environment 内部保存运行变量绑定，但公开 API 只返回排序后的 `variable_keys`，不回传明文值或 `secret://` 引用；
 - Application 与 Environment 使用 `active → retiring → retired` 持久生命周期。Release、Build、Deployment 与容器 Terminal 创建会在同一事务写 active 父资源 admission revision，不能越过并发退役围栏；后台按部署槽位清理运行实例和 Terminal 会话，但保留不可变 Release、Build、Deployment 与 Audit 历史；详见 [resource-retirement.md](resource-retirement.md)；
 - Deployment 位于 Project 下，支持创建、查询、取消、失败重试和回滚；`trigger_source` 区分 manual/automatic，自动记录来源 Artifact、Build 和 Build Configuration；受管 Worker 使用原子领取、租约 heartbeat、同 Deployment generation fence、跨 Deployment cutover sequence 和安全失败分类；
 - Session 只保存 access token 的单向哈希；每个用户的活跃 Session 数有配置上限，用户可治理自己的 Session，Owner 可治理同一 Organization 成员的 Session；删除与 Audit Event 在同一 MongoDB 事务中提交，所有列表都排除 Token/hash；
+- OIDC 登录使用 Authorization Code、PKCE S256、nonce 和签名流 Cookie。首次绑定要求 ID Token 的规范化邮箱对应现有 active 用户且 `email_verified=true`；回调只签发两分钟有效、一次消费且只存哈希的 Login Exchange，成功后创建相同治理边界下的 Session；
 - 登录尝试按 normalized email 的 SHA-256 键在 MongoDB 共享计数，达到配置阈值后返回统一 `429` 和 `Retry-After`；正确登录清理计数，TTL 回收过期窗口。
 - 正式产品入口按可信来源和整个安装两级共享限流；只有直连对端命中显式可信代理 CIDR 时才解析 `X-Forwarded-For`，来源只保存 SHA-256 键，保护存储不可用时失败关闭。
 - Runtime Inventory 以 observation generation 写入 Container、Image、Network、Volume 的安全投影；新 generation 完整提交前不会修改 current presence，完整提交与 absent/present/head 切换处于同一事务，旧 observation 不能覆盖新视图。
@@ -116,7 +119,7 @@ Deployment 权限独立于 Runtime Target：Developer 可创建、重试和取�
 3. 完成 Runtime Inventory 的双主机、容量、事件洪峰和秘密泄漏系统验收；
 4. 按独立构建信任边界实现 Git-to-Deploy，不在 API Server 或生产 Runtime Target 内执行不可信 Dockerfile；
 5. 在已完成 Terminal 控制面、direct/Agent 容器与主机 Gateway、活动撤权和 WSS 安全链路上继续完成真实远程与浏览器系统验收；
-6. 建立密码恢复/OIDC、Template 商业治理扩展和生产安全告警能力；
+6. 建立 OIDC、Template 商业治理扩展和生产安全告警能力；
 7. 完成远程 mTLS Engine、真实代理入口压力和网络故障注入验收。
 
 当前和目标链路的时序见 [flows.md](flows.md)。

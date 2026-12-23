@@ -26,6 +26,7 @@ const (
 	DefaultCaddyAdminSocket = "/run/owndock-ingress/admin.sock"
 	caddyHTTPPort           = 8080
 	caddyHTTPSPort          = 8443
+	caddyMetricsPort        = 2019
 	caddyPublicHTTPPort     = 80
 	caddyPublicHTTPSPort    = 443
 	caddyProbeHeader        = "X-OwnDock-Route-Probe"
@@ -91,6 +92,9 @@ func (g *CaddyGateway) Apply(ctx context.Context, command agentprotocol.IngressC
 	if err != nil {
 		return "", err
 	}
+	return g.loadConfig(ctx, command, config, configID)
+}
+func (g *CaddyGateway) loadConfig(ctx context.Context, command agentprotocol.IngressCommand, config []byte, configID string) (string, error) {
 	requestContext, cancel := context.WithTimeout(ctx, g.timeout)
 	defer cancel()
 	current, err := g.isCurrent(requestContext, configID)
@@ -170,6 +174,10 @@ func (g *CaddyGateway) Probe(ctx context.Context, command agentprotocol.IngressC
 			response, err := g.probeClient.Do(request)
 			if err != nil {
 				return classifyCaddyProbeError(probeContext, route, err)
+			}
+			if command.Strategy != "" && (response.StatusCode < 200 || response.StatusCode >= 400) {
+				response.Body.Close()
+				return ErrIngressBackendUnhealthy
 			}
 			readBytes, readErr := io.Copy(io.Discard,
 				io.LimitReader(response.Body, maximumCaddyResponse+1))
@@ -258,6 +266,9 @@ func validCaddyAdminSocket(value string) bool {
 }
 
 func buildCaddyConfig(adminSocket string, command agentprotocol.IngressCommand) ([]byte, string, error) {
+	return buildTrafficConfig(adminSocket, command, nil)
+}
+func buildTrafficConfig(adminSocket string, command agentprotocol.IngressCommand, stage *trafficStage) ([]byte, string, error) {
 	if !validCaddyAdminSocket(adminSocket) || command.Validate() != nil {
 		return nil, "", ErrIngressConfiguration
 	}
@@ -293,6 +304,12 @@ func buildCaddyConfig(adminSocket string, command agentprotocol.IngressCommand) 
 	}
 	routes = append(routes, caddyRoute{Handle: []caddyHandler{{Handler: "static_response",
 		StatusCode: http.StatusNotFound}}, Terminal: true})
+	if stage != nil {
+		if err := stage.configure(command, routes); err != nil {
+			return nil, "", err
+		}
+		configID += fmt.Sprintf("-stage-%d", stage.weight)
+	}
 	sort.Strings(skipped)
 	listen := []string{fmt.Sprintf(":%d", caddyHTTPPort)}
 	if hasAutomaticTLS {
@@ -302,6 +319,13 @@ func buildCaddyConfig(adminSocket string, command agentprotocol.IngressCommand) 
 	server := caddyServer{Listen: listen, Routes: routes,
 		ReadHeaderTimeout: "10s", IdleTimeout: "5m", MaxHeaderBytes: 32 * 1024,
 		Protocols: []string{"h1", "h2"}}
+	metricsServer := caddyServer{
+		Listen: []string{fmt.Sprintf(":%d", caddyMetricsPort)},
+		Routes: []caddyRoute{{Match: []caddyMatcher{{Path: []string{"/metrics"}}},
+			Handle: []caddyHandler{{Handler: "metrics"}}, Terminal: true}},
+		ReadHeaderTimeout: "5s", IdleTimeout: "30s", MaxHeaderBytes: 8 * 1024,
+		Protocols: []string{"h1"},
+	}
 	if hasAutomaticTLS {
 		server.AutomaticHTTPS = &caddyAutomaticHTTPS{Skip: skipped}
 		server.StrictSNIHost = &strictSNI
@@ -315,9 +339,38 @@ func buildCaddyConfig(adminSocket string, command agentprotocol.IngressCommand) 
 		Admin: caddyAdmin{Listen: "unix/" + adminSocket + "|0660",
 			Config: caddyAdminConfig{Persist: &persist}},
 		Storage: caddyStorage{Module: "file_system", Root: "/data/caddy"},
-		Apps: caddyApps{HTTP: caddyHTTPApp{HTTPPort: caddyHTTPPort,
+		Apps: caddyApps{HTTP: caddyHTTPApp{Metrics: caddyMetrics{PerHost: true}, HTTPPort: caddyHTTPPort,
 			HTTPSPort: httpsPort, GracePeriod: "30s",
-			Servers: map[string]caddyServer{"managed": server}}},
+			Servers: map[string]caddyServer{"managed": server, "telemetry": metricsServer}}},
+	}
+	// Only public traffic passes through a per-deployment listener. The
+	// probe routes still dial the backend directly. Keep listener addresses
+	// stable across reloads so pooled connections cannot switch deployments.
+	servers := document.Apps.HTTP.Servers
+	owners := map[string]string{}
+	for i := range command.Routes {
+		public := routes[2*i+1]
+		for j, up := range public.Handle[0].Upstreams {
+			alias, _, err := net.SplitHostPort(up.Dial)
+			if err != nil {
+				return nil, "", ErrIngressConfiguration
+			}
+			hash := sha256.Sum256([]byte(alias))
+			addr := fmt.Sprintf("127.%d.%d.%d:%d", hash[0], hash[1], hash[2], 10000+int(hash[3])*64+int(hash[4])%64)
+			if owner := owners[addr]; owner != "" && owner != alias {
+				return nil, "", ErrIngressConfiguration
+			}
+			s := servers[alias]
+			if len(s.Listen) == 0 {
+				s = caddyServer{Listen: []string{addr}, AutomaticHTTPS: &caddyAutomaticHTTPS{Disable: true}, Protocols: []string{"h1"}, ReadHeaderTimeout: "10s", IdleTimeout: "5m", MaxHeaderBytes: 65536}
+			}
+			if !hasMetricHost(s, public.Match[0].Host[0]) {
+				s.Routes = append(s.Routes, caddyRoute{Match: public.Match, Terminal: true, Handle: []caddyHandler{{Handler: "reverse_proxy", Trusted: []string{"127.0.0.0/8"}, Upstreams: []caddyUpstream{up}, StreamCloseDelay: "5m"}}})
+			}
+			owners[addr] = alias
+			servers[alias] = s
+			public.Handle[0].Upstreams[j].Dial = addr
+		}
 	}
 	value, err := json.Marshal(document)
 	if err != nil || len(value) > maximumCaddyConfig {
@@ -329,6 +382,15 @@ func buildCaddyConfig(adminSocket string, command agentprotocol.IngressCommand) 
 func caddyProbeToken(configDigest, routeID string) string {
 	digest := sha256.Sum256([]byte(configDigest + "\x00" + routeID))
 	return hex.EncodeToString(digest[:16])
+}
+
+func hasMetricHost(s caddyServer, host string) bool {
+	for _, route := range s.Routes {
+		if route.Match[0].Host[0] == host {
+			return true
+		}
+	}
+	return false
 }
 
 type caddyConfig struct {
@@ -357,6 +419,8 @@ type caddyApps struct {
 }
 
 type caddyHTTPApp struct {
+	// Caddy discovers allowed host labels before processing per-server settings.
+	Metrics     caddyMetrics           `json:"metrics"`
 	HTTPPort    int                    `json:"http_port"`
 	HTTPSPort   int                    `json:"https_port,omitempty"`
 	GracePeriod string                 `json:"grace_period"`
@@ -374,8 +438,13 @@ type caddyServer struct {
 	StrictSNIHost     *bool                `json:"strict_sni_host,omitempty"`
 }
 
+type caddyMetrics struct {
+	PerHost bool `json:"per_host"`
+}
+
 type caddyAutomaticHTTPS struct {
-	Skip []string `json:"skip,omitempty"`
+	Disable bool     `json:"disable,omitempty"`
+	Skip    []string `json:"skip,omitempty"`
 }
 
 type caddyRoute struct {
@@ -385,11 +454,14 @@ type caddyRoute struct {
 }
 
 type caddyMatcher struct {
-	Host   []string            `json:"host"`
+	Host   []string            `json:"host,omitempty"`
+	Path   []string            `json:"path,omitempty"`
 	Header map[string][]string `json:"header,omitempty"`
 }
 
 type caddyHandler struct {
+	Trusted          []string        `json:"trusted_proxies,omitempty"`
+	LoadBalancing    *caddyBalancing `json:"load_balancing,omitempty"`
 	Handler          string          `json:"handler"`
 	Upstreams        []caddyUpstream `json:"upstreams,omitempty"`
 	StreamCloseDelay string          `json:"stream_close_delay,omitempty"`

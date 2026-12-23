@@ -1,14 +1,18 @@
 # MongoDB 运行基线
 
-OwnDock 使用官方 MongoDB Go Driver v2.8.0。开发和 CI 的服务端基线固定为 MongoDB 8.3.7，测试镜像为：
+OwnDock 使用官方 MongoDB Go Driver v2.8.0。开发和 CI 的服务端基线固定为 MongoDB 8.3.13，测试镜像为：
 
 ```text
-mongo:8.3.7-noble@sha256:8444a416f2fc991f15064df9f6ea31ee02877607a70fd352ea998e6dbb5714b3
+mongo:8.3.13-noble@sha256:8b4c6e2dc240ee37161808e3fedd0de3f128b38ec7d371a572a83d0bde0983ab
 ```
 
 禁止使用 `mongo:latest`、`mongo:8` 或 `mongo:8.3` 等浮动 tag。版本升级必须同时更新镜像 digest、集成测试和发布说明。
 
-MongoDB 8.3.7 的 Feature Compatibility Version（FCV）固定为 `8.3`。社区版初始化会在 Replica Set 选出 Primary 后幂等执行 `setFeatureCompatibilityVersion`，随后回读并核对精确值；集成测试也会从固定镜像读取同一 FCV。修改 Server 镜像或 FCV 属于独立数据库升级操作，不能依赖新镜像默认值，也不能与普通应用发布隐式绑定。
+MongoDB 8.3.13 的 Feature Compatibility Version（FCV）固定为 `8.3`。社区版初始化会在 Replica Set 选出 Primary 后幂等执行 `setFeatureCompatibilityVersion`，随后回读并核对精确值；集成测试也会从固定镜像读取同一 FCV。修改 Server 镜像或 FCV 属于独立数据库升级操作，不能依赖新镜像默认值，也不能与普通应用发布隐式绑定。
+
+本次从 MongoDB 8.3.7 升至 8.3.13，FCV 保持 8.3。旧二进制在 Docker 内核 7.0.14-linuxkit 上主动退出。新版在相同内核上通过了三节点切换、认证和 TLS 验证。参阅 [MongoDB 8.3 发布说明](https://www.mongodb.com/docs/manual/release-notes/8.3/) 和 [内核兼容性说明](https://www.mongodb.com/docs/v8.3/administration/production-notes/)。
+
+安装前运行 `sh deploy/check-mongodb-kernel.sh "$(docker info --format '{{.KernelVersion}}')"`。预检拒绝 Linux 6.19 至 7.0.13。按实际内核版本字符串判断，7.0.0-14-generic 仍会被拒绝。升级现有数据库前请先备份并在隔离环境验证恢复。不要将 MongoDB 7 的数据卷直接挂载给 8.3。Docker Desktop 验证不代表生产主机认证。
 
 OwnDock 的 BSON 存储契约由自身领域模型决定：资源 `_id` 使用不透明字符串，不使用 MongoDB ObjectID；时间统一按 UTC 解释，并接受 BSON DateTime 的毫秒精度；有符号和无符号计数都落为 BSON int64，因此持久化的 `uint64` 必须不超过 int64 上限，越界由编码器失败关闭；`nil` slice/map 保存为 null，已初始化但为空的 slice/map 保存为空 array/document；只有明确声明 `omitempty` 的可选字段才允许缺失。生产文档禁止 BSON `inline`，嵌套结构必须有显式字段名，避免新增字段静默碰撞。固定镜像集成测试直接核验这些类型、空值和往返行为，架构测试阻止生产模型引入 `inline`。
 
@@ -46,7 +50,7 @@ database:
 - Kratos 停止接收请求后关闭连接池；
 - 业务模块不能直接创建 Client，也不能从 `internal/platform/mongo` 推导业务 schema。
 
-正式资源创建与对应审计事件在同一 MongoDB 事务中提交。Bootstrap 的 Organization、Owner、Session 与审计同样保持原子性。当前 collection 包括 `organizations`、`users`、`user_invitations`、`sessions`、`login_attempts`、`managed_hosts`、`agent_enrollments`、`agent_identities`、`projects`、`project_members`、`product_applications`、`application_routes`、`releases`、`registry_credentials`、`repository_credentials`、`source_repositories`、`build_configurations`、`build_triggers`、`build_trigger_rate_limits`、`build_hooks`、`webhook_deliveries`、`builds`、`artifacts`、`artifact_evidence`、`environments`、`runtime_targets`、`deployments`、`deployment_cutover_sequences`、`runtime_inventory_observations`、`runtime_inventory_chunks`、`runtime_inventory_resources`、`runtime_inventory_heads`、`runtime_inventory_counters`、`runtime_inventory_schedule`、`runtime_inventory_current`、`runtime_inventory_event_hints`、`ingress_rate_limits`、`audit_events` 和 migration 元数据；索引只由版本化 migration 管理。
+正式资源创建与对应审计事件在同一 MongoDB 事务中提交。Bootstrap 的 Organization、Owner、Session 与审计同样保持原子性。当前 collection 包括 `organizations`、`users`、`user_invitations`、`sessions`、`login_attempts`、`managed_hosts`、`agent_enrollments`、`agent_identities`、`projects`、`project_members`、`product_applications`、`application_routes`、`releases`、`registry_credentials`、`repository_credentials`、`source_repositories`、`build_configurations`、`build_triggers`、`build_trigger_rate_limits`、`build_hooks`、`webhook_deliveries`、`builds`、`artifacts`、`artifact_evidence`、`environments`、`runtime_targets`、`deployments`、`deployment_cutover_sequences`、`runtime_inventory_observations`、`runtime_inventory_chunks`、`runtime_inventory_resources`、`runtime_inventory_heads`、`runtime_inventory_counters`、`runtime_inventory_schedule`、`runtime_inventory_current`、`runtime_inventory_event_hints`、`alert_rules`、`alert_incidents`、`alert_worker_leases`、`alert_notification_channels`、`alert_notification_events`、`alert_notification_deliveries`、`diagnostic_jobs`、`log_export_jobs`、`log_export_chunks`、`installation_secrets`、`ingress_rate_limits`、`audit_events` 和 migration 元数据；索引只由版本化 migration 管理。`installation_secrets` 只保存控制面内部使用的安装级随机材料；当前日志和告警游标共享一个 256-bit HMAC 密钥。首次创建依赖 `_id` 唯一约束处理多副本竞态，内容不会通过 API 或日志输出。`alert_worker_leases` 使用固定 `_id` 和过期时间在多 Server 间选出单个 evaluator，30 秒操作 deadline 小于 55 秒租约，旧实例不能无限占用。告警打开/恢复、审计与 `alert_notification_events` Outbox 在同一事务内提交；通知 worker 使用可过期领取租约、逐渠道幂等投递和指数退避，事件及只含安全状态码的投递记录在 90 天后由 TTL 清理。渠道文档只保存 `secret://` 引用、验证时间/操作者和域分离的安装密钥 HMAC 绑定，不保存 Endpoint、HMAC 密钥值或 challenge；Secret 实际值变化会使旧绑定投递失败关闭。`diagnostic_jobs` 只保存已登记 Route 的固定资源身份、结构化 DNS/TCP/TLS/HTTP 结果和安全失败码，不保存响应正文、Header、凭据或底层错误；启动/完成分别与审计原子提交，TTL 在 30 天后清理历史。日志导出任务使用可过期租约跨副本领取，压缩后的脱敏 NDJSON 以最多 1 MiB 的 chunk 保存；任务和 chunk 均在 24 小时后 TTL 清理。创建任务与审计原子提交，下载前重新校验 Project 权限、字节数和 SHA-256，并追加下载审计。
 
 `application_routes` 保存 Project desired state，不保存证书、ACME token、Gateway 配置、应用 Secret 或底层错误。活动 Route 以 Organization + normalized hostname 唯一，并以 Project 内 1～128 的内部 slot 唯一索引在并发创建时严格执行容量上限；slot 不是产品 ID，不通过 API 返回。Project + 创建时间提供稳定有界列表，status + 更新时间同时支持主动调和与退役扫描，Runtime Target + 状态支持资源退役收敛。修改同时匹配 version 与不可变 Application/Environment/Runtime Target 绑定，过期写入稳定冲突。创建/修改与审计事件原子提交；执行面完成前只产生 `pending`，已有成功 Deployment 时由独立 Worker 在 `application_route_host_configs.reconciliation` 冻结稳定 backend 和单调 Host revision，网关 commit 后才原子写入 committed config、`ready` observation 和审计。确定性失败写 `degraded` 与有界 `failure_code`，Agent 离线或响应不确定保留原 transaction 重放。DELETE 先原子保存 `retiring` 与原请求身份；退役 Worker 在 `application_route_host_configs.retirement` 提交不含该 Route 的完整配置，最后以事务写入 `retired`、审计并清除 Host transaction。活动 hostname/slot 只有在网关已提交移除后才可复用。
 
@@ -94,7 +98,9 @@ Evidence Job 从创建时就保存显式 `active` 状态；首发 baseline 为 V
 
 退役收敛使用首发 baseline 的 Organization/Project/Runtime Target/active/时间索引有界扫描 TerminalSession。会话状态转换与逐会话审计原子提交；Runtime Inventory 则在独立事务中分批删除完全可重建的调度、批次和 current 投影。Inventory `Begin` 与 `Complete` 都复核 Target=ready，阻止已领取租约的旧 Worker 在清理后重建视图。
 
-开发期 v1～v52 索引与回填链已经压平为首发 `initial_owndock_schema` v1。它只在空库上直接创建当前全部业务索引；首次正式 Release 之后才追加 OwnDock 自身版本升级 migration。未完成首发 baseline 的空库若发生创建失败，须排查根因并使用新空库重新执行；不会自动接管非空数据库。
+API、构建 Worker、证据 Worker 和管理员恢复工具共用 `internal/platform/migration`。新库从 `initial_owndock_schema` 开始初始化，已有安装按 `defaults.go` 中的版本顺序执行缺失的迁移。已发布的版本号和名称需要保持不变，后续变更应追加新版本。各业务模块的索引定义在 `indexes_*.go`，文件名不影响执行顺序。
+
+初始迁移只接受空库和迁移元数据。首次初始化失败时先排查原因，确认没有业务数据后使用新空库重试。已有业务数据的安装应核对迁移记录和备份，避免重建数据库。
 
 Runtime Inventory 还使用 `runtime_inventory_counters` 为每个 Runtime Target 原子分配单调 generation；多 Server 不使用本机时间判断 observation 新旧。
 

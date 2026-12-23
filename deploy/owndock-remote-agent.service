@@ -1,0 +1,22 @@
+[Unit]
+Description=OwnDock remote agent
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+User=owndock-agent
+Group=owndock-agent
+SupplementaryGroups=docker
+ExecStart=/usr/local/bin/owndock-agent -conf /etc/owndock/agent.yaml
+Restart=always
+RestartSec=10
+NoNewPrivileges=true
+ProtectHome=true
+ProtectSystem=full
+PrivateTmp=true
+MemoryLimit=192M
+CPUQuota=40%
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

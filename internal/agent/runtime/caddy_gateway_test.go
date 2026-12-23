@@ -41,11 +41,16 @@ func TestBuildCaddyConfigIsDeterministicAndConstrained(t *testing.T) {
 	if err := json.Unmarshal(first, &document); err != nil {
 		t.Fatal(err)
 	}
+	httpApp := document["apps"].(map[string]any)["http"].(map[string]any)
+	if metrics, ok := httpApp["metrics"].(map[string]any); !ok || metrics["per_host"] != true || metrics["observe_catchall_hosts"] != nil {
+		t.Fatal("expected app-level metrics for configured hosts only")
+	}
 	encoded := string(first)
 	for _, required := range []string{
 		`"listen":"unix//run/owndock-ingress/admin.sock|0660"`,
 		`"module":"file_system"`, `"root":"/data/caddy"`,
 		`"listen":[":8080",":8443"]`, `"strict_sni_host":true`,
+		`"metrics":{"per_host":true}`, `"listen":[":2019"]`, `"path":["/metrics"]`, `"handler":"metrics"`,
 		`"skip":["route-2.example.com"]`, `"status_code":404`,
 		`"dial":"` + routes[0].BackendAlias + `:8080"`, `"stream_close_delay":"5m"`,
 		`"header":{"X-OwnDock-Route-Probe"`, `"response":{"set":{"X-OwnDock-Route-Probe"`,

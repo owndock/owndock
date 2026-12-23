@@ -1,0 +1,130 @@
+services:
+  server:
+    depends_on:
+      loki:
+        condition: service_healthy
+      prometheus:
+        condition: service_healthy
+      tempo:
+        condition: service_healthy
+    volumes:
+      - ./community.observability.config.yaml:/etc/owndock/config.yaml:ro
+    environment:
+      OWNDOCK_LOGS_RETENTION: ${OWNDOCK_LOGS_RETENTION:-720h}
+      OWNDOCK_METRICS_RETENTION: ${OWNDOCK_METRICS_RETENTION:-720h}
+      OWNDOCK_TRACES_RETENTION: ${OWNDOCK_TRACES_RETENTION:-720h}
+
+  observability-volume-init:
+    image: mongo:8.3.13-noble@sha256:8b4c6e2dc240ee37161808e3fedd0de3f128b38ec7d371a572a83d0bde0983ab
+    restart: "no"
+    user: "0:0"
+    entrypoint:
+      - /bin/sh
+      - -eu
+      - -c
+      - |
+        chown 10001:10001 /var/lib/loki /var/lib/tempo
+        chown 65534:65534 /var/lib/prometheus
+    volumes:
+      - loki-data:/var/lib/loki
+      - prometheus-data:/var/lib/prometheus
+      - tempo-data:/var/lib/tempo
+    network_mode: none
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+    security_opt:
+      - no-new-privileges:true
+
+  loki:
+    image: ${OWNDOCK_LOKI_IMAGE:-docker.io/grafana/loki:3.7.8@sha256:1107dd5274e0ada47e42472b7a7e71f3b2a2fe878878108f3e2f9e51528f0193}
+    restart: unless-stopped
+    depends_on:
+      observability-volume-init:
+        condition: service_completed_successfully
+    command: ["-config.file=/etc/loki/loki.yaml", "-config.expand-env=true"]
+    environment:
+      OWNDOCK_LOGS_RETENTION: ${OWNDOCK_LOGS_RETENTION:-720h}
+    volumes:
+      - ./observability/loki.yaml:/etc/loki/loki.yaml:ro
+      - loki-data:/var/lib/loki
+    networks:
+      - data
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777,noexec,nosuid,nodev
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "/usr/bin/loki", "-config.expand-env=true", "-verify-config", "-config.file=/etc/loki/loki.yaml"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
+  prometheus:
+    image: ${OWNDOCK_PROMETHEUS_IMAGE:-docker.io/prom/prometheus:v3.13.3@sha256:6976aa8a60fec930796ce5772b8d12da7a318a5daa8d40d69c5c7819a05eeed7}
+    restart: unless-stopped
+    depends_on:
+      observability-volume-init:
+        condition: service_completed_successfully
+    command:
+      - --config.file=/etc/prometheus/prometheus.yaml
+      - --storage.tsdb.path=/var/lib/prometheus
+      - --storage.tsdb.retention.time=${OWNDOCK_METRICS_RETENTION:-720h}
+      - --web.enable-otlp-receiver
+      - --web.listen-address=0.0.0.0:9090
+    volumes:
+      - ./observability/prometheus.yaml:/etc/prometheus/prometheus.yaml:ro
+      - prometheus-data:/var/lib/prometheus
+    networks:
+      - data
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777,noexec,nosuid,nodev
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "/bin/promtool", "check", "config", "/etc/prometheus/prometheus.yaml"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
+  tempo:
+    image: ${OWNDOCK_TEMPO_IMAGE:-docker.io/grafana/tempo:2.10.8@sha256:f0561deb1c68ec44d6e6e7e4487f30106c4e5e768642077695b37958b105812a}
+    restart: unless-stopped
+    depends_on:
+      observability-volume-init:
+        condition: service_completed_successfully
+    command: ["-config.file=/etc/tempo/tempo.yaml", "-config.expand-env=true"]
+    environment:
+      OWNDOCK_TRACES_RETENTION: ${OWNDOCK_TRACES_RETENTION:-720h}
+    volumes:
+      - ./observability/tempo.yaml:/etc/tempo/tempo.yaml:ro
+      - tempo-data:/var/lib/tempo
+    networks:
+      - data
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777,noexec,nosuid,nodev
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "/tempo", "-config.expand-env=true", "-config.verify=true", "-config.file=/etc/tempo/tempo.yaml"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  loki-data:
+  prometheus-data:
+  tempo-data:

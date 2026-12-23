@@ -17,6 +17,7 @@ import (
 
 	"github.com/owndock/owndock/internal/modules/deployment/biz"
 	"github.com/owndock/owndock/internal/shared/runtimeaccess"
+	"github.com/owndock/owndock/internal/shared/runtimeidentity"
 	"github.com/owndock/owndock/internal/shared/runtimespec"
 )
 
@@ -232,7 +233,7 @@ func testExecutionPlan() biz.ExecutionPlan {
 		panic(err)
 	}
 	return biz.ExecutionPlan{
-		DeploymentID: "deployment", ProjectID: "project", ApplicationID: "application",
+		DeploymentID: "deployment", OrganizationID: "organization", ProjectID: "project", ReleaseID: "release", ApplicationID: "application",
 		EnvironmentID: "environment", RuntimeTargetID: "target",
 		WorkerID: "worker", FencingToken: 1, CutoverSequence: 1,
 		ImageDigest:      "registry.example.com/team/api@sha256:" + strings.Repeat("a", 64),
@@ -254,7 +255,10 @@ func TestDockerGatewayPreparesAndDeploysIdempotently(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !probe.pulled || !probe.created || !probe.started ||
-		probe.createdLabels[deploymentLabel] != plan.DeploymentID {
+		probe.createdLabels[deploymentLabel] != plan.DeploymentID ||
+		probe.createdLabels[runtimeidentity.OrganizationIDLabel] != plan.OrganizationID ||
+		probe.createdLabels[runtimeidentity.ReleaseIDLabel] != plan.ReleaseID ||
+		probe.createdLabels[runtimeidentity.RuntimeTargetIDLabel] != plan.RuntimeTargetID {
 		t.Fatalf("probe = %+v", probe)
 	}
 

@@ -9,7 +9,7 @@ import (
 
 func TestBuiltInTemplateCatalogReturnsDetachedValidatedPresets(t *testing.T) {
 	catalog := NewBuiltInTemplateCatalog()
-	items, err := catalog.ListTemplates(t.Context())
+	items, err := catalog.ListTemplates(t.Context(), "organization")
 	if err != nil || len(items) != 2 {
 		t.Fatalf("templates = %+v, error = %v", items, err)
 	}
@@ -19,11 +19,11 @@ func TestBuiltInTemplateCatalogReturnsDetachedValidatedPresets(t *testing.T) {
 		}
 	}
 	items[0].Preset.RuntimeSpec.Ports[0].ContainerPort = 9090
-	item, err := catalog.GetTemplate(t.Context(), "http-service")
+	item, err := catalog.GetTemplate(t.Context(), "organization", "http-service")
 	if err != nil || item.Preset.RuntimeSpec.Ports[0].ContainerPort != 8080 {
 		t.Fatalf("detached template = %+v, error = %v", item, err)
 	}
-	if _, err := catalog.GetTemplate(t.Context(), "missing"); !errors.Is(err, biz.ErrNotFound) {
+	if _, err := catalog.GetTemplate(t.Context(), "organization", "missing"); !errors.Is(err, biz.ErrNotFound) {
 		t.Fatalf("missing template error = %v", err)
 	}
 }

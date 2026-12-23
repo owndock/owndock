@@ -2,57 +2,19 @@ package data
 
 import (
 	"context"
-	"encoding/base64"
-	"regexp"
-	"sort"
 	"strings"
-	"unicode"
 
 	buildkitclient "github.com/moby/buildkit/client"
 	"github.com/owndock/owndock/internal/modules/build/biz"
+	"github.com/owndock/owndock/internal/shared/logredaction"
 )
 
 const maximumBufferedBuildLogLine = 64 * 1024
 
-var (
-	buildLogAuthorization = regexp.MustCompile(`(?i)(authorization\s*[:=]\s*)(?:bearer|basic)?\s*[^\s]+`)
-	buildLogAssignment    = regexp.MustCompile(`(?i)((?:password|passwd|token|secret|api[_-]?key)\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s]+)`)
-	buildLogQuerySecret   = regexp.MustCompile(`(?i)([?&](?:password|passwd|token|secret|api[_-]?key)=)[^&\s]+`)
-	buildLogURLUserInfo   = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)[^/@\s]+@`)
-)
-
-type buildLogRedactor struct{ known []string }
+type buildLogRedactor = logredaction.Redactor
 
 func newBuildLogRedactor(username string, secret []byte) buildLogRedactor {
-	known := make([]string, 0, 3)
-	if value := string(secret); value != "" {
-		known = append(known, value)
-		if username != "" {
-			known = append(known, username+":"+value,
-				base64.StdEncoding.EncodeToString([]byte(username+":"+value)))
-		}
-	}
-	sort.Slice(known, func(i, j int) bool { return len(known[i]) > len(known[j]) })
-	return buildLogRedactor{known: known}
-}
-
-func (r buildLogRedactor) Redact(value string) string {
-	value = strings.ToValidUTF8(value, "�")
-	for _, secret := range r.known {
-		value = strings.ReplaceAll(value, secret, "[REDACTED]")
-	}
-	value = buildLogURLUserInfo.ReplaceAllString(value, `${1}[REDACTED]@`)
-	value = buildLogQuerySecret.ReplaceAllString(value, `${1}[REDACTED]`)
-	value = buildLogAuthorization.ReplaceAllString(value, `${1}[REDACTED]`)
-	value = buildLogAssignment.ReplaceAllString(value, `${1}[REDACTED]`)
-	var builder strings.Builder
-	builder.Grow(len(value))
-	for _, character := range value {
-		if character == '\t' || !unicode.IsControl(character) {
-			builder.WriteRune(character)
-		}
-	}
-	return strings.TrimSpace(builder.String())
+	return logredaction.New(username, secret)
 }
 
 type buildKitStatusLogger struct {

@@ -4,6 +4,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -124,5 +126,30 @@ func TestEnvironmentSecretResolverDoesNotResolvePerOperationSecretForAgent(t *te
 	credential, err := resolver.ResolveCredential(t.Context(), connection)
 	if err != nil || credential.DirectDocker != nil || lookups != 0 {
 		t.Fatalf("credential = %+v, lookups = %d, error = %v", credential, lookups, err)
+	}
+}
+
+func TestAgentRegistryFile(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("OWNDOCK_CREDENTIAL_DIR", dir)
+	const name = "OWNDOCK_REGISTRY_QA_PASSWORD"
+	t.Setenv(name, "stale")
+	resolver := NewEnvironmentSecretResolver()
+	read := func() ([]byte, error) {
+		return resolver.ResolveRegistryAuthorization(t.Context(), "registry.example.org", "qa", "secret://qa")
+	}
+	if _, err := read(); !errors.Is(err, ErrCredentialUnavailable) {
+		t.Fatal("unexpected fallback", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, name), []byte("fresh"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := base64.URLEncoding.DecodeString(string(raw))
+	if err != nil || !strings.Contains(string(v), "fresh") {
+		t.Fatal("missing password", err)
 	}
 }

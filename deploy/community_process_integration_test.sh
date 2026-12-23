@@ -47,6 +47,9 @@ done
 docker compose version >/dev/null
 
 script_directory=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+# Fail before creating volumes when the pinned MongoDB cannot start.
+kernel=$(docker info --format '{{.KernelVersion}}')
+sh "$script_directory/check-mongodb-kernel.sh" "$kernel"
 compose_file=$script_directory/community.compose.yaml
 temporary_root=$(CDPATH= cd -- "${TMPDIR:-/tmp}" && pwd -P)
 test_directory=$(mktemp -d "$temporary_root/owndock-community.XXXXXX")
@@ -71,7 +74,15 @@ export OWNDOCK_BOOTSTRAP_TOKEN_PATH=$secret_directory/owndock-bootstrap-token
 export OWNDOCK_MONGODB_URI_PATH=$secret_directory/owndock-mongodb-uri
 export OWNDOCK_MONGODB_TOOLS_CONFIG_PATH=$secret_directory/owndock-mongodb-tools.yaml
 
+peer_id=
+proxy_id=
 cleanup() {
+  if [ -n "$proxy_id" ]; then
+    docker rm --force --volumes "$proxy_id" >/dev/null 2>&1 || true
+  fi
+  if [ -n "$peer_id" ]; then
+    docker rm --force --volumes "$peer_id" >/dev/null 2>&1 || true
+  fi
   docker compose -f "$compose_file" down --volumes --remove-orphans >/dev/null 2>&1 || true
   rm -rf "$test_directory"
 }
@@ -191,6 +202,83 @@ status=$(curl --silent --show-error --output "$test_directory/upgraded-login-res
   "http://127.0.0.1:$OWNDOCK_HTTP_PORT/api/v1/auth/login")
 test "$status" = 200
 
+# The peer shares the database and session store, with a separate loopback port.
+# Keep the bearer token out of command arguments and diagnostic logs.
+session_header=$test_directory/session-header
+write_session_header() {
+  sed -n 's/.*"access_token" *: *"\([^"]*\)".*/Authorization: Bearer \1/p' "$1" > "$session_header"
+  test -s "$session_header"
+}
+write_session_header "$test_directory/upgraded-login-response.json"
+peer_id=$(docker compose -f "$compose_file" run -d --no-deps -p 127.0.0.1::8000 server)
+peer_port=$(docker port "$peer_id" 8000/tcp | sed -n 's/^127\.0\.0\.1://p')
+test -n "$peer_port"
+peer_url=http://127.0.0.1:$peer_port
+attempt=0
+while ! curl -fs --max-time 4 "$peer_url/readyz" >/dev/null; do
+  attempt=$((attempt + 1))
+  [ "$attempt" -lt 30 ] || { echo "API peer did not become ready" >&2; exit 1; }
+  sleep 1
+done
+curl -fsS --header "@$session_header" "$peer_url/api/v1/auth/me" >/dev/null
+main_id=$(docker compose -f "$compose_file" ps -q server)
+test -n "$main_id" && test "$main_id" != "$peer_id"
+if [ "${OWNDOCK_TEST_FAILOVER_PROXY:-}" = 1 ]; then
+  ingress_ip() {
+    docker inspect --format "{{(index .NetworkSettings.Networks \"${project}_ingress\").IPAddress}}" "$1"
+  }
+  primary=$(ingress_ip "$main_id")
+  secondary=$(ingress_ip "$peer_id")
+  test -n "$primary" && test -n "$secondary" && test "$primary" != "$secondary"
+  cat > "$test_directory/Caddyfile" <<EOF
+:8080 {
+  reverse_proxy $primary:8000 $secondary:8000 {
+    lb_policy first
+    health_uri /readyz
+    health_interval 1s
+    health_timeout 1s
+    fail_duration 10s
+    lb_try_duration 3s
+    lb_retry_match {
+      method GET HEAD
+    }
+    header_down X-Test-Upstream {upstream_hostport}
+  }
+}
+EOF
+  proxy_id=$(docker run -d --network "${project}_ingress" -p 127.0.0.1::8080 \
+    -v "$test_directory/Caddyfile:/etc/caddy/Caddyfile:ro" \
+    docker.io/library/caddy:2.11.4-alpine@sha256:6aeddd44c3078b0f9a35206472a11420648a79c184603ef95957d0a20044cb2b)
+  proxy_port=$(docker port "$proxy_id" 8080/tcp | sed -n 's/^127\.0\.0\.1://p')
+  test -n "$proxy_port"
+  peer_url=http://127.0.0.1:$proxy_port
+  check_upstream() {
+    curl --noproxy '*' -fsS --retry 5 --retry-connrefused --retry-delay 1 --max-time 5 \
+      --header "@$session_header" -D "$test_directory/headers" -o /dev/null "$peer_url/api/v1/auth/me"
+    grep -Fiq "X-Test-Upstream: $1:8000" "$test_directory/headers"
+  }
+  check_upstream "$primary"
+fi
+docker stop --signal SIGKILL "$main_id" >/dev/null
+if [ -n "$proxy_id" ]; then
+  check_upstream "$secondary"
+  echo "same gateway routed the authenticated session to the surviving peer"
+fi
+test "$(docker inspect --format '{{.State.Running}}' "$main_id")" = false
+status=$(curl -sS -o "$test_directory/new-project" -w '%{http_code}' --header "@$session_header" \
+  --header 'Content-Type: application/json' --data '{"name":"Recovery marker"}' "$peer_url/api/v1/projects")
+test "$status" = 201
+marker=$(sed -n 's/.*"id" *: *"\([^"]*\)".*/\1/p' "$test_directory/new-project")
+test -n "$marker"
+if [ -n "$proxy_id" ]; then
+  docker rm --force --volumes "$proxy_id" >/dev/null
+  proxy_id=
+fi
+docker logs "$peer_id" >>"$compose_log" 2>&1
+docker rm --force --volumes "$peer_id" >/dev/null
+peer_id=
+echo "peer accepted original session and committed project after server termination"
+
 recreate_server "$baseline_image" "$baseline_version"
 status=$(curl --silent --show-error --output "$test_directory/rollback-login-response.json" --write-out '%{http_code}' \
   --request POST --header 'Content-Type: application/json' --data-binary "@$login_body" \
@@ -206,6 +294,15 @@ if ! sh "$script_directory/backup-community.sh" "$archive" \
 fi
 test -s "$archive"
 test -s "$archive.sha256"
+if [ "${OWNDOCK_TEST_OFFSITE:-}" = 1 ]; then
+  sh "$script_directory/offsite-community.sh" push "$archive" > "$test_directory/snapshot.json"
+  snapshot=$(sed -n 's/.*"snapshot_id" *: *"\([0-9a-f]*\)".*/\1/p' "$test_directory/snapshot.json")
+  test -n "$snapshot"
+  sh "$script_directory/offsite-community.sh" fetch "$snapshot" community.archive.gz "$test_directory/retrieved"
+  cmp "$archive" "$test_directory/retrieved/community.archive.gz"
+  archive=$test_directory/retrieved/community.archive.gz
+  echo "encrypted snapshot retrieved and verified"
+fi
 append_compose_logs
 
 docker compose -f "$compose_file" down --volumes --remove-orphans >/dev/null
@@ -238,6 +335,12 @@ status=$(curl --silent --show-error --output "$test_directory/restored-login-res
   --request POST --header 'Content-Type: application/json' --data-binary "@$login_body" \
   "http://127.0.0.1:$OWNDOCK_HTTP_PORT/api/v1/auth/login")
 test "$status" = 200
+
+write_session_header "$test_directory/restored-login-response.json"
+curl -fsS --header "@$session_header" "http://127.0.0.1:$OWNDOCK_HTTP_PORT/api/v1/projects" > "$test_directory/projects"
+grep -Fq "$marker" "$test_directory/projects"
+grep -Fq 'Recovery marker' "$test_directory/projects"
+echo "restored project identity and name verified"
 
 append_compose_logs
 for secret_file in \

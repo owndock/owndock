@@ -68,7 +68,9 @@ func TestProvisionExchangesTokenAndCommitsValidatedFiles(t *testing.T) {
 		config.Control.ManagedHostID != result.ManagedHostID ||
 		config.Control.IdentityID != result.IdentityID ||
 		config.Control.InstanceID != result.InstanceID ||
-		config.HostTerminal.Enabled || len(config.Control.Capabilities) != 13 {
+		config.HostTerminal.Enabled || !config.TelemetryDockerProxy.Enabled ||
+		!config.LogCollection.Enabled ||
+		len(config.Control.Capabilities) != 13 {
 		t.Fatalf("config = %+v", config)
 	}
 	assertMode(t, paths.Config, 0o640)

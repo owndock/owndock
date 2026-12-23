@@ -1,0 +1,35 @@
+database:
+  mongo:
+    enabled: true
+    uri_env: ""
+    uri_file: /tls/uri
+    database: owndock
+product:
+  enabled: true
+runtime:
+  build_worker:
+    enabled: true
+    workspace_root: /var/lib/owndock/builds
+    require_workspace_hard_quota: true
+    workspace_hard_quota_bytes: 536870912
+    max_workspace_bytes: 419430400
+    buildkit_endpoint: tcp://buildkit:1234
+    buildkit_server_name: buildkit
+    buildkit_ca_cert_file: /tls/ca.pem
+    buildkit_client_cert_file: /tls/worker-cert.pem
+    buildkit_client_key_file: /tls/worker-key.pem
+    build_egress_proxy_url: http://build-egress-gateway:3128
+    metrics_address: 0.0.0.0:9091
+  build_egress_gateway:
+    enabled: true
+    address: 0.0.0.0:3128
+    allowed_destinations:
+      - authority: docker.io:443
+      - authority: registry-1.docker.io:443
+      - authority: auth.docker.io:443
+      - authority: production.cloudflare.docker.com:443
+      - authority: ghcr.io:443
+      - authority: pkg-containers.githubusercontent.com:443
+server:
+  http:
+    address: 127.0.0.1:8000

@@ -1,0 +1,43 @@
+{
+	auto_https off
+	admin off
+}
+
+# TLS is terminated inside the least-privilege edge. The host publishes this
+# private container port as 443, so Caddy never needs to bind a privileged
+# port. Certificate acquisition and renewal remain installation-owned.
+:5443 {
+	tls /run/owndock-registry-tls/tls.crt /run/owndock-registry-tls/tls.key {
+		protocols tls1.2 tls1.3
+	}
+
+	@expected_host host {$OWNDOCK_REGISTRY_DOMAIN}
+	handle @expected_host {
+		@token path /api/v1/registry/token
+		handle @token {
+			reverse_proxy {$OWNDOCK_REGISTRY_API_UPSTREAM:server:8000}
+		}
+
+		@registry path /v2/ /v2/*
+		handle @registry {
+			reverse_proxy registry:5000
+		}
+
+		respond 404
+	}
+
+	respond 421
+}
+
+# Distribution reaches this listener only through the private Compose network.
+# It is intentionally absent from the service's published ports.
+:5002 {
+	@events path /api/v1/registry/events
+	handle @events {
+		reverse_proxy {$OWNDOCK_REGISTRY_API_UPSTREAM:server:8000} {
+			header_up Authorization "Bearer {$OWNDOCK_REGISTRY_EVENT_TOKEN}"
+		}
+	}
+
+	respond 404
+}

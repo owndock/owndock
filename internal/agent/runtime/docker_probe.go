@@ -29,6 +29,8 @@ type dockerProbeEngine interface {
 type dockerProbeEngineFactory func(string) (dockerProbeEngine, error)
 
 type DockerExecutor struct {
+	transfers  transferPool
+	scaling    cpuScaling
 	mu         sync.Mutex
 	terminalMu sync.Mutex
 
@@ -46,6 +48,7 @@ type DockerExecutor struct {
 	inventorySnapshots  map[string]*inventorySnapshot
 	activeTerminals     map[string]struct{}
 	ingress             *IngressExecutor
+	diagnoseRoute       func(context.Context, agentprotocol.RouteDiagnosticCommand) agentprotocol.RouteDiagnosticResult
 }
 
 // WithTerminalExecutionStore enables crash recovery for fixed-shell Docker
@@ -100,6 +103,7 @@ func NewDockerExecutor(
 		pending:             make(map[string]*pendingProbeExecution),
 		inventorySnapshots:  make(map[string]*inventorySnapshot),
 		activeTerminals:     make(map[string]struct{}),
+		diagnoseRoute:       runRouteDiagnostic,
 	}, nil
 }
 
@@ -110,7 +114,7 @@ func (e *DockerExecutor) Execute(
 	if err := command.Validate(); err != nil {
 		return agentprotocol.AgentCommandResult{}, err
 	}
-	if command.Kind.DurableResult() {
+	if command.Kind.DurableResult() && (command.Control == nil || command.Control.Task == nil) {
 		if result, exists, err := e.cache.Lookup(command); err != nil || exists {
 			return result, err
 		}
@@ -168,6 +172,21 @@ func (e *DockerExecutor) execute(
 		agentprotocol.AgentCommandIngressCommit,
 		agentprotocol.AgentCommandIngressAbort:
 		result, executeError = e.executeIngress(commandContext, command)
+	case agentprotocol.AgentCommandContainerControl:
+		result.Status = agentprotocol.AgentCommandSucceeded
+		if !e.controlContainer(commandContext, *command.Control, &result) {
+			result.Status = agentprotocol.AgentCommandFailed
+			result.ErrorCode = "container_control_failed"
+		}
+	case agentprotocol.AgentCommandDiagnosticRoute:
+		if e.diagnoseRoute == nil {
+			result = agentprotocol.AgentCommandResult{CommandID: command.ID,
+				Status: agentprotocol.AgentCommandFailed, ErrorCode: "diagnostic_unavailable"}
+			break
+		}
+		diagnostic := e.diagnoseRoute(commandContext, *command.Diagnostic)
+		result = agentprotocol.AgentCommandResult{CommandID: command.ID,
+			Status: agentprotocol.AgentCommandSucceeded, Diagnostic: &diagnostic}
 	default:
 		return agentprotocol.AgentCommandResult{},
 			agentprotocol.ErrCommandInvalid
@@ -348,7 +367,7 @@ func (e *DockerExecutor) store(
 	command agentprotocol.AgentCommand,
 	result agentprotocol.AgentCommandResult,
 ) error {
-	if !command.Kind.DurableResult() {
+	if !command.Kind.DurableResult() || (command.Control != nil && command.Control.Task != nil) {
 		return nil
 	}
 	if err := e.cache.Store(command, result); err != nil {

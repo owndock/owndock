@@ -5,7 +5,9 @@ server:
     shutdown_timeout: 15s
     # Exact origins for the separate browser frontend. Empty means same-origin
     # only. Use HTTPS outside loopback development; wildcards are rejected.
-    cors_allowed_origins: []
+    cors_allowed_origins:
+      - http://127.0.0.1:5173
+      - http://localhost:5173
   agent:
     enabled: false
     address: 0.0.0.0:8443
@@ -25,6 +27,32 @@ observability:
     endpoint: localhost:4318
     insecure: true
     sample_ratio: 1
+  traces:
+    enabled: false
+    # Tempo query origin only. OwnDock constructs bounded TraceQL and assigns
+    # X-Scope-OrgID; browsers never receive direct Tempo access.
+    endpoint: http://127.0.0.1:3200
+    query_timeout: 10s
+    retention: 720h
+  logs:
+    enabled: false
+    # Loki origin only. OwnDock constructs LogQL and assigns X-Scope-OrgID;
+    # browsers and applications never receive direct Loki access.
+    endpoint: http://127.0.0.1:3100
+    query_timeout: 10s
+    retention: 720h
+  metrics:
+    enabled: false
+    # Prometheus origin only. OwnDock constructs bounded, tenant-scoped PromQL;
+    # browsers and applications never receive direct Prometheus access.
+    endpoint: http://127.0.0.1:9090
+    query_timeout: 10s
+    retention: 720h
+  grafana:
+    enabled: false
+    # Optional administrator-only destination for advanced analysis. Protect
+    # Grafana with SSO/IAP; OwnDock never appends tokens or provider queries.
+    external_url: https://grafana.example.com/explore
 
 product:
   enabled: false
@@ -51,6 +79,19 @@ product:
   vulnerability_rescan_retry_interval: 6h
   vulnerability_rescan_operation_timeout: 30s
   vulnerability_rescan_candidate_limit: 100
+  # Optional first-party OCI Registry data plane. OwnDock issues short-lived,
+  # Project-scoped push/pull credentials; Distribution stores image blobs.
+  internal_registry:
+    enabled: false
+    public_url: ""
+    service: ""
+    issuer: ""
+    signing_certificate_file: ""
+    signing_private_key_file: ""
+    # Shared only by Distribution and the API callback receiver.
+    notification_token_file: ""
+    credential_ttl: 15m
+    token_ttl: 5m
 
 runtime:
   build_worker:
@@ -152,6 +193,7 @@ security:
   session_ttl: 24h
   max_active_sessions: 10
   user_invitation_ttl: 24h
+  password_reset_ttl: 30m
   login_attempt_limit: 5
   login_attempt_window: 15m
   ingress_source_limit: 600
@@ -160,6 +202,16 @@ security:
   # X-Forwarded-For is trusted only when the direct peer matches one of these
   # canonical CIDRs. Keep empty for direct deployments.
   trusted_proxy_cidrs: []
+  # Optional enterprise OIDC login. Users must already exist in OwnDock; the
+  # first successful login binds the verified issuer subject to that user.
+  oidc:
+    enabled: false
+    provider_name: ""
+    issuer: ""
+    client_id: ""
+    client_secret_file: ""
+    redirect_url: ""
+    web_login_url: ""
   agent_pki:
     enabled: false
     ca_certificate_env: OWNDOCK_AGENT_CA_CERT_PEM

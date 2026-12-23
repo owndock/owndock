@@ -1,0 +1,29 @@
+# Production-oriented storage override for a fresh OwnDock observability
+# deployment. Apply after community.compose.yaml and observability.compose.yaml.
+# It is not an in-place migration for an existing filesystem-backed tenant.
+services:
+  loki:
+    command:
+      - -config.file=/etc/loki/loki.yaml
+      - -config.expand-env=true
+    environment:
+      AWS_EC2_METADATA_DISABLED: ${OWNDOCK_AWS_EC2_METADATA_DISABLED:-false}
+      OWNDOCK_LOKI_S3_BUCKET: ${OWNDOCK_LOKI_S3_BUCKET:?set the dedicated Loki S3 bucket}
+      OWNDOCK_S3_ENDPOINT: ${OWNDOCK_S3_ENDPOINT:?set the TLS S3 API endpoint without a scheme}
+      OWNDOCK_S3_REGION: ${OWNDOCK_S3_REGION:?set the S3 signing region}
+      OWNDOCK_S3_FORCE_PATH_STYLE: ${OWNDOCK_S3_FORCE_PATH_STYLE:-false}
+    volumes:
+      - ./observability/loki-s3.yaml:/etc/loki/loki.yaml:ro
+
+  tempo:
+    command:
+      - -config.file=/etc/tempo/tempo.yaml
+      - -config.expand-env=true
+    environment:
+      AWS_EC2_METADATA_DISABLED: ${OWNDOCK_AWS_EC2_METADATA_DISABLED:-false}
+      OWNDOCK_TEMPO_S3_BUCKET: ${OWNDOCK_TEMPO_S3_BUCKET:?set the dedicated Tempo S3 bucket}
+      OWNDOCK_S3_ENDPOINT: ${OWNDOCK_S3_ENDPOINT:?set the TLS S3 API endpoint without a scheme}
+      OWNDOCK_S3_REGION: ${OWNDOCK_S3_REGION:?set the S3 signing region}
+      OWNDOCK_S3_FORCE_PATH_STYLE: ${OWNDOCK_S3_FORCE_PATH_STYLE:-false}
+    volumes:
+      - ./observability/tempo-s3.yaml:/etc/tempo/tempo.yaml:ro

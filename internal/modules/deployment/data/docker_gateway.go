@@ -392,12 +392,15 @@ func dockerCreateOptions(plan biz.ExecutionPlan, name string) mobyclient.Contain
 	config := &container.Config{
 		Env: plan.Environment, ExposedPorts: exposedPorts,
 		Labels: map[string]string{
-			deploymentLabel:                    plan.DeploymentID,
-			fencingLabel:                       strconv.FormatUint(plan.FencingToken, 10),
-			cutoverSequenceLabel:               strconv.FormatUint(plan.CutoverSequence, 10),
-			runtimeidentity.ProjectIDLabel:     plan.ProjectID,
-			runtimeidentity.ApplicationIDLabel: plan.ApplicationID,
-			runtimeidentity.EnvironmentIDLabel: plan.EnvironmentID,
+			deploymentLabel:                      plan.DeploymentID,
+			fencingLabel:                         strconv.FormatUint(plan.FencingToken, 10),
+			cutoverSequenceLabel:                 strconv.FormatUint(plan.CutoverSequence, 10),
+			runtimeidentity.OrganizationIDLabel:  plan.OrganizationID,
+			runtimeidentity.ProjectIDLabel:       plan.ProjectID,
+			runtimeidentity.ApplicationIDLabel:   plan.ApplicationID,
+			runtimeidentity.EnvironmentIDLabel:   plan.EnvironmentID,
+			runtimeidentity.ReleaseIDLabel:       plan.ReleaseID,
+			runtimeidentity.RuntimeTargetIDLabel: plan.RuntimeTargetID,
 		},
 	}
 	if health := plan.RuntimeSpec.HealthCheck; health != nil {

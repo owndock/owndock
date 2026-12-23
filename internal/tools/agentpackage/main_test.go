@@ -26,6 +26,9 @@ func TestBuildPackageIsDeterministicAndSelfVerifying(t *testing.T) {
 		"owndock-ingress.compose.yaml":   {value: "services: {}", mode: 0o640},
 		"owndock-ingress-bootstrap.json": {value: "{}", mode: 0o640},
 		"owndock-ingress-image.json":     {value: "{}", mode: 0o644},
+		"owndock-collector.compose.yaml": {value: "services: {}", mode: 0o640},
+		"owndock-collector.yaml":         {value: "receivers: {}", mode: 0o640},
+		"observability-images.lock.yaml": {value: "schema: test", mode: 0o644},
 		"agent.yaml":                     {value: "control: {}", mode: 0o640},
 	}
 	for name, file := range files {
@@ -34,21 +37,31 @@ func TestBuildPackageIsDeterministicAndSelfVerifying(t *testing.T) {
 		}
 	}
 	base := packageConfig{
-		Binary:           filepath.Join(directory, "owndock-agent"),
-		Manager:          filepath.Join(directory, "owndock-agentctl"),
-		ServiceUnit:      filepath.Join(directory, "owndock-agent.service"),
-		IngressUnit:      filepath.Join(directory, "owndock-ingress.service"),
-		IngressCompose:   filepath.Join(directory, "owndock-ingress.compose.yaml"),
-		IngressBootstrap: filepath.Join(directory, "owndock-ingress-bootstrap.json"),
-		IngressImageLock: filepath.Join(directory, "owndock-ingress-image.json"),
-		ConfigExample:    filepath.Join(directory, "agent.yaml"),
-		Version:          "1.2.3", GOOS: "linux", GOARCH: "amd64",
+		Binary:                 filepath.Join(directory, "owndock-agent"),
+		Manager:                filepath.Join(directory, "owndock-agentctl"),
+		ServiceUnit:            filepath.Join(directory, "owndock-agent.service"),
+		IngressUnit:            filepath.Join(directory, "owndock-ingress.service"),
+		IngressCompose:         filepath.Join(directory, "owndock-ingress.compose.yaml"),
+		IngressBootstrap:       filepath.Join(directory, "owndock-ingress-bootstrap.json"),
+		IngressImageLock:       filepath.Join(directory, "owndock-ingress-image.json"),
+		CollectorCompose:       filepath.Join(directory, "owndock-collector.compose.yaml"),
+		CollectorConfig:        filepath.Join(directory, "owndock-collector.yaml"),
+		ObservabilityImageLock: filepath.Join(directory, "observability-images.lock.yaml"),
+		ConfigExample:          filepath.Join(directory, "agent.yaml"),
+		Version:                "1.2.3", GOOS: "linux", GOARCH: "amd64",
 	}
 	first := base
 	first.OutputDir = filepath.Join(directory, "first")
 	firstArchive, firstChecksum, err := buildPackage(first)
 	if err != nil {
 		t.Fatal(err)
+	}
+	repeatedArchive, repeatedChecksum, err := buildPackage(first)
+	if err != nil {
+		t.Fatalf("repeat deterministic package in the same output directory: %v", err)
+	}
+	if repeatedArchive != firstArchive || repeatedChecksum != firstChecksum {
+		t.Fatalf("repeated outputs = %q, %q; want %q, %q", repeatedArchive, repeatedChecksum, firstArchive, firstChecksum)
 	}
 	second := base
 	second.OutputDir = filepath.Join(directory, "second")
@@ -82,10 +95,13 @@ func TestBuildPackageIsDeterministicAndSelfVerifying(t *testing.T) {
 		"owndock-agent_1.2.3_linux_amd64/INSTALL.md",
 		"owndock-agent_1.2.3_linux_amd64/VERSION",
 		"owndock-agent_1.2.3_linux_amd64/agent.yaml.example",
+		"owndock-agent_1.2.3_linux_amd64/observability-images.lock.yaml",
 		"owndock-agent_1.2.3_linux_amd64/owndock-agent",
 		"owndock-agent_1.2.3_linux_amd64/owndock-agent.service",
 		"owndock-agent_1.2.3_linux_amd64/owndock-agent.sha256",
 		"owndock-agent_1.2.3_linux_amd64/owndock-agentctl",
+		"owndock-agent_1.2.3_linux_amd64/owndock-collector.compose.yaml",
+		"owndock-agent_1.2.3_linux_amd64/owndock-collector.yaml",
 		"owndock-agent_1.2.3_linux_amd64/owndock-ingress-bootstrap.json",
 		"owndock-agent_1.2.3_linux_amd64/owndock-ingress-image.json",
 		"owndock-agent_1.2.3_linux_amd64/owndock-ingress.compose.yaml",
@@ -110,6 +126,10 @@ func TestBuildPackageRejectsUnsafeInputs(t *testing.T) {
 	if _, _, err := buildPackage(config); err == nil {
 		t.Fatal("unsafe version was accepted")
 	}
+	config = packageConfig{Version: "1.0.0-01", GOOS: "linux", GOARCH: "amd64"}
+	if _, _, err := buildPackage(config); err == nil {
+		t.Fatal("non-SemVer numeric prerelease was accepted")
+	}
 	config = packageConfig{Version: "1.0.0", GOOS: "linux", GOARCH: "386", OutputDir: t.TempDir()}
 	if _, _, err := buildPackage(config); err == nil {
 		t.Fatal("unsupported architecture was accepted")
@@ -125,6 +145,17 @@ func TestBuildPackageRejectsUnsafeInputs(t *testing.T) {
 	}
 	if _, err := readRegularFile(link); err == nil {
 		t.Fatal("symbolic link package input was accepted")
+	}
+	outputTarget := filepath.Join(directory, "output-target")
+	if err := os.Mkdir(outputTarget, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outputLink := filepath.Join(directory, "output-link")
+	if err := os.Symlink(outputTarget, outputLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := prepareOutputDirectory(outputLink); err == nil {
+		t.Fatal("symbolic link package output directory was accepted")
 	}
 }
 

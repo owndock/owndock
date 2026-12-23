@@ -8,12 +8,16 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
 
 	controlplanedata "github.com/owndock/owndock/internal/modules/controlplane/data"
+	identitydata "github.com/owndock/owndock/internal/modules/identity/data"
+	internalregistrybiz "github.com/owndock/owndock/internal/modules/internalregistry/biz"
+	internalregistrydata "github.com/owndock/owndock/internal/modules/internalregistry/data"
 	supplychainbiz "github.com/owndock/owndock/internal/modules/supplychain/biz"
 	supplychaindata "github.com/owndock/owndock/internal/modules/supplychain/data"
 	supplychainworker "github.com/owndock/owndock/internal/modules/supplychain/worker"
@@ -91,9 +95,42 @@ func run(ctx context.Context, arguments []string) error {
 	if err != nil {
 		return fmt.Errorf("create Evidence Worker controller: %w", err)
 	}
-	credentialProvider := supplychaindata.NewEnvironmentRegistryCredentialProvider(
+	externalCredentialProvider := supplychaindata.NewEnvironmentRegistryCredentialProvider(
 		controlplanedata.NewMongoStore(client.Database()),
 	)
+	var credentialProvider supplychainbiz.RegistryCredentialProvider = externalCredentialProvider
+	allowInternalRegistryPlainHTTP := false
+	if cfg.Product.InternalRegistry.Enabled {
+		credentialTTL, parseErr := cfg.Product.InternalRegistry.CredentialTTLDuration()
+		if parseErr != nil {
+			return fmt.Errorf("parse internal Registry credential TTL: %w", parseErr)
+		}
+		tokenTTL, parseErr := cfg.Product.InternalRegistry.TokenTTLDuration()
+		if parseErr != nil {
+			return fmt.Errorf("parse internal Registry token TTL: %w", parseErr)
+		}
+		passwords, passwordErr := identitydata.NewPasswordHasher()
+		if passwordErr != nil {
+			return fmt.Errorf("create Registry credential hasher: %w", passwordErr)
+		}
+		issuer, issuerErr := internalregistrybiz.NewServiceCredentialIssuer(internalregistrybiz.Config{
+			Enabled: true, PublicURL: cfg.Product.InternalRegistry.PublicURL,
+			Service: cfg.Product.InternalRegistry.Service, Issuer: cfg.Product.InternalRegistry.Issuer,
+			CredentialTTL: credentialTTL, TokenTTL: tokenTTL,
+		}, internalregistrydata.NewMongoRepository(client.Database()), passwords, id.New, time.Now)
+		if issuerErr != nil {
+			return fmt.Errorf("create internal Registry service credential issuer: %w", issuerErr)
+		}
+		publicURL, _ := url.Parse(cfg.Product.InternalRegistry.PublicURL)
+		allowInternalRegistryPlainHTTP = publicURL.Scheme == "http"
+		credentialProvider = supplychaindata.NewInternalRegistryCredentialProvider(
+			externalCredentialProvider, publicURL.Host,
+			func(ctx context.Context, projectID string) (string, string, []byte, error) {
+				credential, issueErr := issuer.IssueProjectPull(ctx, projectID)
+				return credential.Server, credential.Username, []byte(credential.Password), issueErr
+			},
+		)
+	}
 	registryCABundle, err := supplychaindata.LoadRegistryCABundle(cfg.Product.RegistryCACertFile)
 	if err != nil {
 		return fmt.Errorf("load Registry CA bundle: %w", err)
@@ -107,6 +144,7 @@ func run(ctx context.Context, arguments []string) error {
 	imageGuard, err := supplychaindata.NewOCIImageGuard(supplychaindata.OCIImageGuardOptions{
 		RegistryCABundle:   registryCABundle,
 		RegistryHTTPSProxy: cfg.Product.RegistryHTTPSProxy,
+		AllowPlainHTTP:     allowInternalRegistryPlainHTTP,
 	})
 	if err != nil {
 		return fmt.Errorf("create OCI image guard: %w", err)
@@ -116,6 +154,7 @@ func run(ctx context.Context, arguments []string) error {
 		MaxOutputBytes: workerConfig.MaxDocumentBytesValue(),
 		MaxLayerBytes:  workerConfig.MaxLayerBytesValue(), Credentials: credentialProvider,
 		ImageGuard:         imageGuard,
+		AllowPlainHTTP:     allowInternalRegistryPlainHTTP,
 		RegistryCACertFile: registryCACertFile,
 		RegistryHTTPSProxy: cfg.Product.RegistryHTTPSProxy,
 	})
@@ -131,6 +170,7 @@ func run(ctx context.Context, arguments []string) error {
 	publisher, err := supplychaindata.NewORASPublisher(supplychaindata.ORASPublisherOptions{
 		Credentials: credentialProvider, MaxDocumentBytes: workerConfig.MaxDocumentBytesValue(),
 		RegistryCABundle: registryCABundle, RegistryHTTPSProxy: cfg.Product.RegistryHTTPSProxy,
+		AllowPlainHTTP: allowInternalRegistryPlainHTTP,
 	})
 	if err != nil {
 		return fmt.Errorf("create OCI Evidence publisher: %w", err)
@@ -156,6 +196,7 @@ func run(ctx context.Context, arguments []string) error {
 		Credentials: credentialProvider, TemporaryRoot: os.TempDir(),
 		RegistryCACertFile: registryCACertFile,
 		RegistryHTTPSProxy: cfg.Product.RegistryHTTPSProxy,
+		AllowPlainHTTP:     allowInternalRegistryPlainHTTP,
 	})
 	if err != nil {
 		return fmt.Errorf("create pinned Cosign verifier: %w", err)
@@ -180,6 +221,7 @@ func run(ctx context.Context, arguments []string) error {
 		SigningEnvironment: supplychaindata.EnvironmentSigningEnvironmentResolver{},
 		TemporaryRoot:      os.TempDir(), RegistryCACertFile: registryCACertFile,
 		RegistryHTTPSProxy: cfg.Product.RegistryHTTPSProxy,
+		AllowPlainHTTP:     allowInternalRegistryPlainHTTP,
 	})
 	if err != nil {
 		return fmt.Errorf("create pinned Cosign signer: %w", err)
@@ -194,6 +236,7 @@ func run(ctx context.Context, arguments []string) error {
 		MaxOutputBytes: minInt64(workerConfig.MaxDocumentBytesValue(), supplychainbiz.MaximumVulnerabilityReportSize),
 		Credentials:    credentialProvider, RegistryCACertFile: registryCACertFile,
 		RegistryHTTPSProxy: cfg.Product.RegistryHTTPSProxy,
+		AllowPlainHTTP:     allowInternalRegistryPlainHTTP,
 	})
 	if err != nil {
 		return fmt.Errorf("create pinned Trivy scanner: %w", err)

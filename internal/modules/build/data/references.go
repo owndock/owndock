@@ -189,11 +189,13 @@ func (a *ArtifactReleaseAdapter) CreateArtifactRelease(
 	if len(request.AutomaticDeployments) > 0 && a.deployments == nil {
 		return "", biz.ErrArtifactReleaseUnavailable
 	}
+	previous := map[string]string{}
 	for _, rule := range request.AutomaticDeployments {
-		_, deploymentErr := a.deployments.CreateAutomatic(ctx, deploymentbiz.AutomaticDeploymentInput{
+		deployed, deploymentErr := a.deployments.CreateAutomatic(ctx, deploymentbiz.AutomaticDeploymentInput{
+			AfterID:        previous[rule.EnvironmentID],
 			OrganizationID: request.OrganizationID, ProjectID: request.ProjectID,
 			ReleaseID: item.ID, ApplicationID: request.ApplicationID,
-			EnvironmentID: rule.EnvironmentID, RuntimeTargetID: rule.RuntimeTargetID,
+			EnvironmentID: rule.EnvironmentID, RuntimeTargetID: rule.RuntimeTargetID, Strategy: rule.Strategy, Rollout: rule.Rollout, Bindings: rule.Bindings.Clone(),
 			ArtifactID: request.ArtifactID, BuildID: request.BuildID,
 			BuildConfigurationID: request.BuildConfigurationID,
 		})
@@ -207,6 +209,7 @@ func (a *ArtifactReleaseAdapter) CreateArtifactRelease(
 				return "", biz.ErrArtifactReleaseUnavailable
 			}
 		}
+		previous[rule.EnvironmentID] = deployed.ID
 	}
 	return item.ID, nil
 }

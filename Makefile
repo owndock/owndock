@@ -1,4 +1,4 @@
-.PHONY: fmt fmt-check mod-verify vet test workflow-validate test-integration test-changed-coverage test-runtime-integration test-ingress-integration test-build-integration test-git-compatibility test-supply-chain-integration test-vulnerability-integration test-vulnerability-db-updater-image test-private-sigstore-integration test-build-security test-isolated-egress test-terminal-security test-terminal-process test-community-deployment test-community-integration test-release-candidate test-agent-package test-agent-release test-agent-systemd test-agent-enrollment-process test-agent-control-process test-agent-rotation-process test-agent-dual-process test-agent-dual-runtime-process build build-server build-agent build-build-worker build-egress-gateway build-evidence-worker build-vulnerability-db-updater package-agent package-agent-release docker-build-worker docker-egress-gateway docker-evidence-worker docker-vulnerability-db-updater api-validate api-breaking check vuln run run-agent run-build-worker run-egress-gateway run-evidence-worker run-vulnerability-db-updater
+.PHONY: fmt fmt-check mod-verify vet test workflow-validate test-integration test-alert-transition-integration test-prometheus-integration test-loki-integration test-tempo-integration test-observability-providers test-changed-coverage test-runtime-integration test-ingress-integration test-build-integration test-git-compatibility test-supply-chain-integration test-registry-replica-integration test-vulnerability-integration test-vulnerability-db-updater-image test-private-sigstore-integration test-build-security test-isolated-egress test-terminal-security test-terminal-process test-community-deployment test-community-integration test-release-candidate test-agent-package test-agent-release test-agent-systemd test-agent-enrollment-process test-agent-control-process test-agent-rotation-process test-agent-dual-process test-agent-dual-runtime-process verify-observability-images verify-registry-images build build-server build-agent build-build-worker build-egress-gateway build-evidence-worker build-vulnerability-db-updater package-agent package-agent-release docker-build-worker docker-egress-gateway docker-evidence-worker docker-vulnerability-db-updater observability-acceptance logs-acceptance alert-webhook-fixture alerts-acceptance registry-acceptance production-report production-manifest production-evidence api-validate api-breaking check vuln run run-agent run-build-worker run-egress-gateway run-evidence-worker run-vulnerability-db-updater
 
 VERSION ?= dev
 COMMIT ?= $(shell git rev-parse HEAD 2>/dev/null || echo unknown)
@@ -38,6 +38,28 @@ test-integration:
 	OWNDOCK_RUN_MONGO_INTEGRATION=1 go test ./internal/platform/mongo \
 		-run 'TestMongo(ReplicaSet|PrimaryFailover|AuthenticatedReplicaSet|TLSReplicaSet)Integration' -count=1 -timeout=7m
 
+test-alert-transition-integration:
+	@test -n "$(OWNDOCK_ALERT_TRANSITION_MONGODB_URI)" || (echo "OWNDOCK_ALERT_TRANSITION_MONGODB_URI must name a disposable-compatible MongoDB Replica Set" >&2; exit 2)
+	OWNDOCK_RUN_ALERT_TRANSITION_INTEGRATION=1 go test ./internal/platform/mongo \
+		-run '^TestAlertIncidentTransitionIntegration$$' -count=1 -timeout=2m
+
+test-prometheus-integration:
+	OWNDOCK_RUN_PROMETHEUS_INTEGRATION=1 go test ./internal/modules/monitoring/data \
+		-run '^TestPrometheusProviderIntegration$$' -count=1 -timeout=2m
+
+test-loki-integration:
+	OWNDOCK_RUN_LOKI_INTEGRATION=1 go test ./internal/modules/logs/data \
+		-run '^TestLokiProviderIntegration$$' -count=1 -timeout=2m
+
+test-tempo-integration:
+	OWNDOCK_RUN_TEMPO_INTEGRATION=1 go test ./internal/modules/traces/data \
+		-run '^TestTempoProviderIntegration$$' -count=1 -timeout=2m
+
+test-observability-providers:
+	$(MAKE) test-prometheus-integration
+	$(MAKE) test-loki-integration
+	$(MAKE) test-tempo-integration
+
 test-changed-coverage:
 	@test -n "$(COVERAGE_BASE)" || (echo "COVERAGE_BASE must be an immutable Git commit" && exit 2)
 	@mkdir -p $(CHANGED_COVERAGE_DIRECTORY)
@@ -66,6 +88,7 @@ test-changed-coverage:
 test-runtime-integration:
 	OWNDOCK_RUN_DOCKER_INTEGRATION=1 go test ./internal/modules/deployment/data -run 'TestDockerGateway(Engine|MTLSEnginePartitionAndRecovery|MTLSCutoverRenameFailureAndRecovery)Integration' -count=1 -timeout=5m
 	OWNDOCK_RUN_DOCKER_INTEGRATION=1 go test ./internal/agent/runtime -run 'TestDockerExecutor(Integration|TwoIsolatedEnginesIntegration)' -count=1 -timeout=10m
+	OWNDOCK_RUN_DOCKER_INTEGRATION=1 go test ./internal/agent/telemetry -run TestLogTailerDockerIntegration -count=1 -timeout=3m
 	$(MAKE) test-agent-dual-runtime-process
 
 test-ingress-integration:
@@ -86,6 +109,10 @@ test-git-compatibility:
 test-supply-chain-integration:
 	OWNDOCK_RUN_SUPPLY_CHAIN_INTEGRATION=1 go test ./internal/modules/supplychain/data \
 		-run 'Test.*WithRealRegistry' -count=1 -timeout=3m
+
+test-registry-replica-integration:
+	OWNDOCK_RUN_SUPPLY_CHAIN_INTEGRATION=1 go test ./internal/modules/supplychain/data \
+		-run '^TestRegistrySharedStorageReplicasWithRealRegistry$$' -count=1 -timeout=3m
 
 test-vulnerability-integration:
 	OWNDOCK_RUN_VULNERABILITY_INTEGRATION=1 go test ./internal/modules/supplychain/data \
@@ -141,9 +168,10 @@ test-terminal-process:
 # external KMS/Registry matrices remain explicit system acceptance gates.
 test-community-deployment:
 	go test ./deploy -count=1
-	sh -n deploy/preflight-community.sh deploy/prepare-community-secrets.sh deploy/backup-community.sh \
-		deploy/restore-community.sh deploy/community_process_integration_test.sh \
-		deploy/mongodb/init-replica-set.sh
+	sh -n deploy/preflight-community.sh deploy/check-mongodb-kernel.sh deploy/prepare-community-secrets.sh deploy/backup-community.sh \
+		deploy/restore-community.sh deploy/offsite-community.sh deploy/community_process_integration_test.sh \
+		deploy/mongodb/init-replica-set.sh deploy/prepare-registry-signing-key.sh \
+		deploy/prepare-registry-signing-rotation.sh
 	@command -v docker >/dev/null 2>&1 || (echo "docker CLI is required to validate the community Compose file" >&2; exit 2)
 	@docker compose version >/dev/null 2>&1 || (echo "docker compose is required to validate the community Compose file" >&2; exit 2)
 	@OWNDOCK_SERVER_IMAGE=ghcr.io/owndock/owndock@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
@@ -156,6 +184,62 @@ test-community-deployment:
 		OWNDOCK_MONGODB_URI_PATH=/dev/null \
 		OWNDOCK_MONGODB_TOOLS_CONFIG_PATH=/dev/null \
 		docker compose -f deploy/community.compose.yaml config --quiet
+	@OWNDOCK_SERVER_IMAGE=ghcr.io/owndock/owndock@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
+		OWNDOCK_MONGODB_KEYFILE_PATH=/dev/null \
+		OWNDOCK_MONGODB_ROOT_USERNAME_PATH=/dev/null \
+		OWNDOCK_MONGODB_ROOT_PASSWORD_PATH=/dev/null \
+		OWNDOCK_MONGODB_APP_PASSWORD_PATH=/dev/null \
+		OWNDOCK_MONGODB_TOOLS_PASSWORD_PATH=/dev/null \
+		OWNDOCK_BOOTSTRAP_TOKEN_PATH=/dev/null \
+		OWNDOCK_MONGODB_URI_PATH=/dev/null \
+		OWNDOCK_MONGODB_TOOLS_CONFIG_PATH=/dev/null \
+		docker compose -f deploy/community.compose.yaml -f deploy/observability.compose.yaml config --quiet
+	@OWNDOCK_SERVER_IMAGE=ghcr.io/owndock/owndock@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
+		OWNDOCK_MONGODB_KEYFILE_PATH=/dev/null \
+		OWNDOCK_MONGODB_ROOT_USERNAME_PATH=/dev/null \
+		OWNDOCK_MONGODB_ROOT_PASSWORD_PATH=/dev/null \
+		OWNDOCK_MONGODB_APP_PASSWORD_PATH=/dev/null \
+		OWNDOCK_MONGODB_TOOLS_PASSWORD_PATH=/dev/null \
+		OWNDOCK_BOOTSTRAP_TOKEN_PATH=/dev/null \
+		OWNDOCK_MONGODB_URI_PATH=/dev/null \
+		OWNDOCK_MONGODB_TOOLS_CONFIG_PATH=/dev/null \
+		OWNDOCK_REGISTRY_SIGNING_DIRECTORY=/dev/null \
+		docker compose -f deploy/community.compose.yaml -f deploy/registry.compose.yaml \
+		-f deploy/community.registry.override.yaml config --quiet
+	@OWNDOCK_REGISTRY_S3_REGION=us-east-1 \
+		OWNDOCK_REGISTRY_S3_BUCKET=owndock-registry \
+		OWNDOCK_REGISTRY_DOMAIN=registry.example.com \
+		OWNDOCK_REGISTRY_TLS_DIRECTORY=/dev/null \
+		docker compose -f deploy/registry.compose.yaml \
+		-f deploy/registry-tls.compose.yaml \
+		-f deploy/registry-s3.compose.yaml config --quiet
+	@OWNDOCK_REGISTRY_S3_REGION=us-east-1 \
+		OWNDOCK_REGISTRY_S3_BUCKET=owndock-registry \
+		OWNDOCK_REGISTRY_S3_CREDENTIAL_DIRECTORY=/dev/null \
+		OWNDOCK_REGISTRY_DOMAIN=registry.example.com \
+		OWNDOCK_REGISTRY_TLS_DIRECTORY=/dev/null \
+		docker compose -f deploy/registry.compose.yaml \
+		-f deploy/registry-tls.compose.yaml \
+		-f deploy/registry-s3.compose.yaml \
+		-f deploy/registry-s3-static-credentials.compose.yaml config --quiet
+	@OWNDOCK_SERVER_IMAGE=ghcr.io/owndock/owndock@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
+		OWNDOCK_MONGODB_KEYFILE_PATH=/dev/null \
+		OWNDOCK_MONGODB_ROOT_USERNAME_PATH=/dev/null \
+		OWNDOCK_MONGODB_ROOT_PASSWORD_PATH=/dev/null \
+		OWNDOCK_MONGODB_APP_PASSWORD_PATH=/dev/null \
+		OWNDOCK_MONGODB_TOOLS_PASSWORD_PATH=/dev/null \
+		OWNDOCK_BOOTSTRAP_TOKEN_PATH=/dev/null \
+		OWNDOCK_MONGODB_URI_PATH=/dev/null \
+		OWNDOCK_MONGODB_TOOLS_CONFIG_PATH=/dev/null \
+		OWNDOCK_LOKI_AWS_CREDENTIALS_PATH=/dev/null \
+		OWNDOCK_TEMPO_AWS_CREDENTIALS_PATH=/dev/null \
+		OWNDOCK_LOKI_S3_BUCKET=owndock-loki \
+		OWNDOCK_TEMPO_S3_BUCKET=owndock-tempo \
+		OWNDOCK_S3_ENDPOINT=s3.us-east-1.amazonaws.com \
+		OWNDOCK_S3_REGION=us-east-1 \
+		docker compose -f deploy/community.compose.yaml -f deploy/observability.compose.yaml \
+		-f deploy/observability-s3.compose.yaml \
+		-f deploy/observability-s3-static-credentials.compose.yaml config --quiet
 	@OWNDOCK_EGRESS_GATEWAY_IMAGE=ghcr.io/owndock/owndock-egress-gateway@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb \
 		OWNDOCK_EVIDENCE_WORKER_IMAGE=ghcr.io/owndock/owndock-evidence-worker@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc \
 		OWNDOCK_MONGODB_URI=mongodb://owndock-app:placeholder@mongodb:27017/owndock \
@@ -194,9 +278,14 @@ test-community-integration:
 		owndock-community-integration:$(COMMIT)-candidate 0.0.1-community-candidate
 
 test-release-candidate: check test-community-deployment
+	$(MAKE) vuln
+	$(MAKE) verify-observability-images
+	$(MAKE) verify-registry-images
+	$(MAKE) test-observability-providers
 	go test -race ./... -count=1
 	$(MAKE) test-integration
 	$(MAKE) test-runtime-integration
+	$(MAKE) test-registry-replica-integration
 	$(MAKE) test-community-integration
 	$(MAKE) test-agent-package
 	$(MAKE) test-agent-release
@@ -217,11 +306,21 @@ test-agent-package:
 	@docker compose version >/dev/null 2>&1 || (echo "docker compose v2 is required to validate managed ingress packaging" >&2; exit 2)
 	@OWNDOCK_INGRESS_UID=10001 OWNDOCK_INGRESS_GID=10001 \
 		docker compose -f packaging/agent/owndock-ingress.compose.yaml config --quiet
+	@OWNDOCK_AGENT_METRICS_ENDPOINT=https://control.example.com:8443/api/v1/agent/metrics \
+		OWNDOCK_AGENT_TRACES_ENDPOINT=https://control.example.com:8443/api/v1/agent/traces \
+		OWNDOCK_ORGANIZATION_ID=organization-1 OWNDOCK_MANAGED_HOST_ID=host-1 \
+		docker compose -f packaging/agent/owndock-collector.compose.yaml config --quiet
 
 test-agent-release:
-	go test ./packaging/release ./internal/tools/releasemanifest -count=1
+	go test ./packaging/release ./internal/tools/releasemanifest ./internal/tools/communitymanifest ./internal/tools/containermanifest ./internal/tools/communitypackage -count=1
 	sh -n packaging/release/verify-agent-release
 	sh -n packaging/release/verify-community-release
+
+verify-observability-images:
+	sh deploy/verify-observability-images.sh
+
+verify-registry-images:
+	sh deploy/verify-registry-images.sh
 
 test-agent-systemd:
 	@test "$$(uname -s)" = "Linux" || (echo "test-agent-systemd requires Linux" && exit 2)
@@ -324,6 +423,30 @@ docker-vulnerability-db-updater:
 		--build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT) \
 		--build-arg BUILD_TIME=$(BUILD_TIME) \
 		--tag owndock-vulnerability-db-updater:$(VERSION) .
+
+observability-acceptance:
+	go run ./internal/tools/observabilityacceptance $(ARGS)
+
+logs-acceptance:
+	go run ./internal/tools/logsacceptance $(ARGS)
+
+alert-webhook-fixture:
+	go run ./internal/tools/alertwebhookfixture $(ARGS)
+
+alerts-acceptance:
+	go run ./internal/tools/alertsacceptance $(ARGS)
+
+registry-acceptance:
+	go run ./internal/tools/registryacceptance $(ARGS)
+
+production-report:
+	go run ./internal/tools/productionreport $(ARGS)
+
+production-manifest:
+	go run ./internal/tools/productionmanifest $(ARGS)
+
+production-evidence:
+	go run ./internal/tools/productionevidence $(ARGS)
 
 api-validate:
 	go run github.com/oasdiff/oasdiff@$(OASDIFF_VERSION) validate --allow-external-refs=false --fail-on WARN api/openapi.yaml

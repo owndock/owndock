@@ -41,7 +41,7 @@ jobs:
           ref: ${{ github.event.release.tag_name || inputs.current_tag }}
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
-          go-version: 1.26.6
+          go-version: 1.26.12
           cache: true
       - name: Verify native Linux community environment
         shell: bash
@@ -51,8 +51,15 @@ jobs:
           test "$(uname -m)" = "${{ matrix.machine }}"
           test -d /run/systemd/system
           test -s /sys/fs/cgroup/cgroup.controllers
-          test "$(awk -F= '$1 == \"ID\" { gsub(/\"/, \"\", $2); print $2 }' /etc/os-release)" = ubuntu
-          test "$(awk -F= '$1 == \"VERSION_ID\" { gsub(/\"/, \"\", $2); print $2 }' /etc/os-release)" = 24.04
+          test "$(awk -F= '$1 == "ID" { gsub(/"/, "", $2); print $2 }' /etc/os-release)" = ubuntu
+          test "$(awk -F= '$1 == "VERSION_ID" { gsub(/"/, "", $2); print $2 }' /etc/os-release)" = 24.04
+          if [[ "$(docker info --format '{{.ServerVersion}}')" != 29.6.1 ]]; then
+            # GitHub-hosted Ubuntu runners ship a moving Engine version.
+            test "$RUNNER_ENVIRONMENT" = github-hosted
+            sudo apt-get update -qq
+            sudo apt-get install -y --allow-downgrades docker-ce=5:29.6.1-1~ubuntu.24.04~noble docker-ce-cli=5:29.6.1-1~ubuntu.24.04~noble
+            sudo systemctl restart docker
+          fi
           test "$(docker info --format '{{.ServerVersion}}')" = 29.6.1
           test "$(docker info --format '{{.OSType}}')" = linux
           test "$(docker info --format '{{.Architecture}}')" = "${{ matrix.machine }}"
@@ -137,6 +144,76 @@ jobs:
             --pattern CONTAINER_IMAGES.txt \
             --pattern CONTAINER_IMAGES.sigstore.json \
             --pattern verify-community-release
+          if grep -Eq '  verify-production-evidence$' \
+            compatibility/current/COMMUNITY_SHA256SUMS; then
+            gh release download "${CURRENT_TAG}" --dir compatibility/current \
+              --pattern verify-production-evidence
+          fi
+          if grep -Eq '  generate-production-report$' \
+            compatibility/current/COMMUNITY_SHA256SUMS; then
+            gh release download "${CURRENT_TAG}" --dir compatibility/current \
+              --pattern generate-production-report
+          fi
+          if grep -Eq '  generate-production-attachment-manifest$' \
+            compatibility/current/COMMUNITY_SHA256SUMS; then
+            gh release download "${CURRENT_TAG}" --dir compatibility/current \
+              --pattern generate-production-attachment-manifest
+          fi
+          if grep -Eq '  generate-production-evidence$' \
+            compatibility/current/COMMUNITY_SHA256SUMS; then
+            gh release download "${CURRENT_TAG}" --dir compatibility/current \
+              --pattern generate-production-evidence
+          fi
+          if grep -Eq '  generate-release-checksums$' \
+            compatibility/current/COMMUNITY_SHA256SUMS; then
+            gh release download "${CURRENT_TAG}" --dir compatibility/current \
+              --pattern generate-release-checksums
+          fi
+          if grep -Eq '  generate-container-manifest$' \
+            compatibility/current/COMMUNITY_SHA256SUMS; then
+            gh release download "${CURRENT_TAG}" --dir compatibility/current \
+              --pattern generate-container-manifest
+          fi
+          if grep -Eq '  generate-community-package$' \
+            compatibility/current/COMMUNITY_SHA256SUMS; then
+            gh release download "${CURRENT_TAG}" --dir compatibility/current \
+              --pattern generate-community-package
+          fi
+          if grep -Eq '  verify-production-evidence$' \
+            compatibility/previous/COMMUNITY_SHA256SUMS; then
+            gh release download "${PREVIOUS_TAG}" --dir compatibility/previous \
+              --pattern verify-production-evidence
+          fi
+          if grep -Eq '  generate-production-report$' \
+            compatibility/previous/COMMUNITY_SHA256SUMS; then
+            gh release download "${PREVIOUS_TAG}" --dir compatibility/previous \
+              --pattern generate-production-report
+          fi
+          if grep -Eq '  generate-production-attachment-manifest$' \
+            compatibility/previous/COMMUNITY_SHA256SUMS; then
+            gh release download "${PREVIOUS_TAG}" --dir compatibility/previous \
+              --pattern generate-production-attachment-manifest
+          fi
+          if grep -Eq '  generate-production-evidence$' \
+            compatibility/previous/COMMUNITY_SHA256SUMS; then
+            gh release download "${PREVIOUS_TAG}" --dir compatibility/previous \
+              --pattern generate-production-evidence
+          fi
+          if grep -Eq '  generate-release-checksums$' \
+            compatibility/previous/COMMUNITY_SHA256SUMS; then
+            gh release download "${PREVIOUS_TAG}" --dir compatibility/previous \
+              --pattern generate-release-checksums
+          fi
+          if grep -Eq '  generate-container-manifest$' \
+            compatibility/previous/COMMUNITY_SHA256SUMS; then
+            gh release download "${PREVIOUS_TAG}" --dir compatibility/previous \
+              --pattern generate-container-manifest
+          fi
+          if grep -Eq '  generate-community-package$' \
+            compatibility/previous/COMMUNITY_SHA256SUMS; then
+            gh release download "${PREVIOUS_TAG}" --dir compatibility/previous \
+              --pattern generate-community-package
+          fi
       - name: Verify release identities, bundles, and immutable Server images
         if: steps.releases.outputs.has_previous == 'true'
         env:
@@ -154,12 +231,9 @@ jobs:
               --certificate-identity "${identity}" \
               --certificate-oidc-issuer https://token.actions.githubusercontent.com \
               --offline
-            cosign verify-blob "${directory}/CONTAINER_IMAGES.txt" \
-              --bundle "${directory}/CONTAINER_IMAGES.sigstore.json" \
-              --certificate-identity "${identity}" \
-              --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-              --offline
-            (cd "${directory}" && sha256sum --check COMMUNITY_SHA256SUMS)
+            (cd "${directory}" && sha256sum --check --strict COMMUNITY_SHA256SUMS)
+            chmod 0755 "${directory}/verify-community-release"
+            "${directory}/verify-community-release" "${tag#v}" "${directory}"
           }
           verify_release compatibility/current "${CURRENT_TAG}"
           verify_release compatibility/previous "${PREVIOUS_TAG}"

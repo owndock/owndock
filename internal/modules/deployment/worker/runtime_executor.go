@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"errors"
+	"github.com/owndock/owndock/internal/shared/rollout"
 	"sort"
 	"time"
 
@@ -97,6 +98,9 @@ func (e *RuntimeExecutor) Deploy(ctx context.Context, deployment biz.Deployment)
 		credential biz.RuntimeCredential,
 	) error {
 		if e.ingress == nil || plan.TargetConnection.Mode != runtimeaccess.ModeAgent {
+			if deployment.Strategy != "" {
+				return ErrManagedIngressUnavailable
+			}
 			return e.gateway.Deploy(ctx, plan, credential)
 		}
 		request, err := managedIngressCutoverRequest(deployment, plan)
@@ -110,6 +114,9 @@ func (e *RuntimeExecutor) Deploy(ctx context.Context, deployment biz.Deployment)
 			return err
 		}
 		if !required {
+			if deployment.Strategy != "" {
+				return ErrManagedIngressUnavailable
+			}
 			return e.gateway.Deploy(ctx, plan, credential)
 		}
 		managed, ok := e.gateway.(biz.ManagedIngressRuntimeGateway)
@@ -188,6 +195,14 @@ func (e *RuntimeExecutor) abortManagedCutover(
 		return errors.Join(biz.ErrExecutionRetryable, cause, err)
 	}
 	e.observeManagedIngress("cutover_abort", started, nil)
+	switch {
+	case errors.Is(cause, rollout.ErrRolloutLatency):
+		return &biz.ExecutionError{Category: biz.FailureRolloutLatency, Cause: cause}
+	case errors.Is(cause, rollout.ErrRolloutErrors):
+		return &biz.ExecutionError{Category: biz.FailureRolloutErrors, Cause: cause}
+	case errors.Is(cause, rollout.ErrRolloutSamples):
+		return &biz.ExecutionError{Category: biz.FailureRolloutSamples, Cause: cause}
+	}
 	return cause
 }
 
@@ -291,7 +306,7 @@ func managedIngressCutoverRequest(
 		ApplicationID: plan.ApplicationID, EnvironmentID: plan.EnvironmentID,
 		RuntimeTargetID: plan.RuntimeTargetID,
 		ManagedHostID:   plan.TargetConnection.ManagedHostID,
-		DeploymentID:    plan.DeploymentID, WorkerID: plan.WorkerID,
+		Strategy:        deployment.Strategy, Rollout: deployment.Rollout, DeploymentID: plan.DeploymentID, WorkerID: plan.WorkerID,
 		ContainerName: plan.ContainerName, FencingToken: plan.FencingToken,
 		CutoverSequence: plan.CutoverSequence, Ports: ports,
 	}
@@ -396,7 +411,7 @@ func (e *RuntimeExecutor) executeWithResolver(
 	if err != nil {
 		return &biz.ExecutionError{Category: biz.FailureCredential, Cause: err}
 	}
-	defer clearCredential(&credential)
+	defer credential.Clear()
 	if plan.RegistryPasswordRef != "" {
 		if e.registries == nil {
 			return &biz.ExecutionError{
@@ -445,20 +460,4 @@ func (e *RuntimeExecutor) executeWithResolver(
 		return &biz.ExecutionError{Category: biz.FailureRuntime, Cause: err}
 	}
 	return nil
-}
-
-func clearCredential(credential *biz.RuntimeCredential) {
-	values := [][]byte{credential.RegistryAuthorization}
-	if credential.DirectDocker != nil {
-		values = append(values,
-			credential.DirectDocker.CACertificate,
-			credential.DirectDocker.ClientCertificate,
-			credential.DirectDocker.ClientKey,
-		)
-	}
-	for _, value := range values {
-		for index := range value {
-			value[index] = 0
-		}
-	}
 }

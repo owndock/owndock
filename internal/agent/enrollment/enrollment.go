@@ -603,6 +603,8 @@ func provisionedConfig(options Options, identity agentcontrol.Identity) agentcon
 	config.HostTerminal.User = "owndock-agent"
 	config.Ingress.Enabled = options.Ingress
 	config.CertificateRotation.Enabled = true
+	config.TelemetryDockerProxy.Enabled = true
+	config.LogCollection.Enabled = true
 	return config
 }
 

@@ -98,6 +98,57 @@ func TestMaterialsAndConfigCreateStrictRunnableInputs(t *testing.T) {
 	}
 }
 
+func TestDualConformanceHandlerSerializesEachHostUntilResultIsCommitted(t *testing.T) {
+	handler := &dualConformanceHandler{
+		identities: map[string]fixtureIdentity{
+			"host-a": {},
+			"host-b": {},
+		},
+		states:   make(map[string]bool),
+		inflight: make(map[string]bool),
+	}
+
+	if !handler.claimHost("host-a") {
+		t.Fatal("first Host A stream was rejected")
+	}
+	if handler.claimHost("host-a") {
+		t.Fatal("concurrent Host A reconnect was accepted")
+	}
+	if handler.finishHost("host-a", false) {
+		t.Fatal("failed Host A stream completed the fixture")
+	}
+	if !handler.claimHost("host-a") {
+		t.Fatal("Host A could not retry after a failed stream")
+	}
+	if handler.finishHost("host-a", true) {
+		t.Fatal("Host A completed a two-Host fixture alone")
+	}
+	if handler.claimHost("host-a") {
+		t.Fatal("Host A reconnect was accepted after its result was committed")
+	}
+	if !handler.claimHost("host-b") {
+		t.Fatal("Host B stream was rejected")
+	}
+	if !handler.finishHost("host-b", true) {
+		t.Fatal("second committed Host result did not complete the fixture")
+	}
+}
+
+func TestDualConformanceHandlerCompletesSingleHostFixture(t *testing.T) {
+	handler := &dualConformanceHandler{
+		identities: map[string]fixtureIdentity{
+			"host-a": {},
+			"host-b": {},
+		},
+		onlyHost: "host-a",
+		states:   make(map[string]bool),
+		inflight: make(map[string]bool),
+	}
+	if !handler.claimHost("host-a") || !handler.finishHost("host-a", true) {
+		t.Fatal("single-Host fixture did not complete after its first committed result")
+	}
+}
+
 func TestConformanceRuntimeProbeExpectations(t *testing.T) {
 	for _, test := range []struct {
 		name     string
@@ -413,6 +464,27 @@ func TestConformanceInputsFailClosed(t *testing.T) {
 	}
 }
 
+func TestConformanceOutputMustBeNewInExistingDirectory(t *testing.T) {
+	directory := t.TempDir()
+	output := filepath.Join(directory, "result")
+	if cleaned, err := cleanAbsoluteOutput(output); err != nil || cleaned != output {
+		t.Fatalf("clean output = %q, %v", cleaned, err)
+	}
+	if err := os.WriteFile(output, []byte("existing"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cleanAbsoluteOutput(output); err == nil {
+		t.Fatal("existing conformance output was accepted")
+	}
+	if _, err := cleanAbsoluteOutput(filepath.Join(directory, "missing", "result")); err == nil {
+		t.Fatal("output with a missing parent was accepted")
+	}
+	unclean := directory + string(os.PathSeparator) + "nested" + string(os.PathSeparator) + ".." + string(os.PathSeparator) + "result"
+	if _, err := cleanAbsoluteOutput(unclean); err == nil {
+		t.Fatal("unclean conformance output was accepted")
+	}
+}
+
 func TestRotationConfigUsesOnePrivateIdentityBundle(t *testing.T) {
 	directory := filepath.Join(t.TempDir(), "materials")
 	if err := runMaterials([]string{"--output", directory}); err != nil {
@@ -516,5 +588,14 @@ func TestAdditionalHostIdentityUsesSharedAuthority(t *testing.T) {
 	}
 	if config.Control.ManagedHostID != "conformance-host-b" {
 		t.Fatalf("additional Host config = %+v", config.Control)
+	}
+}
+
+func TestTerminalProbeSubmitsCommands(t *testing.T) {
+	for _, mode := range [][2]bool{{false, false}, {true, false}, {false, true}} {
+		input := terminalProbeInput(mode[0], mode[1])
+		if len(input) == 0 || input[len(input)-1] != '\n' {
+			t.Fatalf("unterminated input: %q", input)
+		}
 	}
 }

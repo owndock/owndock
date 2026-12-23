@@ -8,7 +8,7 @@ Kratos 负责应用生命周期、HTTP/gRPC transport、中间件、配置和日
 
 第一阶段不使用 Google Wire。依赖在 `cmd/server` 显式组装，使资源创建、生命周期和测试替换点一眼可见，也避开已归档项目成为核心构建依赖。
 
-产品边界已经固定为 Organization 下的 Managed Host、只读内置 Template，以及 Project 下的 Source Repository、Application、Build、Artifact、Release、Environment、Runtime Target、Deployment 和 ApplicationRoute；Runtime Target 还形成 Container、Image、Network、Volume 的安全资源清单，详见 [product.md](product.md)。当前已实现 Template 目录与 Application 脱钩快照、外部 OCI 镜像入口、Source Repository/Repository Credential、Build Configuration、三类触发入口、Build 状态机/Mongo lease，以及独立 `owndock-build-worker` 的固定 Git 2.55.0 HTTPS/SSH 精确 Commit 检出、rootless BuildKit 构建、Registry `anonymous/basic` 显式认证、Artifact/Release 交接和有界脱敏日志。Release、Registry Credential 和 Environment 配置绑定通过纯 Go 共享运行契约连接控制面与执行适配器。Deployment 具备默认关闭的受管 Worker、Docker 执行适配器和 managed ingress 切换编排。Runtime Inventory 已有独立领域、分代 MongoDB Repository、四类 Docker 安全投影、Agent 传输与受管 Worker；真实双主机、容量与事件洪峰系统验收仍未完成。Git 与 OwnDock Registry 客户端已经支持显式自建 CA 和无凭据 HTTPS 代理，且不继承环境代理；Registry 品牌和客户网络兼容矩阵尚未完成，BuildKit/Docker daemon 的代理与 Registry CA 仍由各守护进程独立配置。早期未认证、进程内存实现的顶层资源样例已经删除。
+产品边界已经固定为 Organization 下的 Managed Host、只读内置 Template、组织自定义 Template，以及 Project 下的 Source Repository、Application、Build、Artifact、Release、Environment、Runtime Target、Deployment 和 ApplicationRoute；Runtime Target 还形成 Container、Image、Network、Volume 的安全资源清单，详见 [product.md](product.md)。当前已实现 Template 目录与 Application 脱钩快照、外部 OCI 镜像入口、Source Repository/Repository Credential、Build Configuration、三类触发入口、Build 状态机/Mongo lease，以及独立 `owndock-build-worker` 的固定 Git 2.55.0 HTTPS/SSH 精确 Commit 检出、rootless BuildKit 构建、Registry `anonymous/basic` 显式认证、Artifact/Release 交接和有界脱敏日志。Release、Registry Credential 和 Environment 配置绑定通过纯 Go 共享运行契约连接控制面与执行适配器。Deployment 具备默认关闭的受管 Worker、Docker 执行适配器和 managed ingress 切换编排。Runtime Inventory 已有独立领域、分代 MongoDB Repository、四类 Docker 安全投影、Agent 传输与受管 Worker；真实双主机、容量与事件洪峰系统验收仍未完成。Git 与 OwnDock Registry 客户端已经支持显式自建 CA 和无凭据 HTTPS 代理，且不继承环境代理；Registry 品牌和客户网络兼容矩阵尚未完成，BuildKit/Docker daemon 的代理与 Registry CA 仍由各守护进程独立配置。早期未认证、进程内存实现的顶层资源样例已经删除。
 
 平台触发链也已落地：通用 Trigger Token 适合任意能发出 HTTPS 请求的自动化系统；GitHub、GitLab、Gitea 和 Forgejo 使用独立 Build Hook。Build Hook 固定平台、Build Configuration 和允许 ref，使用与 Git 读取凭据分离的 Secret 引用，先对原始 body 验签再解析，并按 delivery 长期去重。
 
@@ -47,9 +47,11 @@ Identity 模块的登录尝试保护同样遵循端口边界：`biz` 只依赖 `
 
 启用持续漏洞重扫时，`cmd/server` 还托管一个只查询过期 Observation 并排入 Evidence Job 的有界调度循环；它不加载或执行 Trivy。MongoDB 负责多 Server 活动任务串行化，真正扫描仍完全位于 `cmd/evidence-worker` 边界。
 
-当前建立四个常驻、且有实际职责的进程：`cmd/server` 负责对外 API、外部 Artifact 登记时的有界 Registry manifest 完整性探测，并在启用时托管 Deployment Worker 生命周期；`cmd/agent` 负责主机侧 mTLS 出站连接、心跳重连、类型化命令分派和本机 Docker 执行；`cmd/build-worker` 负责领取 Build、续租、隔离 Git checkout，并在 Artifact 事务中冻结 SBOM/Provenance Job 输入；`cmd/evidence-worker` 负责领取镜像证据任务、使用固定 Syft 生成 SBOM、根据不可变 Recipe 生成 SLSA Provenance v1，并通过 ORAS 把正文发布到 OCI Registry。`cmd/vulnerability-db-updater` 是由外部调度器启动的一次性维护 Job，只能写 Trivy DB 快照卷，不接触 MongoDB、客户 Registry 或 KMS；它不算第五个常驻控制面。Server 不执行生成器、扫描器或签名器；登记探测只读取单个有界 manifest，授权下载才读取并校验证据。Agent 共享协议位于 `internal/shared/agentprotocol`，控制客户端、配置和本机运行时位于 `internal/agent`；架构测试禁止 Agent 反向导入 Server 业务模块。CLI 仍只在职责与完整生命周期明确后创建。Web 前端由独立项目维护。
+核心常驻进程分工如下。`cmd/server` 负责对外 API、外部 Artifact 登记时的有界 Registry manifest 完整性探测，并在启用时托管 Deployment Worker 生命周期；`cmd/agent` 负责主机侧 mTLS 出站连接、心跳重连、类型化命令分派和本机 Docker 执行；`cmd/build-worker` 负责领取 Build、续租、隔离 Git checkout，并在 Artifact 事务中冻结 SBOM/Provenance Job 输入；`cmd/evidence-worker` 负责领取镜像证据任务、使用固定 Syft 生成 SBOM、根据不可变 Recipe 生成 SLSA Provenance v1，并通过 ORAS 把正文发布到 OCI Registry。`cmd/vulnerability-db-updater` 是由外部调度器启动的一次性维护 Job，只能写 Trivy DB 快照卷，不接触 MongoDB、客户 Registry 或 KMS；隔离网络使用 `cmd/egress-gateway` 限制出站目标。Server 不执行生成器、扫描器或签名器；登记探测只读取单个有界 manifest，授权下载才读取并校验证据。Agent 共享协议位于 `internal/shared/agentprotocol`，控制客户端、配置和本机运行时位于 `internal/agent`；架构测试禁止 Agent 反向导入 Server 业务模块。CLI 仍只在职责与完整生命周期明确后创建。Web 前端由独立项目维护。
 
 常驻任务实现 `Run(context.Context) error`，通过 `internal/platform/lifecycle.Server` 接入 Kratos App。构造函数不得启动 goroutine；停止过程必须响应 context，并受统一 shutdown timeout 约束。
+
+构建、部署、证据、运行资源采集和两类退役任务通过 `internal/platform/polling.Run` 执行单次轮询、超时控制和结果统计。各模块保留配置校验、并发上限和业务处理。标准 JSON 请求使用 `httpx.DecodeRequest`，有特殊请求大小或错误码要求的接口单独处理。
 
 ## Build Boundary
 
@@ -128,7 +130,7 @@ REST API 使用 JSON 返回的 opaque Bearer Session，不读取用户 Session C
 
 进程级 MongoDB Client 由 `internal/platform/mongo` 创建和关闭，业务模块只能通过自己在 `biz` 中定义的 Repository 接口使用持久化。MongoDB 默认关闭；启用时连接串来自指定环境变量，启动 Ping 失败会阻止服务启动，运行期 Ping 失败会使 `/readyz` 返回 503。
 
-开发和 CI 使用 MongoDB 8.3.7/FCV 8.3 单节点 Replica Set 验证完整产品持久化路径和 OwnDock BSON 存储契约；独立门禁验证最小权限应用认证，以及 `requireTLS` 下的加密事务、明文连接拒绝和错误 CA 拒绝；三成员 Replica Set 门禁在 Runtime Inventory observation 已打开时停止当前 Primary、等待不同成员接管，再追加资源、原子切换 current view 并验证 majority 事务恢复，保证事务拓扑和基础故障发现不会被 standalone 测试掩盖。业务 collection、BSON 模型和 migration 按已接受的产品所有权与不可变 Release 语义设计，不能从早期内存实现直接生成；资源 ID 使用字符串，时间接受 BSON 毫秒精度，空值语义显式区分，嵌套文档不得使用 BSON `inline`。启动时使用带租约锁的版本化 migration；平台事务管理器及 Repository 内部事务统一通过 `internal/platform/mongotx` 使用显式 `snapshot` read concern、`primary` read preference、`majority` write concern，并依赖 Driver 按标准错误标签重试事务/提交。架构测试拒绝任何没有传入该选项的生产 `WithTransaction` 调用。事务回调禁止外部副作用。Runtime Inventory 使用独立 observation/resource/head collection 和 generation 切换，不把动态 Docker 文档嵌入 Deployment。
+开发和 CI 使用 MongoDB 8.3.13/FCV 8.3 单节点 Replica Set 验证完整产品持久化路径和 OwnDock BSON 存储契约；独立门禁验证最小权限应用认证，以及 `requireTLS` 下的加密事务、明文连接拒绝和错误 CA 拒绝；三成员 Replica Set 门禁在 Runtime Inventory observation 已打开时停止当前 Primary、等待不同成员接管，再追加资源、原子切换 current view 并验证 majority 事务恢复，保证事务拓扑和基础故障发现不会被 standalone 测试掩盖。业务 collection、BSON 模型和 migration 按已接受的产品所有权与不可变 Release 语义设计，不能从早期内存实现直接生成；资源 ID 使用字符串，时间接受 BSON 毫秒精度，空值语义显式区分，嵌套文档不得使用 BSON `inline`。启动时使用带租约锁的版本化 migration；平台事务管理器及 Repository 内部事务统一通过 `internal/platform/mongotx` 使用显式 `snapshot` read concern、`primary` read preference、`majority` write concern，并依赖 Driver 按标准错误标签重试事务/提交。架构测试拒绝任何没有传入该选项的生产 `WithTransaction` 调用。事务回调禁止外部副作用。Runtime Inventory 使用独立 observation/resource/head collection 和 generation 切换，不把动态 Docker 文档嵌入 Deployment。
 
 关键运行链路见 [flows.md](flows.md)。
 

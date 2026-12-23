@@ -32,6 +32,10 @@ const (
 	defaultIngressRequestTimeout  = 10 * time.Second
 	defaultBootIDFile             = "/proc/sys/kernel/random/boot_id"
 	defaultDockerSocket           = "/var/run/docker.sock"
+	defaultTelemetryProxySocket   = "/run/owndock-agent/telemetry-docker.sock"
+	defaultLogPollInterval        = 15 * time.Second
+	defaultLogInitialBackfill     = 5 * time.Minute
+	defaultLogBatchInterval       = 2 * time.Second
 	defaultStateDirectory         = "/var/lib/owndock-agent"
 	defaultHostTerminalShell      = "/bin/sh"
 	defaultHostTerminationGrace   = 5 * time.Second
@@ -43,11 +47,13 @@ const (
 var ErrInvalidConfig = errors.New("Agent configuration is invalid")
 
 type Config struct {
-	Control             Control             `json:"control" yaml:"control"`
-	Runtime             Runtime             `json:"runtime" yaml:"runtime"`
-	Ingress             Ingress             `json:"ingress" yaml:"ingress"`
-	HostTerminal        HostTerminal        `json:"host_terminal" yaml:"host_terminal"`
-	CertificateRotation CertificateRotation `json:"certificate_rotation" yaml:"certificate_rotation"`
+	Control              Control              `json:"control" yaml:"control"`
+	Runtime              Runtime              `json:"runtime" yaml:"runtime"`
+	Ingress              Ingress              `json:"ingress" yaml:"ingress"`
+	HostTerminal         HostTerminal         `json:"host_terminal" yaml:"host_terminal"`
+	CertificateRotation  CertificateRotation  `json:"certificate_rotation" yaml:"certificate_rotation"`
+	TelemetryDockerProxy TelemetryDockerProxy `json:"telemetry_docker_proxy" yaml:"telemetry_docker_proxy"`
+	LogCollection        LogCollection        `json:"log_collection" yaml:"log_collection"`
 }
 
 type Control struct {
@@ -75,6 +81,22 @@ type Runtime struct {
 	StateDirectory       string `json:"state_directory" yaml:"state_directory"`
 	ResultCacheSize      int    `json:"result_cache_size" yaml:"result_cache_size"`
 	CutoverWatermarkSize int    `json:"cutover_watermark_size" yaml:"cutover_watermark_size"`
+}
+
+type TelemetryDockerProxy struct {
+	Enabled    bool   `json:"enabled" yaml:"enabled"`
+	SocketPath string `json:"socket_path" yaml:"socket_path"`
+}
+
+// LogCollection controls the Agent-native Docker log tailer. Keeping this
+// disabled in Defaults preserves compatibility with configurations written by
+// Agents that predate the tailer; enrollment and the checked-in production
+// template explicitly opt in.
+type LogCollection struct {
+	Enabled         bool   `json:"enabled" yaml:"enabled"`
+	PollInterval    string `json:"poll_interval" yaml:"poll_interval"`
+	InitialBackfill string `json:"initial_backfill" yaml:"initial_backfill"`
+	BatchInterval   string `json:"batch_interval" yaml:"batch_interval"`
 }
 
 type Ingress struct {
@@ -117,6 +139,14 @@ func Defaults() Config {
 			StateDirectory:       defaultStateDirectory,
 			ResultCacheSize:      defaultResultCacheSize,
 			CutoverWatermarkSize: defaultCutoverWatermarkSize,
+		},
+		TelemetryDockerProxy: TelemetryDockerProxy{
+			SocketPath: defaultTelemetryProxySocket,
+		},
+		LogCollection: LogCollection{
+			PollInterval:    defaultLogPollInterval.String(),
+			InitialBackfill: defaultLogInitialBackfill.String(),
+			BatchInterval:   defaultLogBatchInterval.String(),
 		},
 		Ingress: Ingress{
 			FenceSize:      defaultIngressFenceSize,
@@ -197,6 +227,11 @@ func (c Config) Validate() error {
 		if !cleanAbsolutePath(value) {
 			return fmt.Errorf("%w: %s", ErrInvalidConfig, name)
 		}
+	}
+	if (c.TelemetryDockerProxy.SocketPath != "" &&
+		!cleanAbsolutePath(c.TelemetryDockerProxy.SocketPath)) ||
+		(c.TelemetryDockerProxy.Enabled && c.TelemetryDockerProxy.SocketPath == "") {
+		return fmt.Errorf("%w: telemetry_docker_proxy.socket_path", ErrInvalidConfig)
 	}
 	handshake, err := c.Control.HandshakeTimeoutDuration()
 	if err != nil {
@@ -281,6 +316,21 @@ func (c Config) Validate() error {
 			ErrInvalidConfig,
 		)
 	}
+	if c.TelemetryDockerProxy.Enabled &&
+		c.TelemetryDockerProxy.SocketPath == c.Runtime.DockerSocket {
+		return fmt.Errorf(
+			"%w: telemetry Docker proxy must not replace the Agent runtime socket",
+			ErrInvalidConfig,
+		)
+	}
+	logPollInterval, pollErr := c.LogCollection.PollIntervalDuration()
+	logInitialBackfill, backfillErr := c.LogCollection.InitialBackfillDuration()
+	logBatchInterval, batchErr := c.LogCollection.BatchIntervalDuration()
+	if pollErr != nil || logPollInterval < time.Second || logPollInterval > 5*time.Minute ||
+		backfillErr != nil || logInitialBackfill < time.Second || logInitialBackfill > 24*time.Hour ||
+		batchErr != nil || logBatchInterval < 100*time.Millisecond || logBatchInterval > time.Minute {
+		return fmt.Errorf("%w: log_collection durations", ErrInvalidConfig)
+	}
 	ingressCapabilities := 0
 	for _, capability := range []string{
 		agentprotocol.CapabilityIngressPrepare,
@@ -330,6 +380,7 @@ func baselineCapabilities() []string {
 		agentprotocol.CapabilityDeploymentCancel,
 		agentprotocol.CapabilityRuntimeRemove,
 		agentprotocol.CapabilityCutoverRelease,
+		agentprotocol.CapabilityDiagnosticRoute,
 	}
 }
 
@@ -454,6 +505,18 @@ func (c CertificateRotation) RetryDelayDuration() (time.Duration, error) {
 
 func (c CertificateRotation) RequestTimeoutDuration() (time.Duration, error) {
 	return parseDuration(c.RequestTimeout, defaultRotationRequestTimeout)
+}
+
+func (c LogCollection) PollIntervalDuration() (time.Duration, error) {
+	return parseDuration(c.PollInterval, defaultLogPollInterval)
+}
+
+func (c LogCollection) InitialBackfillDuration() (time.Duration, error) {
+	return parseDuration(c.InitialBackfill, defaultLogInitialBackfill)
+}
+
+func (c LogCollection) BatchIntervalDuration() (time.Duration, error) {
+	return parseDuration(c.BatchInterval, defaultLogBatchInterval)
 }
 
 func ReadBootID(path string) (string, error) {

@@ -11,11 +11,15 @@ import (
 
 const (
 	DeploymentIDLabel    = "net.owndock.deployment_id"
+	OrganizationIDLabel  = "net.owndock.organization_id"
 	FencingTokenLabel    = "net.owndock.fencing_token"
 	CutoverSequenceLabel = "net.owndock.cutover_sequence"
 	ProjectIDLabel       = "net.owndock.project_id"
 	ApplicationIDLabel   = "net.owndock.application_id"
 	EnvironmentIDLabel   = "net.owndock.environment_id"
+	ReleaseIDLabel       = "net.owndock.release_id"
+	RuntimeTargetIDLabel = "net.owndock.runtime_target_id"
+	ManagedHostIDLabel   = "net.owndock.managed_host_id"
 )
 
 var ErrInvalidSlot = errors.New("runtime slot identity is invalid")

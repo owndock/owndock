@@ -24,7 +24,7 @@ func TestVersion(t *testing.T) {
 	if err := json.NewDecoder(recorder.Body).Decode(&body); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
-	if body.Version != "v0.1.0" || body.Commit != "abc123" {
+	if body.Version != "v0.1.0" || body.Commit != "abc123" || body.APIContractVersion != APIContractVersion {
 		t.Fatalf("unexpected response: %+v", body)
 	}
 }

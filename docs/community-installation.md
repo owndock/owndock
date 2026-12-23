@@ -1,6 +1,6 @@
 # 社区版单节点安装与恢复
 
-本文给出面向首次试用和小型团队的单节点 Docker Compose 基线。它使用固定 MongoDB 8.3.7 Replica Set 与 FCV 8.3、已签名的 OwnDock 镜像 digest、文件型 Secret、只监听 loopback 的 HTTP 入口，以及默认开启的 Deployment/Inventory Worker。
+本文给出面向首次试用和小型团队的单节点 Docker Compose 基线。它使用固定 MongoDB 8.3.13 Replica Set 与 FCV 8.3、已签名的 OwnDock 镜像 digest、文件型 Secret、只监听 loopback 的 HTTP 入口，以及默认开启的 Deployment/Inventory Worker。
 
 正式生产安装先执行发布包内的支持矩阵预检：
 
@@ -8,7 +8,7 @@
 sudo sh deploy/preflight-community.sh
 ```
 
-脚本在创建 Secret 或启动容器前失败关闭地验证 Ubuntu Server 24.04 LTS、`amd64/arm64`、systemd、cgroup v2、Docker Engine 29.6.1、本地非符号链接 Unix Socket 与 Docker Compose v2。成功只输出不含主机身份和路径的 JSON。开发机可以阅读和验证 Compose，但不通过预检就不属于正式生产支持范围。
+脚本在创建 Secret 或启动容器前失败关闭地验证 Ubuntu Server 24.04 LTS、`amd64/arm64`、systemd、cgroup v2、Docker Engine 29.6.1、本地非符号链接 Unix Socket、Docker Compose v2，以及 Docker Engine 实际内核与固定 MongoDB 8.3.13 的兼容性。已知不兼容的 Linux 6.19 至 7.0.13 会被拒绝。Engine 内核需低于 6.19 或至少为 7.0.14。成功只输出不含主机身份和路径的 JSON，并包含实际 Docker 内核版本。开发机可以阅读和验证 Compose，但不通过预检就不属于正式生产支持范围。
 
 该拓扑不是高可用方案。正式对外服务前仍必须完成客户环境的 TLS 入口、备份恢复、远程 Runtime Target 和故障演练；缺少这些证据时按 pre-release 使用。
 
@@ -23,6 +23,13 @@ sudo sh deploy/preflight-community.sh
 - `CONTAINER_IMAGES.sigstore.json`；
 - `COMMUNITY_COMPATIBILITY_amd64.txt`；
 - `COMMUNITY_COMPATIBILITY_arm64.txt`；
+- `generate-container-manifest`；
+- `generate-community-package`；
+- `generate-production-attachment-manifest`；
+- `generate-production-evidence`；
+- `generate-production-report`；
+- `generate-release-checksums`；
+- `verify-production-evidence`；
 - `verify-community-release`；
 
 先使用精确 Tag 的 Release 工作流身份离线验证 `COMMUNITY_SHA256SUMS.sigstore.json`，再校验安装包、`CONTAINER_IMAGES.txt` 和两份原生架构兼容报告的 SHA-256。兼容报告记录精确前后版本、Server digest、commit、内核和 Docker Engine；`result=baseline` 表示首个版本不存在可比较的上一版，不能解释为相邻升级已经验证。下面的 `<tag>` 必须替换为正在安装的完整 Tag，例如 `v0.1.0`：
@@ -39,7 +46,7 @@ sha256sum --check COMMUNITY_SHA256SUMS
 tar -xzf "owndock-community_${tag#v}.tar.gz"
 ```
 
-必须先用独立安装且受信任的 Cosign 验证校验和，再由 `sha256sum` 验证下载的脚本自身，之后才能执行 `verify-community-release`。验证器会再次离线校验两个 Sigstore bundle，并拒绝缺项、额外 checksum 项、可变镜像引用、未知镜像仓库、重复镜像、版本或架构不匹配的兼容报告。
+必须先用独立安装且受信任的 Cosign 验证校验和，再由 `sha256sum` 验证下载的脚本自身，之后才能执行 `verify-community-release`。验证器会再次离线校验两个 Sigstore bundle，并拒绝缺项、额外 checksum 项、可变镜像引用、未知镜像仓库、重复镜像、版本或架构不匹配的兼容报告。`generate-community-package`、`generate-container-manifest`、`generate-production-report`、`generate-production-attachment-manifest`、`generate-production-evidence`、`generate-release-checksums` 和 `verify-production-evidence` 都进入同一精确签名清单；社区打包器只归档固定的 Git `HEAD` 文件并生成不可覆盖、同步落盘的确定性压缩包，容器工具固定校验五个仓库的独立 digest 文件并生成不可覆盖的 `CONTAINER_IMAGES.txt`，随后三个工具依次生成结构化生产报告、审阅附件清单和最终生产证据封包，checksum 工具以固定描述符双流式散列精确社区制品集合，最后一个工具复核最终生产封包。稳定 Release 额外附带并签名生产证据封包与复验回执，pre-release 不应包含生产认证声明。
 
 解包后，继续按[社区版发布候选门禁](release-readiness.md)验证容器清单和目标镜像签名，再从清单复制 `ghcr.io/owndock/owndock@sha256:...`。不要把 SemVer tag 或 `latest` 写入实际部署配置。
 
@@ -89,6 +96,42 @@ curl --fail --silent http://127.0.0.1:8000/livez
 curl --fail --silent http://127.0.0.1:8000/readyz
 ```
 
+需要产品内的指标、日志和 Trace 页面时，先验证发布包附带的不可变可观测性镜像锁和组件配置，再叠加私网 Overlay：
+
+```bash
+export OWNDOCK_LOGS_RETENTION='720h'
+export OWNDOCK_METRICS_RETENTION='720h'
+export OWNDOCK_TRACES_RETENTION='720h'
+
+sh deploy/verify-observability-images.sh
+docker compose \
+  -f deploy/community.compose.yaml \
+  -f deploy/observability.compose.yaml \
+  config --quiet
+docker compose \
+  -f deploy/community.compose.yaml \
+  -f deploy/observability.compose.yaml \
+  up -d
+```
+
+这会启用固定版本的 Prometheus、Loki 与 Tempo，并让 Server 使用 `community.observability.config.yaml`。三项保留期变量同时传给 Provider 与 OwnDock 查询边界，使用 Go duration 格式，允许 `1h` 至 `2160h`；省略时均为 `720h`。降低保留期前必须先确认容量、审计与备份要求，Provider 删除的数据无法通过放宽 API 查询窗口恢复。SLO 窗口超过指标保留期时会明确返回保留期不足，不会把部分窗口算成健康。它们只加入 Compose 私网，不映射宿主机端口。默认本地卷适合评估和小规模试用，不等同于生产对象存储、备份恢复或容量认证；新建生产环境按[可观测性对象存储](observability-object-storage.md)叠加 S3 Overlay，正式声明的边界见[产品可观测性栈](product-observability-stack.md)和[支持与认证矩阵](support-matrix.md)。
+
+告警通知只在 MongoDB 保存 `secret://<alias>`。例如 `secret://slack` 从 Server 进程环境读取 `OWNDOCK_ALERT_SLACK_ENDPOINT`；值应由部署平台的 Secret 注入提供，不要写入 `.env`、Compose 文件、Git 或命令行历史。Slack 类型仅接受 `hooks.slack.com/services/...` 或 `hooks.slack-gov.com/services/...`，不使用额外 HMAC。通用签名 Webhook 仍可使用同一别名的 `OWNDOCK_ALERT_<ALIAS>_SIGNING_SECRET`，并通过 challenge echo 验证。
+
+邮件渠道把 `OWNDOCK_ALERT_<ALIAS>_ENDPOINT` 解析为单个收件邮箱，并使用安装级 SMTP 配置：`OWNDOCK_ALERT_SMTP_ADDRESS`（必须含端口）、`OWNDOCK_ALERT_SMTP_FROM`、可选 `OWNDOCK_ALERT_SMTP_USERNAME` 与配套 `OWNDOCK_ALERT_SMTP_PASSWORD_FILE`，以及 `OWNDOCK_ALERT_SMTP_TLS_MODE=starttls|implicit`（默认 `starttls`）。不支持明文 SMTP；密码只能从有界普通 Secret 文件读取，不接受命令行或 API 输入。SMTP 地址、发件人或用户名变化后，已有渠道会拒绝投递，直至重新测试。所有渠道创建后默认停用；Slack 和邮件会发送一条可见测试消息，确认送达后才能启用。
+
+PagerDuty 渠道把 `OWNDOCK_ALERT_<ALIAS>_ENDPOINT` 解析为 32 位字母数字 Events API v2 路由密钥。OwnDock 只向固定的 `https://events.pagerduty.com/v2/enqueue` 发送该密钥，不接受自定义 PagerDuty 目标，也不使用额外 HMAC。验证会创建一条标明 OwnDock 测试的可见事件并立即用同一 `dedup_key` 恢复；确认 PagerDuty 中可见后再启用。正式告警用 Project 与 Incident 派生的稳定 `dedup_key`，`opened` 触发、`recovered` 恢复同一事件。路由密钥变化后必须重新验证。
+
+Microsoft Teams 渠道使用 Teams **Workflows** 中“收到 Teams Webhook 请求时”生成的 URL，而不是正在退役的 Microsoft 365 Connector。把完整 URL 作为 `OWNDOCK_ALERT_<ALIAS>_ENDPOINT` 注入 Secret；OwnDock 只接受端口 443、微软官方 `*.logic.azure.com` 或 `*.environment.api.powerplatform.com` 域名、固定 Workflow 路径以及 `api-version`、`sp`、`sv`、`sig` 四个签名参数。通知使用不含动作按钮的 Adaptive Card，测试会发送一张可见卡片，确认送达后才能启用。Workflow URL 变化后必须重新验证；为避免负责人离职导致流程失效，应按 [Microsoft 的 Workflows 指引](https://learn.microsoft.com/en-us/microsoftteams/platform/webhooks-and-connectors/how-to/add-incoming-webhook) 配置共同所有者。
+
+需要内置 OCI Registry 时，先验证发布包内固定的 Distribution/Caddy 镜像和实际配置，再按[内部 OCI Registry](internal-registry.md)生成独立签名材料并叠加 Registry Compose：
+
+```bash
+sh deploy/verify-registry-images.sh
+```
+
+默认 Registry 同样只适合本机单副本；生产环境必须使用 HTTPS 和共享对象存储，并完成签名密钥重叠轮换以及 Registry 存储与 MongoDB 同一恢复点的演练。不要把数据库备份误认为已经包含镜像层、manifest 或上传状态。正式 Release 安装包包含 Registry 基础 Compose、TLS/S3 Overlay、固定镜像锁、Caddy/Distribution 配置、签名初始化/轮换脚本和本手册引用的 Registry 文档，不需要回到源码仓库补文件。
+
 初始化容器只负责幂等建立 `rs0` 并等待 Primary；Server 在它成功退出后启动，再执行版本化 MongoDB migration。MongoDB 没有映射宿主机端口，Server HTTP 只绑定 `127.0.0.1`。对外访问必须经过显式 HTTPS 反向代理，并按[产品 API 入口保护](ingress-protection.md)设置可信代理 CIDR。
 
 ```mermaid
@@ -97,7 +140,7 @@ sequenceDiagram
     actor A as Administrator
     participant V as Signature Verification
     participant K as Keyfile Init
-    participant M as MongoDB 8.3.7
+    participant M as MongoDB 8.3.13
     participant I as Replica Set Init
     participant S as OwnDock Server
     participant P as HTTPS Reverse Proxy
@@ -236,3 +279,27 @@ sequenceDiagram
 ```
 
 只有实际恢复成功且恢复时间满足团队目标，才可以把“存在备份”视为可恢复能力。
+
+## 加密备份与异地取回
+
+安装 restic，演练使用 0.20.0。由备份管理员在独立主机上准备仓库。支持 SFTP、HTTPS REST 和 S3 HTTPS。生产仓库应启用追加写入或不可变保留。将仓库密码和恢复凭证保存在备份主机之外。部署机只需读取权限为 0400 或 0600 的密码文件。不要在 URL 中写入密码。
+
+```sh
+export RESTIC_REPOSITORY=sftp:backup-host:/srv/restic/owndock
+export RESTIC_PASSWORD_FILE=/run/secrets/owndock-restic
+restic snapshots
+sh deploy/offsite-community.sh push /srv/owndock/backups/example.archive.gz
+```
+
+对于已有业务的小型云主机，优先使用独立的 SFTP 账号与备份目录，无需在接收端安装 restic 或数据库。先检查可用磁盘空间、配额和带宽。加密和解密均在运行脚本的主机进行。脚本对 SFTP 使用单连接，上传和下载默认各限 512 KiB/s。可通过 `OWNDOCK_SFTP_KIB_PER_SECOND` 设置正整数。首次连接前请通过云控制台核对 SSH 主机指纹。普通 SFTP 账号可能有删除权限，另行设置独立快照或不可变备份以防误删。
+
+只对全新空仓库初始化一次。上传脚本只接受已有的数据库归档及其同名 .sha256 文件。先按上文停写并完成一致性备份，恢复服务后再上传。请记录输出中的完整 snapshot_id，并在独立恢复机上使用相同仓库配置取回。
+
+```sh
+restic check --read-data
+sh deploy/offsite-community.sh fetch "$SNAPSHOT_ID" example.archive.gz /srv/restore/new
+```
+
+目标目录必须尚不存在。校验成功后使用上文的空库恢复步骤。不要将归档覆盖到在线数据库。镜像仓库、业务存储卷、证书和外部密钥需要另行备份。测试时仅允许将明文 HTTP 传输用于本机回环接收器。
+
+在独立测试仓库设置 `OWNDOCK_TEST_OFFSITE=1` 后执行 `make test-community-integration`，可将加密上传和取回接入双副本故障与空卷恢复演练。演练会创建合成项目，停止一个 API 实例，通过另一个实例继续写入。设置 `OWNDOCK_TEST_FAILOVER_PROXY=1` 可增加同一入口的 Caddy 流量切换验证。这两项测试均在隔离容器执行，真实跨主机负载均衡和机房中断仍需单独演练。

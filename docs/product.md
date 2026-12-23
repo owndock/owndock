@@ -66,6 +66,8 @@ Container Terminal Session *--1 Deployment
 
 首版一个安装实例对应一个 Organization。Managed Host 是 Organization 纳管的实际 Linux 主机；Agent Identity 是 agent 模式 Host 当前获准出站连接的机器身份。Project 是源码、Application、构建、Release、Environment、Runtime Target、Deployment 和项目级凭据的授权、查询与名称隔离边界。Project 通过 Runtime Target 获得某台 Host 上 Docker Engine 的部署入口，不自动获得主机级权限。
 
+控制台提供 Organization 全局资源搜索，后端只在调用者当前可访问的 Project 范围内聚合 Project、Application、Environment 和 Runtime Target；Managed Host 结果还要求独立的主机读取权限。搜索有长度、类型和结果数量上限，只匹配资源名称并返回安全状态，不索引或返回 Endpoint、凭据、变量和 Secret 引用。
+
 ### Managed Host 与 Agent Identity
 
 Managed Host 支持 `agent` 和 `direct` 两种连接模式。Agent 模式适合内网主机：Agent 使用一次性 enrollment 获取绑定 Host 和安装 instance 的 mTLS 客户端证书，后续主动出站连接。Direct 模式由 Server 连接受保护的 Docker API。两种模式不会静默回退或混用。
@@ -74,7 +76,7 @@ Managed Host 支持 `agent` 和 `direct` 两种连接模式。Agent 模式适合
 
 ### Template
 
-Template 是可选的 Application 创建预设。实例化时复制配置快照，Template 后续修改不会自动改变已有 Application。内置 Template 属于社区核心；复杂继承、自动同步和模板治理不进入首发。
+Template 是可选的 Application 创建预设。目录同时包含社区内置模板和 Organization Owner 管理的版本化自定义模板；实例化时复制配置快照，Template 后续修改不会自动改变已有 Application。复杂继承、自动同步和模板市场不进入当前边界。
 
 ### Application
 
@@ -119,9 +121,11 @@ Terminal Session 是短期、可审计的受控操作，不是通用 Docker Prox
 | Developer | Application、Build Configuration、构建/取消/重试、Release、部署和状态查看 |
 | Viewer | 只读查看资源、状态和允许公开的审计信息 |
 
-Owner 是 Organization 全局角色并隐式访问全部 Project；受邀用户默认没有 Project 权限，必须显式绑定为 Maintainer、Developer 或 Viewer。Project 角色不写入 Session，每次请求实时解析，因此降权和移除立即生效。所有写操作和权限变更都必须形成基础审计事件。OIDC 保留为稳定扩展边界，但社区版首个用例不依赖 OIDC。主机终端属于独立的 Organization 高权限，不因 Maintainer 拥有 Project Runtime Target 而自动获得。
+Owner 是 Organization 全局角色并隐式访问全部 Project；受邀用户默认没有 Project 权限，必须显式绑定为 Maintainer、Developer 或 Viewer。Project 角色不写入 Session，每次请求实时解析，因此降权和移除立即生效。所有写操作和权限变更都必须形成基础审计事件。审计中心支持 Project、操作人、动作、资源、请求 ID 与时间范围的服务端精确筛选、稳定游标分页，以及最多 1,000 条的已审计 NDJSON 导出；非 Owner 必须选择当前仍有权访问的 Project。组织资料可由所有已登录成员读取，名称只允许 Owner 通过版本校验修改，并与审计事件在同一事务提交。Owner 可签发一次显示、短时有效的本地密码重置链接；完成重置会消费 Token 并撤销用户全部 Session。可选 OIDC 使用 Code + PKCE/nonce，只绑定已预先创建、邮箱已验证的用户，不做 JIT 建号；停用用户同时失去本地和 SSO 访问。主机终端属于独立的 Organization 高权限，不因 Maintainer 拥有 Project Runtime Target 而自动获得。
 
 ## 商业边界
+
+产品监控、Project 级可用性/响应时间 SLO 与错误预算、集中日志和 Trace 的采集、存储、权限与脱敏技术边界见[产品可观测性技术栈](product-observability-stack.md)。监控总览与服务表使用授权 Application Route 的精确计数器增量和合并直方图桶计算请求量、5xx 比例、流量及 P50/P95/P99，并返回可读 Application 名称；图表采样仅用于趋势展示。SLO 支持 Application 与可选 Environment 范围、1/7/30 日滚动窗口和版本化审计修改；可用性按请求/5xx 精确增量计算，响应时间目标按固定导出直方图边界统计阈值内外的请求数，不会通过图表采样或 P95 曲线近似错误预算。缺失遥测、Provider 故障、路由集合截断或异常计数不会被解释为健康。告警规则可引用现有 SLO，并使用 `5m+1h`、`30m+6h` 或 `2h+24h` 短/长窗口组合；仅当两个窗口同时超过预算消耗阈值时打开事件，任一窗口恢复后进入现有恢复与通知流程。Project Maintainer 还可安排最长 30 天、最多提前一年的版本化维护窗口，并按 Application、Environment 和 Runtime Target 缩小范围；窗口只抑制匹配的新建事件和静默到期后的重新打开，不会删除、恢复或改写已有事件与指标证据。创建与修改写入审计，窗口结束 90 天后才清理其控制记录。
 
 OwnDock 采用 Open Core：
 

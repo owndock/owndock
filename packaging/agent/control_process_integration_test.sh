@@ -15,7 +15,9 @@ for executable in "$agent" "$config_tool" "$server_tool"; do
         fail "all inputs must be executable regular files"
 done
 
-workspace=$(mktemp -d "${TMPDIR:-/tmp}/owndock-agent-control.XXXXXX")
+temporary_root=${TMPDIR:-/tmp}
+temporary_root=${temporary_root%/}
+workspace=$(mktemp -d "$temporary_root/owndock-agent-control.XXXXXX")
 agent_pid=
 server_pid=
 cleanup() {

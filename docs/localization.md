@@ -17,7 +17,7 @@ OwnDock 从首版按多语言产品设计。首批支持：
 4. 安装级默认语言；
 5. `en-US` 兜底。
 
-未登录的 Setup/Login 页面使用浏览器语言；登录后使用用户偏好。切换语言不刷新业务数据、不改变资源 ID，也不修改 Project 或 Organization 数据。用户语言偏好接口尚未实现前，Web 可以只保存在浏览器本地；不能把它写入 Bearer Token。
+未登录的 Setup/Login 页面使用浏览器语言或当前标签页选择；登录后优先使用用户资料中的 `locale`。Web 通过已认证的 `PUT /api/v1/auth/me` 保存 `zh-CN` 或 `en-US`，换设备和新会话会自动恢复。切换语言不刷新业务数据、不改变资源 ID，也不修改 Project 或 Organization 数据；语言偏好不写入 Bearer Token。
 
 ## API 与 Web 的职责
 

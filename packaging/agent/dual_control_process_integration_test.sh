@@ -410,10 +410,17 @@ run_host_container_terminal_fault_phase() {
 	terminal_output_backpressure=false
 	terminal_input_backpressure=false
 	terminal_phase_timeout=20s
+	terminal_result_attempt_limit=200
 	[ "$fault" = output-backpressure ] && terminal_output_backpressure=true
 	if [ "$fault" = input-backpressure ]; then
 		terminal_input_backpressure=true
-		terminal_phase_timeout=35s
+		# A loaded release-candidate run can spend several seconds establishing the
+		# control stream before the fixture starts its bounded 20-second disconnect
+		# observation. Keep the outer deadline and result wait outside that bound so
+		# scheduler pressure cannot turn a successful fail-closed disconnect into a
+		# timing-only failure.
+		terminal_phase_timeout=60s
+		terminal_result_attempt_limit=600
 	fi
 	phase_ready=$workspace/container-terminal-$fault-ready
 	phase_result=$workspace/container-terminal-$fault-result-a
@@ -501,7 +508,7 @@ run_host_container_terminal_fault_phase() {
 			;;
 		*) fail "container terminal fault is invalid" ;;
 	esac
-	wait_for_file "$phase_result" 200
+	wait_for_file "$phase_result" "$terminal_result_attempt_limit"
 	wait "$server_pid" || fail "Host A container terminal $fault phase failed"
 	server_pid=
 	[ ! -e "$unused_result" ] || fail "container terminal crossed Host identity"

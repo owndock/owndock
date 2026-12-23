@@ -21,6 +21,8 @@ RestartSec=5s
 TimeoutStopSec=30s
 KillMode=control-group
 UMask=0077
+RuntimeDirectory=owndock-agent
+RuntimeDirectoryMode=0770
 
 NoNewPrivileges=yes
 ProtectSystem=strict
@@ -43,7 +45,7 @@ SystemCallArchitectures=native
 CapabilityBoundingSet=
 AmbientCapabilities=
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
-ReadWritePaths=/var/lib/owndock-agent
+ReadWritePaths=/var/lib/owndock-agent /run/owndock-agent
 
 LimitNOFILE=65536
 TasksMax=2048

@@ -196,7 +196,7 @@ func (r *Runner) RunOnce(ctx context.Context) (runErr error) {
 		var buildErr error
 		output, buildErr = r.builder.Build(stepContext, biz.BuildExecutionRequest{
 			BuildID: item.ID, ProjectID: item.ProjectID, Generation: item.Lease.Generation,
-			Workspace: destination, Configuration: item.Configuration, Credential: registryCredential,
+			OriginalTrigger: item.OriginalTrigger, Trigger: item.TriggerSource, Ref: item.Revision.Ref, Workspace: destination, Configuration: item.Configuration, Credential: registryCredential,
 			LogSink: r.buildLogSink(item),
 		})
 		return buildErr
@@ -373,6 +373,8 @@ func categorizeCheckout(err error) biz.BuildFailureCategory {
 
 func categorizeBuildExecution(err error) biz.BuildFailureCategory {
 	switch {
+	case errors.Is(err, biz.ErrPipelineCheck):
+		return biz.BuildFailureCheck
 	case errors.Is(err, biz.ErrRegistryAuthentication):
 		return biz.BuildFailureRegistryAuthentication
 	case errors.Is(err, biz.ErrRegistryPushFailed):

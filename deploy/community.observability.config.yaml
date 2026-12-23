@@ -1,0 +1,74 @@
+server:
+  http:
+    address: 0.0.0.0:8000
+    timeout: 30s
+    shutdown_timeout: 15s
+    cors_allowed_origins: []
+
+observability:
+  tracing:
+    enabled: true
+    endpoint: tempo:4318
+    insecure: true
+    sample_ratio: 1
+  traces:
+    enabled: true
+    endpoint: http://tempo:3200
+    query_timeout: 10s
+    retention_env: OWNDOCK_TRACES_RETENTION
+  logs:
+    enabled: true
+    endpoint: http://loki:3100
+    query_timeout: 10s
+    retention_env: OWNDOCK_LOGS_RETENTION
+  metrics:
+    enabled: true
+    endpoint: http://prometheus:9090
+    query_timeout: 10s
+    retention_env: OWNDOCK_METRICS_RETENTION
+
+product:
+  enabled: true
+  vulnerability_rescan_enabled: false
+  vulnerability_rescan_poll_interval: 5m
+  vulnerability_rescan_retry_interval: 6h
+  vulnerability_rescan_operation_timeout: 30s
+  vulnerability_rescan_candidate_limit: 100
+
+runtime:
+  deployment_worker:
+    enabled: true
+    poll_interval: 2s
+    lease_duration: 30s
+    operation_timeout: 10m
+  inventory_worker:
+    enabled: true
+    poll_interval: 2s
+    sync_interval: 5m
+    retry_interval: 30s
+    event_poll_interval: 1s
+    event_wait: 2s
+    lease_duration: 2m
+    operation_timeout: 1m
+    command_timeout: 20s
+    concurrency: 2
+    event_concurrency: 4
+    candidate_limit: 256
+    max_chunk_bytes: 49152
+
+security:
+  bootstrap_token_env: ""
+  bootstrap_token_file: /run/secrets/owndock-bootstrap-token
+  session_ttl: 24h
+
+database:
+  mongo:
+    enabled: true
+    uri_env: ""
+    uri_file: /run/secrets/owndock-mongodb-uri
+    database: owndock
+    connect_timeout: 30s
+    operation_timeout: 10s
+    max_idle_time: 5m
+    min_pool_size: 0
+    max_pool_size: 100

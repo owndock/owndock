@@ -11,8 +11,9 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"strconv"
+
 	"strings"
+	"sync"
 	"time"
 
 	containertypes "github.com/docker/cli/cli/config/types"
@@ -23,6 +24,7 @@ import (
 	"github.com/moby/buildkit/session/auth/authprovider"
 	"github.com/opencontainers/go-digest"
 	"github.com/owndock/owndock/internal/modules/build/biz"
+	"github.com/owndock/owndock/internal/shared/egressproxy"
 	"github.com/owndock/owndock/internal/shared/registryauth"
 	"github.com/tonistiigi/fsutil"
 )
@@ -69,7 +71,7 @@ func NewBuildKitGateway(ctx context.Context, resolver biz.RegistrySecretResolver
 		return nil, ErrInvalidBuildKitConfiguration
 	}
 	proxyURL := strings.TrimSpace(options.EgressProxyURL)
-	if !validBuildEgressProxyURL(proxyURL) {
+	if !egressproxy.ValidBuildProxyURL(proxyURL) {
 		return nil, ErrInvalidBuildKitConfiguration
 	}
 	return newBuildKitGateway(ctx, resolver, expectedVersion, proxyURL, factory)
@@ -78,7 +80,7 @@ func NewBuildKitGateway(ctx context.Context, resolver biz.RegistrySecretResolver
 func newBuildKitGateway(ctx context.Context, resolver biz.RegistrySecretResolver, expectedVersion string,
 	egressProxyURL string, factory buildKitClientFactory) (*BuildKitGateway, error) {
 	if resolver == nil || factory == nil || strings.TrimSpace(expectedVersion) == "" ||
-		!validBuildEgressProxyURL(egressProxyURL) {
+		!egressproxy.ValidBuildProxyURL(egressProxyURL) {
 		return nil, ErrInvalidBuildKitConfiguration
 	}
 	client, err := factory(ctx)
@@ -190,48 +192,84 @@ func (g *BuildKitGateway) Build(ctx context.Context, request biz.BuildExecutionR
 	operationContext, cancel := context.WithTimeout(ctx, time.Duration(request.Configuration.TimeoutSeconds)*time.Second)
 	defer cancel()
 	imageName := buildImageName(request.Configuration.ImageRepository, request.BuildID)
-	auth := authprovider.NewDockerAuthProvider(authprovider.DockerAuthProviderConfig{
-		AuthConfigProvider: registryAuthProvider(request.Credential, password),
-	})
-	statusChannel := make(chan *buildkitclient.SolveStatus, 16)
-	statusDone := make(chan struct{})
-	logger := newBuildKitStatusLogger(request.LogSink, request.Credential.Username, password)
-	go func() {
-		logger.Consume(operationContext, statusChannel)
-		close(statusDone)
-	}()
-	response, err := client.Solve(operationContext, nil, buildkitclient.SolveOpt{
-		Frontend: "gateway.v0",
-		FrontendAttrs: map[string]string{
-			"source":                PinnedDockerfileFrontend,
-			"filename":              dockerfileName,
-			"platform":              string(request.Configuration.TargetPlatform),
-			"build-arg:HTTP_PROXY":  g.egressProxyURL,
-			"build-arg:HTTPS_PROXY": g.egressProxyURL,
-			"build-arg:http_proxy":  g.egressProxyURL,
-			"build-arg:https_proxy": g.egressProxyURL,
-			"build-arg:NO_PROXY":    "",
-			"build-arg:no_proxy":    "",
-		},
-		LocalMounts: map[string]fsutil.FS{"context": local, "dockerfile": local},
-		Exports: []buildkitclient.ExportEntry{{
-			Type: "image",
-			Attrs: map[string]string{
-				"name": imageName, "push": "true", "name-canonical": "true", "oci-mediatypes": "true",
-			},
-		}},
-		Session: []session.Attachable{auth},
-		Ref:     fmt.Sprintf("%s/%d", request.BuildID, request.Generation),
-	}, statusChannel)
-	<-statusDone
-	if err != nil {
-		if logger.NetworkDenied() {
-			return biz.BuildExecutionOutput{}, biz.ErrBuildNetworkDenied
-		}
-		return biz.BuildExecutionOutput{}, classifyBuildKitError(ctx, operationContext, err)
+	if sink := request.LogSink; sink != nil {
+		var mu sync.Mutex
+		request.LogSink = func(c context.Context, s biz.BuildLogStage, m string) { mu.Lock(); defer mu.Unlock(); sink(c, s, m) }
 	}
-	if response == nil {
-		return biz.BuildExecutionOutput{}, biz.ErrInvalidBuildOutput
+	solve := func(target string, check bool, attempt int) (*buildkitclient.SolveResponse, error) {
+		auth := authprovider.NewDockerAuthProvider(authprovider.DockerAuthProviderConfig{
+			AuthConfigProvider: registryAuthProvider(request.Credential, password),
+		})
+		statusChannel := make(chan *buildkitclient.SolveStatus, 16)
+		statusDone := make(chan struct{})
+		sink := request.LogSink
+		if check && sink != nil {
+			sink = func(ctx context.Context, _ biz.BuildLogStage, message string) {
+				request.LogSink(ctx, biz.BuildLogStageCheck, "["+target+"] "+message)
+			}
+		}
+		logger := newBuildKitStatusLogger(sink, request.Credential.Username, password)
+		go func() {
+			logger.Consume(operationContext, statusChannel)
+			close(statusDone)
+		}()
+		opt := buildkitclient.SolveOpt{
+			Frontend: "gateway.v0",
+			FrontendAttrs: map[string]string{
+				"source":                PinnedDockerfileFrontend,
+				"filename":              dockerfileName,
+				"platform":              string(request.Configuration.TargetPlatform),
+				"build-arg:HTTP_PROXY":  g.egressProxyURL,
+				"build-arg:HTTPS_PROXY": g.egressProxyURL,
+				"build-arg:http_proxy":  g.egressProxyURL,
+				"build-arg:https_proxy": g.egressProxyURL,
+				"build-arg:NO_PROXY":    "",
+				"build-arg:no_proxy":    "",
+			},
+			LocalMounts: map[string]fsutil.FS{"context": local, "dockerfile": local},
+			Exports: []buildkitclient.ExportEntry{{
+				Type: "image",
+				Attrs: map[string]string{
+					"name": imageName, "push": "true", "name-canonical": "true", "oci-mediatypes": "true",
+				},
+			}},
+			Session: []session.Attachable{auth},
+			Ref:     fmt.Sprintf("%s/%d", request.BuildID, request.Generation),
+		}
+		for name, value := range request.Configuration.Pipeline.Args {
+			opt.FrontendAttrs["build-arg:"+name] = value
+		}
+		if target != "" {
+			opt.FrontendAttrs["target"] = target
+		}
+		if check {
+			opt.Exports = nil
+			opt.Ref += "/check/" + target
+			if attempt > 0 {
+				opt.Ref += fmt.Sprintf("/retry-%d", attempt)
+			}
+			opt.FrontendAttrs["no-cache"] = target
+		}
+		response, err := client.Solve(operationContext, nil, opt, statusChannel)
+		<-statusDone
+		if err != nil {
+			if logger.NetworkDenied() {
+				return nil, biz.ErrBuildNetworkDenied
+			}
+			return nil, classifyBuildKitError(ctx, operationContext, err)
+		}
+
+		if response == nil {
+			return nil, biz.ErrInvalidBuildOutput
+		}
+		return response, nil
+	}
+	if err := runChecks(operationContext, request, func(target string, attempt int) error { _, err := solve(target, true, attempt); return err }); err != nil {
+		return biz.BuildExecutionOutput{}, err
+	}
+	response, err := solve(request.Configuration.Pipeline.Target, false, 0)
+	if err != nil {
+		return biz.BuildExecutionOutput{}, err
 	}
 	value := strings.TrimSpace(response.ExporterResponse[exptypes.ExporterImageDigestKey])
 	descriptor, err := digest.Parse(value)
@@ -239,24 +277,6 @@ func (g *BuildKitGateway) Build(ctx context.Context, request biz.BuildExecutionR
 		return biz.BuildExecutionOutput{}, biz.ErrInvalidBuildOutput
 	}
 	return biz.BuildExecutionOutput{ImageDigest: request.Configuration.ImageRepository + "@" + descriptor.String()}, nil
-}
-
-func validBuildEgressProxyURL(value string) bool {
-	if value == "" || value != strings.TrimSpace(value) || value != strings.ToLower(value) {
-		return false
-	}
-	parsed, err := url.Parse(value)
-	if err != nil || parsed.Scheme != "http" || parsed.User != nil || parsed.Hostname() == "" ||
-		parsed.Path != "" || parsed.RawPath != "" || parsed.RawQuery != "" || parsed.Fragment != "" ||
-		parsed.String() != value {
-		return false
-	}
-	_, port, err := net.SplitHostPort(parsed.Host)
-	if err != nil {
-		return false
-	}
-	portNumber, err := strconv.Atoi(port)
-	return err == nil && portNumber >= 1 && portNumber <= 65535
 }
 
 func buildInputPaths(request biz.BuildExecutionRequest) (string, string, error) {
@@ -384,7 +404,7 @@ func classifyBuildKitError(parentContext, operationContext context.Context, err 
 		strings.Contains(message, "requested access to the resource is denied") {
 		return biz.ErrRegistryAuthentication
 	}
-	if strings.Contains(message, "push") || strings.Contains(message, "registry") {
+	if strings.Contains(message, "push") {
 		return biz.ErrRegistryPushFailed
 	}
 	return biz.ErrBuildExecutionFailed

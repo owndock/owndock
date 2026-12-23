@@ -1,6 +1,10 @@
 package service
 
 import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"sort"
@@ -9,6 +13,9 @@ import (
 	"time"
 
 	"github.com/owndock/owndock/internal/modules/controlplane/biz"
+	deploymentbiz "github.com/owndock/owndock/internal/modules/deployment/biz"
+	managedhostbiz "github.com/owndock/owndock/internal/modules/managedhost/biz"
+	runtimeinventorybiz "github.com/owndock/owndock/internal/modules/runtimeinventory/biz"
 	"github.com/owndock/owndock/internal/platform/httpx"
 	sharedaudit "github.com/owndock/owndock/internal/shared/audit"
 	"github.com/owndock/owndock/internal/shared/registryauth"
@@ -18,11 +25,81 @@ import (
 )
 
 type HTTP struct {
-	useCase *biz.UseCase
+	useCase             *biz.UseCase
+	overviewDeployments organizationOverviewDeploymentRepository
+	overviewHosts       organizationOverviewManagedHostRepository
+	overviewContainers  organizationOverviewContainerRepository
+	now                 func() time.Time
+}
+
+type organizationOverviewDeploymentRepository interface {
+	List(context.Context, string, string, string) ([]deploymentbiz.Deployment, error)
+}
+
+type organizationOverviewManagedHostRepository interface {
+	List(context.Context, string) ([]managedhostbiz.ManagedHost, error)
+}
+
+type organizationOverviewContainerRepository interface {
+	SummarizeProjects(context.Context, string, []string) (runtimeinventorybiz.ContainerHealthSummary, error)
+}
+
+const (
+	organizationOverviewProjectLimit          = 50
+	organizationOverviewRecentDeploymentLimit = 20
+)
+
+type organizationProjectSummary struct {
+	Project               biz.Project
+	ApplicationCount      int
+	RuntimeTargetCount    int
+	DeploymentCount       int
+	ActiveDeploymentCount int
+	FailedDeploymentCount int
+}
+
+type organizationOverview struct {
+	GeneratedAt               time.Time
+	ProjectCount              int
+	ProjectsIncluded          int
+	Truncated                 bool
+	ApplicationCount          int
+	RuntimeTargetCount        int
+	ReadyRuntimeTargetCount   int
+	DeploymentCount           int
+	ActiveDeploymentCount     int
+	SuccessfulDeploymentCount int
+	FailedDeploymentCount     int
+	ManagedHostsAvailable     bool
+	ManagedHostCount          int
+	OnlineManagedHostCount    int
+	OfflineManagedHostCount   int
+	ContainersAvailable       bool
+	ContainerSummary          runtimeinventorybiz.ContainerHealthSummary
+	Projects                  []organizationProjectSummary
+	RecentDeployments         []deploymentbiz.Deployment
+}
+
+func (s *HTTP) WithOrganizationContainerOverview(containers organizationOverviewContainerRepository) *HTTP {
+	s.overviewContainers = containers
+	return s
 }
 
 func NewHTTP(useCase *biz.UseCase) *HTTP {
-	return &HTTP{useCase: useCase}
+	return &HTTP{useCase: useCase, now: time.Now}
+}
+
+func (s *HTTP) WithOrganizationOverview(
+	deployments organizationOverviewDeploymentRepository,
+	hosts organizationOverviewManagedHostRepository,
+	now func() time.Time,
+) *HTTP {
+	s.overviewDeployments = deployments
+	s.overviewHosts = hosts
+	if now != nil {
+		s.now = now
+	}
+	return s
 }
 
 func (s *HTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -36,12 +113,24 @@ func (s *HTTP) Handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	segments := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+	if len(segments) == 3 && segments[0] == "api" && segments[1] == "v1" && segments[2] == "overview" {
+		s.organizationOverview(w, r, principal)
+		return
+	}
+	if len(segments) == 3 && segments[0] == "api" && segments[1] == "v1" && segments[2] == "search" {
+		s.organizationSearch(w, r, principal)
+		return
+	}
 	if len(segments) == 3 && segments[0] == "api" && segments[1] == "v1" && segments[2] == "projects" {
 		s.projects(w, r, principal)
 		return
 	}
 	if len(segments) == 3 && segments[0] == "api" && segments[1] == "v1" && segments[2] == "audit-events" {
 		s.auditEvents(w, r, principal)
+		return
+	}
+	if len(segments) == 4 && segments[0] == "api" && segments[1] == "v1" && segments[2] == "audit-events" && segments[3] == "export" {
+		s.auditEventsExport(w, r, principal)
 		return
 	}
 	if len(segments) == 3 && segments[0] == "api" && segments[1] == "v1" && segments[2] == "templates" {
@@ -91,6 +180,238 @@ func (s *HTTP) Handle(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	httpx.ErrorRequest(w, r, http.StatusNotFound, "not_found")
+}
+
+const (
+	organizationSearchDefaultLimit = 20
+	organizationSearchMaximumLimit = 50
+	searchResourceManagedHost      = "managed_host"
+)
+
+func (s *HTTP) organizationSearch(w http.ResponseWriter, r *http.Request, principal security.Principal) {
+	if r.Method != http.MethodGet {
+		httpx.ErrorRequest(w, r, http.StatusMethodNotAllowed, "method_not_allowed")
+		return
+	}
+	allowedQuery := map[string]struct{}{"q": {}, "types": {}, "limit": {}}
+	for key, values := range r.URL.Query() {
+		if _, ok := allowedQuery[key]; !ok || len(values) != 1 {
+			httpx.ErrorRequest(w, r, http.StatusBadRequest, "invalid_search")
+			return
+		}
+	}
+	query := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
+	if length := len([]rune(query)); length < 2 || length > 80 {
+		httpx.ErrorRequest(w, r, http.StatusBadRequest, "invalid_search")
+		return
+	}
+	limit := organizationSearchDefaultLimit
+	if rawLimit := strings.TrimSpace(r.URL.Query().Get("limit")); rawLimit != "" {
+		parsed, err := strconv.Atoi(rawLimit)
+		if err != nil || parsed < 1 || parsed > organizationSearchMaximumLimit {
+			httpx.ErrorRequest(w, r, http.StatusBadRequest, "invalid_search")
+			return
+		}
+		limit = parsed
+	}
+	requested, projectTypes, hostsRequested, ok := parseSearchTypes(r.URL.Query().Get("types"))
+	if !ok {
+		httpx.ErrorRequest(w, r, http.StatusBadRequest, "invalid_search")
+		return
+	}
+	items := make([]organizationSearchItemResponse, 0, organizationSearchMaximumLimit+1)
+	truncated := false
+	if len(projectTypes) > 0 {
+		projectItems, projectTruncated, err := s.useCase.SearchResources(
+			r.Context(), principal, query, projectTypes, organizationSearchMaximumLimit,
+		)
+		if writeError(w, r, err) {
+			return
+		}
+		truncated = projectTruncated
+		for _, item := range projectItems {
+			items = append(items, organizationSearchItemResponse{
+				Type: string(item.Type), ID: item.ID, Name: item.Name,
+				ProjectID: item.ProjectID, ProjectName: item.ProjectName, Status: item.Status,
+			})
+		}
+	}
+	if hostsRequested && principal.Require(security.PermissionManagedHostRead) == nil && s.overviewHosts != nil {
+		hosts, err := s.overviewHosts.List(r.Context(), principal.OrganizationID)
+		if writeError(w, r, err) {
+			return
+		}
+		for _, host := range hosts {
+			if strings.Contains(strings.ToLower(host.Name), query) {
+				items = append(items, organizationSearchItemResponse{
+					Type: searchResourceManagedHost, ID: host.ID, Name: host.Name, Status: string(host.Status),
+				})
+			}
+		}
+	}
+	typeOrder := map[string]int{
+		string(biz.SearchResourceProject): 0, string(biz.SearchResourceApplication): 1,
+		string(biz.SearchResourceEnvironment): 2, string(biz.SearchResourceRuntimeTarget): 3,
+		searchResourceManagedHost: 4,
+	}
+	sort.SliceStable(items, func(left, right int) bool {
+		leftPrefix := strings.HasPrefix(strings.ToLower(items[left].Name), query)
+		rightPrefix := strings.HasPrefix(strings.ToLower(items[right].Name), query)
+		if leftPrefix != rightPrefix {
+			return leftPrefix
+		}
+		if typeOrder[items[left].Type] != typeOrder[items[right].Type] {
+			return typeOrder[items[left].Type] < typeOrder[items[right].Type]
+		}
+		leftName, rightName := strings.ToLower(items[left].Name), strings.ToLower(items[right].Name)
+		if leftName != rightName {
+			return leftName < rightName
+		}
+		return items[left].ID < items[right].ID
+	})
+	if len(items) > limit {
+		items, truncated = items[:limit], true
+	}
+	httpx.JSON(w, http.StatusOK, organizationSearchResponse{
+		Query: query, Types: requested, Items: items, Truncated: truncated,
+	})
+}
+
+func parseSearchTypes(raw string) ([]string, []biz.SearchResourceType, bool, bool) {
+	if strings.TrimSpace(raw) == "" {
+		return []string{
+				string(biz.SearchResourceProject), string(biz.SearchResourceApplication),
+				string(biz.SearchResourceEnvironment), string(biz.SearchResourceRuntimeTarget),
+				searchResourceManagedHost,
+			}, []biz.SearchResourceType{
+				biz.SearchResourceProject, biz.SearchResourceApplication,
+				biz.SearchResourceEnvironment, biz.SearchResourceRuntimeTarget,
+			}, true, true
+	}
+	requested := make([]string, 0, 5)
+	projectTypes := make([]biz.SearchResourceType, 0, 4)
+	seen := map[string]struct{}{}
+	hostsRequested := false
+	for _, value := range strings.Split(raw, ",") {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			return nil, nil, false, false
+		}
+		if _, duplicate := seen[value]; duplicate {
+			continue
+		}
+		seen[value] = struct{}{}
+		if value == searchResourceManagedHost {
+			hostsRequested = true
+			requested = append(requested, value)
+			continue
+		}
+		resourceType := biz.SearchResourceType(value)
+		if !resourceType.Valid() {
+			return nil, nil, false, false
+		}
+		requested = append(requested, value)
+		projectTypes = append(projectTypes, resourceType)
+	}
+	if len(requested) == 0 {
+		return nil, nil, false, false
+	}
+	return requested, projectTypes, hostsRequested, true
+}
+
+func (s *HTTP) organizationOverview(
+	w http.ResponseWriter,
+	r *http.Request,
+	principal security.Principal,
+) {
+	if r.Method != http.MethodGet {
+		httpx.ErrorRequest(w, r, http.StatusMethodNotAllowed, "method_not_allowed")
+		return
+	}
+	if s.overviewDeployments == nil {
+		httpx.ErrorRequest(w, r, http.StatusServiceUnavailable, "overview_unavailable")
+		return
+	}
+	projects, err := s.useCase.ListProjects(r.Context(), principal)
+	if writeError(w, r, err) {
+		return
+	}
+	sort.SliceStable(projects, func(left, right int) bool { return projects[left].CreatedAt.After(projects[right].CreatedAt) })
+	overview := organizationOverview{GeneratedAt: s.now().UTC(), ProjectCount: len(projects), ProjectsIncluded: len(projects)}
+	if len(projects) > organizationOverviewProjectLimit {
+		overview.ProjectsIncluded, overview.Truncated = organizationOverviewProjectLimit, true
+		projects = projects[:organizationOverviewProjectLimit]
+	}
+	for _, project := range projects {
+		applications, listErr := s.useCase.ListApplications(r.Context(), principal, project.ID)
+		if writeError(w, r, listErr) {
+			return
+		}
+		targets, listErr := s.useCase.ListRuntimeTargets(r.Context(), principal, project.ID)
+		if writeError(w, r, listErr) {
+			return
+		}
+		deployments, listErr := s.overviewDeployments.List(r.Context(), project.ID, "", "")
+		if writeError(w, r, listErr) {
+			return
+		}
+		summary := organizationProjectSummary{Project: project, ApplicationCount: len(applications), RuntimeTargetCount: len(targets), DeploymentCount: len(deployments)}
+		for _, target := range targets {
+			if target.Status == biz.RuntimeTargetStatusReady {
+				overview.ReadyRuntimeTargetCount++
+			}
+		}
+		for _, deployment := range deployments {
+			switch deployment.Status {
+			case deploymentbiz.StatusQueued, deploymentbiz.StatusPreparing, deploymentbiz.StatusDeploying, deploymentbiz.StatusCommitting, deploymentbiz.StatusCanceling:
+				summary.ActiveDeploymentCount++
+			case deploymentbiz.StatusFailed:
+				summary.FailedDeploymentCount++
+			case deploymentbiz.StatusSucceeded:
+				overview.SuccessfulDeploymentCount++
+			}
+		}
+		overview.ApplicationCount += summary.ApplicationCount
+		overview.RuntimeTargetCount += summary.RuntimeTargetCount
+		overview.DeploymentCount += summary.DeploymentCount
+		overview.ActiveDeploymentCount += summary.ActiveDeploymentCount
+		overview.FailedDeploymentCount += summary.FailedDeploymentCount
+		overview.Projects = append(overview.Projects, summary)
+		overview.RecentDeployments = append(overview.RecentDeployments, deployments...)
+	}
+	sort.SliceStable(overview.RecentDeployments, func(left, right int) bool {
+		return overview.RecentDeployments[left].UpdatedAt.After(overview.RecentDeployments[right].UpdatedAt)
+	})
+	if len(overview.RecentDeployments) > organizationOverviewRecentDeploymentLimit {
+		overview.RecentDeployments = overview.RecentDeployments[:organizationOverviewRecentDeploymentLimit]
+	}
+	if principal.Require(security.PermissionManagedHostRead) == nil && s.overviewHosts != nil {
+		hosts, listErr := s.overviewHosts.List(r.Context(), principal.OrganizationID)
+		if writeError(w, r, listErr) {
+			return
+		}
+		overview.ManagedHostsAvailable, overview.ManagedHostCount = true, len(hosts)
+		for _, host := range hosts {
+			if host.Status == managedhostbiz.StatusOnline {
+				overview.OnlineManagedHostCount++
+			}
+			if host.Status == managedhostbiz.StatusOffline {
+				overview.OfflineManagedHostCount++
+			}
+		}
+	}
+	if principal.Require(security.PermissionRuntimeInventoryRead) == nil && s.overviewContainers != nil {
+		projectIDs := make([]string, len(projects))
+		for index := range projects {
+			projectIDs[index] = projects[index].ID
+		}
+		summary, listErr := s.overviewContainers.SummarizeProjects(r.Context(), principal.OrganizationID, projectIDs)
+		if writeError(w, r, listErr) {
+			return
+		}
+		overview.ContainersAvailable, overview.ContainerSummary = true, summary
+	}
+	httpx.JSON(w, http.StatusOK, organizationOverviewResponseFromDomain(overview))
 }
 
 func (s *HTTP) application(
@@ -182,7 +503,7 @@ func (s *HTTP) projectMembers(
 			Email string        `json:"email"`
 			Role  security.Role `json:"role"`
 		}
-		if !decodeRequest(w, r, &request) {
+		if !httpx.DecodeRequest(w, r, &request) {
 			return
 		}
 		item, err := s.useCase.CreateProjectMember(
@@ -207,7 +528,7 @@ func (s *HTTP) projectMember(
 			Role            security.Role `json:"role"`
 			ExpectedVersion uint64        `json:"expected_version"`
 		}
-		if !decodeRequest(w, r, &request) {
+		if !httpx.DecodeRequest(w, r, &request) {
 			return
 		}
 		if request.ExpectedVersion == 0 {
@@ -276,7 +597,7 @@ func (s *HTTP) projects(w http.ResponseWriter, r *http.Request, principal securi
 		var request struct {
 			Name string `json:"name"`
 		}
-		if !decodeRequest(w, r, &request) {
+		if !httpx.DecodeRequest(w, r, &request) {
 			return
 		}
 		item, err := s.useCase.CreateProject(
@@ -313,7 +634,7 @@ func (s *HTTP) applications(
 			Name       string `json:"name"`
 			TemplateID string `json:"template_id"`
 		}
-		if !decodeRequest(w, r, &request) {
+		if !httpx.DecodeRequest(w, r, &request) {
 			return
 		}
 		item, err := s.useCase.CreateApplicationFromTemplate(
@@ -334,19 +655,33 @@ func (s *HTTP) templates(
 	r *http.Request,
 	principal security.Principal,
 ) {
-	if r.Method != http.MethodGet {
+	switch r.Method {
+	case http.MethodGet:
+		items, err := s.useCase.ListTemplates(r.Context(), principal)
+		if writeError(w, r, err) {
+			return
+		}
+		responses := make([]templateResponse, len(items))
+		for i, item := range items {
+			responses[i] = templateResponseFromDomain(item)
+		}
+		httpx.JSON(w, http.StatusOK, map[string]any{"items": responses})
+	case http.MethodPost:
+		var request templateMutationRequest
+		if !httpx.DecodeRequest(w, r, &request) {
+			return
+		}
+		item, err := s.useCase.CreateTemplate(
+			r.Context(), principal, request.domain(request.ID),
+			httpx.RequestIDFromContext(r.Context()),
+		)
+		if writeError(w, r, err) {
+			return
+		}
+		httpx.JSON(w, http.StatusCreated, templateResponseFromDomain(item))
+	default:
 		httpx.ErrorRequest(w, r, http.StatusMethodNotAllowed, "method_not_allowed")
-		return
 	}
-	items, err := s.useCase.ListTemplates(r.Context(), principal)
-	if writeError(w, r, err) {
-		return
-	}
-	responses := make([]templateResponse, len(items))
-	for i, item := range items {
-		responses[i] = templateResponseFromDomain(item)
-	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"items": responses})
 }
 
 func (s *HTTP) template(
@@ -355,15 +690,29 @@ func (s *HTTP) template(
 	principal security.Principal,
 	templateID string,
 ) {
-	if r.Method != http.MethodGet {
+	switch r.Method {
+	case http.MethodGet:
+		item, err := s.useCase.GetTemplate(r.Context(), principal, templateID)
+		if writeError(w, r, err) {
+			return
+		}
+		httpx.JSON(w, http.StatusOK, templateResponseFromDomain(item))
+	case http.MethodPatch:
+		var request templateMutationRequest
+		if !httpx.DecodeRequest(w, r, &request) {
+			return
+		}
+		item, err := s.useCase.UpdateTemplate(
+			r.Context(), principal, templateID, request.domain(templateID),
+			request.ExpectedVersion, httpx.RequestIDFromContext(r.Context()),
+		)
+		if writeError(w, r, err) {
+			return
+		}
+		httpx.JSON(w, http.StatusOK, templateResponseFromDomain(item))
+	default:
 		httpx.ErrorRequest(w, r, http.StatusMethodNotAllowed, "method_not_allowed")
-		return
 	}
-	item, err := s.useCase.GetTemplate(r.Context(), principal, templateID)
-	if writeError(w, r, err) {
-		return
-	}
-	httpx.JSON(w, http.StatusOK, templateResponseFromDomain(item))
 }
 
 func (s *HTTP) releases(
@@ -389,7 +738,7 @@ func (s *HTTP) releases(
 			RegistryCredentialID string             `json:"registry_credential_id"`
 			RuntimeSpec          runtimeSpecPayload `json:"runtime_spec"`
 		}
-		if !decodeRequest(w, r, &request) {
+		if !httpx.DecodeRequest(w, r, &request) {
 			return
 		}
 		item, err := s.useCase.CreateReleaseWithRuntimeSpec(
@@ -432,7 +781,7 @@ func (s *HTTP) registryCredentials(
 			Username           string            `json:"username"`
 			PasswordRef        string            `json:"password_ref"`
 		}
-		if !decodeRequest(w, r, &request) {
+		if !httpx.DecodeRequest(w, r, &request) {
 			return
 		}
 		item, err := s.useCase.CreateRegistryCredential(
@@ -476,7 +825,7 @@ func (s *HTTP) runtimeTargets(
 			TLSServerName  string             `json:"tls_server_name"`
 			CredentialRef  string             `json:"credential_ref"`
 		}
-		if !decodeRequest(w, r, &request) {
+		if !httpx.DecodeRequest(w, r, &request) {
 			return
 		}
 		item, err := s.useCase.CreateRuntimeTarget(
@@ -512,7 +861,7 @@ func (s *HTTP) environments(w http.ResponseWriter, r *http.Request, principal se
 			Stage     string            `json:"stage"`
 			Variables map[string]string `json:"variables"`
 		}
-		if !decodeRequest(w, r, &request) {
+		if !httpx.DecodeRequest(w, r, &request) {
 			return
 		}
 		item, err := s.useCase.CreateEnvironmentWithVariables(
@@ -533,35 +882,161 @@ func (s *HTTP) auditEvents(w http.ResponseWriter, r *http.Request, principal sec
 		httpx.ErrorRequest(w, r, http.StatusMethodNotAllowed, "method_not_allowed")
 		return
 	}
-	var limit int64 = 100
-	if rawLimit := r.URL.Query().Get("limit"); rawLimit != "" {
-		parsed, err := strconv.ParseInt(rawLimit, 10, 64)
-		if err != nil || parsed < 1 || parsed > 100 {
-			httpx.ErrorRequest(w, r, http.StatusUnprocessableEntity, "invalid_limit")
-			return
-		}
-		limit = parsed
+	filter, limit, errorCode := parseAuditFilter(r, true)
+	if errorCode != "" {
+		httpx.ErrorRequest(w, r, http.StatusUnprocessableEntity, errorCode)
+		return
 	}
-	items, err := s.useCase.ListAuditEvents(r.Context(), principal, r.URL.Query().Get("project_id"), limit)
+	items, err := s.useCase.ListAuditEvents(r.Context(), principal, filter)
 	if writeError(w, r, err) {
 		return
+	}
+	var nextCursor string
+	if int64(len(items)) > limit {
+		items = items[:limit]
+		nextCursor, err = encodeAuditCursor(items[len(items)-1])
+		if err != nil {
+			httpx.ErrorRequest(w, r, http.StatusInternalServerError, "internal_error")
+			return
+		}
 	}
 	responses := make([]auditResponse, len(items))
 	for i, item := range items {
 		responses[i] = auditResponseFromDomain(item)
 	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"items": responses})
+	httpx.JSON(w, http.StatusOK, struct {
+		Items      []auditResponse `json:"items"`
+		NextCursor string          `json:"next_cursor,omitempty"`
+	}{Items: responses, NextCursor: nextCursor})
 }
 
-func decodeRequest(w http.ResponseWriter, r *http.Request, target any) bool {
-	if err := httpx.DecodeJSON(w, r, target); errors.Is(err, httpx.ErrUnsupportedMediaType) {
-		httpx.ErrorRequest(w, r, http.StatusUnsupportedMediaType, "unsupported_media_type")
-		return false
-	} else if err != nil {
-		httpx.ErrorRequest(w, r, http.StatusBadRequest, "invalid_json")
-		return false
+func (s *HTTP) auditEventsExport(w http.ResponseWriter, r *http.Request, principal security.Principal) {
+	if r.Method != http.MethodGet {
+		httpx.ErrorRequest(w, r, http.StatusMethodNotAllowed, "method_not_allowed")
+		return
 	}
-	return true
+	filter, _, errorCode := parseAuditFilter(r, false)
+	if errorCode != "" {
+		httpx.ErrorRequest(w, r, http.StatusUnprocessableEntity, errorCode)
+		return
+	}
+	items, err := s.useCase.ExportAuditEvents(r.Context(), principal, filter, httpx.RequestIDFromContext(r.Context()))
+	if errors.Is(err, biz.ErrAuditExportTooLarge) {
+		httpx.ErrorRequest(w, r, http.StatusUnprocessableEntity, "audit_export_too_large")
+		return
+	}
+	if writeError(w, r, err) {
+		return
+	}
+	var output bytes.Buffer
+	encoder := json.NewEncoder(&output)
+	encoder.SetEscapeHTML(false)
+	for _, item := range items {
+		if err := encoder.Encode(auditResponseFromDomain(item)); err != nil {
+			httpx.ErrorRequest(w, r, http.StatusInternalServerError, "internal_error")
+			return
+		}
+	}
+	w.Header().Set("Content-Type", "application/x-ndjson")
+	w.Header().Set("Content-Disposition", `attachment; filename="owndock-audit-events.ndjson"`)
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(output.Bytes())
+}
+
+func parseAuditFilter(r *http.Request, paginated bool) (sharedaudit.Filter, int64, string) {
+	query := r.URL.Query()
+	allowed := map[string]struct{}{
+		"project_id": {}, "actor_id": {}, "action": {}, "resource_type": {},
+		"resource_id": {}, "request_id": {}, "from": {}, "to": {},
+	}
+	if paginated {
+		allowed["cursor"] = struct{}{}
+		allowed["limit"] = struct{}{}
+	}
+	for key, values := range query {
+		if _, ok := allowed[key]; !ok || len(values) != 1 {
+			return sharedaudit.Filter{}, 0, "invalid_audit_query"
+		}
+	}
+	var limit int64 = 50
+	if rawLimit := query.Get("limit"); rawLimit != "" {
+		parsed, err := strconv.ParseInt(rawLimit, 10, 64)
+		if err != nil || parsed < 1 || parsed > 100 {
+			return sharedaudit.Filter{}, 0, "invalid_limit"
+		}
+		limit = parsed
+	}
+	filter := sharedaudit.Filter{
+		ProjectID: strings.TrimSpace(query.Get("project_id")), ResourceID: strings.TrimSpace(query.Get("resource_id")),
+		ActorID: strings.TrimSpace(query.Get("actor_id")), Action: strings.TrimSpace(query.Get("action")),
+		ResourceType: strings.TrimSpace(query.Get("resource_type")), RequestID: strings.TrimSpace(query.Get("request_id")),
+		Limit: limit + 1,
+	}
+	for _, value := range []string{filter.ProjectID, filter.ActorID, filter.Action, filter.ResourceType, filter.ResourceID, filter.RequestID} {
+		if len(value) > 256 {
+			return sharedaudit.Filter{}, 0, "invalid_audit_query"
+		}
+	}
+	if rawFrom := strings.TrimSpace(query.Get("from")); rawFrom != "" {
+		parsed, err := time.Parse(time.RFC3339, rawFrom)
+		if err != nil {
+			return sharedaudit.Filter{}, 0, "invalid_audit_query"
+		}
+		parsed = parsed.UTC()
+		filter.From = &parsed
+	}
+	if rawTo := strings.TrimSpace(query.Get("to")); rawTo != "" {
+		parsed, err := time.Parse(time.RFC3339, rawTo)
+		if err != nil {
+			return sharedaudit.Filter{}, 0, "invalid_audit_query"
+		}
+		parsed = parsed.UTC()
+		filter.To = &parsed
+	}
+	if filter.From != nil && filter.To != nil && !filter.From.Before(*filter.To) {
+		return sharedaudit.Filter{}, 0, "invalid_audit_query"
+	}
+	if rawCursor := strings.TrimSpace(query.Get("cursor")); rawCursor != "" {
+		cursor, err := decodeAuditCursor(rawCursor)
+		if err != nil {
+			return sharedaudit.Filter{}, 0, "invalid_audit_cursor"
+		}
+		filter.Before = &cursor
+	}
+	return filter, limit, ""
+}
+
+type auditCursorPayload struct {
+	Version   int       `json:"v"`
+	CreatedAt time.Time `json:"created_at"`
+	ID        string    `json:"id"`
+}
+
+func encodeAuditCursor(event sharedaudit.Event) (string, error) {
+	payload, err := json.Marshal(auditCursorPayload{Version: 1, CreatedAt: event.CreatedAt.UTC(), ID: event.ID})
+	if err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(payload), nil
+}
+
+func decodeAuditCursor(raw string) (sharedaudit.Cursor, error) {
+	if len(raw) > 1024 {
+		return sharedaudit.Cursor{}, errors.New("audit cursor is too long")
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(raw)
+	if err != nil {
+		return sharedaudit.Cursor{}, err
+	}
+	var decoded auditCursorPayload
+	if err := json.Unmarshal(payload, &decoded); err != nil {
+		return sharedaudit.Cursor{}, err
+	}
+	if decoded.Version != 1 || decoded.CreatedAt.IsZero() || strings.TrimSpace(decoded.ID) == "" || len(decoded.ID) > 256 {
+		return sharedaudit.Cursor{}, errors.New("invalid audit cursor payload")
+	}
+	return sharedaudit.Cursor{CreatedAt: decoded.CreatedAt.UTC(), ID: decoded.ID}, nil
 }
 
 func writeError(w http.ResponseWriter, r *http.Request, err error) bool {
@@ -585,6 +1060,10 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) bool {
 		httpx.ErrorRequest(w, r, http.StatusConflict, "cannot_modify_self")
 	case errors.Is(err, biz.ErrInvalidProjectMember):
 		httpx.ErrorRequest(w, r, http.StatusUnprocessableEntity, "invalid_project_member")
+	case errors.Is(err, biz.ErrTemplateConflict):
+		httpx.ErrorRequest(w, r, http.StatusConflict, "template_conflict")
+	case errors.Is(err, biz.ErrInvalidTemplate):
+		httpx.ErrorRequest(w, r, http.StatusUnprocessableEntity, "invalid_template")
 	case errors.Is(err, biz.ErrInvalidImage):
 		httpx.ErrorRequest(w, r, http.StatusUnprocessableEntity, "invalid_image")
 	case errors.Is(err, biz.ErrInvalidRuntimeTarget):
@@ -603,6 +1082,8 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) bool {
 		httpx.ErrorRequest(w, r, http.StatusUnprocessableEntity, "invalid_runtime_spec")
 	case errors.Is(err, biz.ErrInvalidName):
 		httpx.ErrorRequest(w, r, http.StatusUnprocessableEntity, "invalid_name")
+	case errors.Is(err, biz.ErrInvalidSearch):
+		httpx.ErrorRequest(w, r, http.StatusBadRequest, "invalid_search")
 	default:
 		httpx.ErrorRequest(w, r, http.StatusInternalServerError, "internal_error")
 	}
@@ -615,6 +1096,129 @@ type projectResponse struct {
 	Name           string    `json:"name"`
 	CreatedBy      string    `json:"created_by"`
 	CreatedAt      time.Time `json:"created_at"`
+}
+
+type organizationOverviewTotalsResponse struct {
+	Projects                int   `json:"projects"`
+	Applications            int   `json:"applications"`
+	RuntimeTargets          int   `json:"runtime_targets"`
+	ReadyRuntimeTargets     int   `json:"ready_runtime_targets"`
+	Deployments             int   `json:"deployments"`
+	ActiveDeployments       int   `json:"active_deployments"`
+	SuccessfulDeployments   int   `json:"successful_deployments"`
+	FailedDeployments       int   `json:"failed_deployments"`
+	ManagedHostsAvailable   bool  `json:"managed_hosts_available"`
+	ManagedHosts            int   `json:"managed_hosts"`
+	OnlineManagedHosts      int   `json:"online_managed_hosts"`
+	OfflineManagedHosts     int   `json:"offline_managed_hosts"`
+	ContainersAvailable     bool  `json:"containers_available"`
+	Containers              int64 `json:"containers"`
+	RunningContainers       int64 `json:"running_containers"`
+	RestartingContainers    int64 `json:"restarting_containers"`
+	ExitedContainers        int64 `json:"exited_containers"`
+	HealthyContainers       int64 `json:"healthy_containers"`
+	UnhealthyContainers     int64 `json:"unhealthy_containers"`
+	StartingContainers      int64 `json:"starting_containers"`
+	NoHealthcheckContainers int64 `json:"containers_without_healthcheck"`
+}
+
+type organizationOverviewProjectResponse struct {
+	Project           projectResponse `json:"project"`
+	Applications      int             `json:"applications"`
+	RuntimeTargets    int             `json:"runtime_targets"`
+	Deployments       int             `json:"deployments"`
+	ActiveDeployments int             `json:"active_deployments"`
+	FailedDeployments int             `json:"failed_deployments"`
+}
+
+type organizationOverviewDeploymentResponse struct {
+	ID              string    `json:"id"`
+	ProjectID       string    `json:"project_id"`
+	ApplicationID   string    `json:"application_id"`
+	EnvironmentID   string    `json:"environment_id"`
+	RuntimeTargetID string    `json:"runtime_target_id"`
+	ReleaseID       string    `json:"release_id"`
+	Status          string    `json:"status"`
+	Operation       string    `json:"operation"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
+}
+
+type organizationOverviewResponse struct {
+	GeneratedAt       time.Time                                `json:"generated_at"`
+	ProjectsIncluded  int                                      `json:"projects_included"`
+	Truncated         bool                                     `json:"truncated"`
+	Totals            organizationOverviewTotalsResponse       `json:"totals"`
+	Projects          []organizationOverviewProjectResponse    `json:"projects"`
+	RecentDeployments []organizationOverviewDeploymentResponse `json:"recent_deployments"`
+}
+
+type organizationSearchItemResponse struct {
+	Type        string `json:"type"`
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	ProjectID   string `json:"project_id,omitempty"`
+	ProjectName string `json:"project_name,omitempty"`
+	Status      string `json:"status,omitempty"`
+}
+
+type organizationSearchResponse struct {
+	Query     string                           `json:"query"`
+	Types     []string                         `json:"types"`
+	Items     []organizationSearchItemResponse `json:"items"`
+	Truncated bool                             `json:"truncated"`
+}
+
+func organizationOverviewResponseFromDomain(item organizationOverview) organizationOverviewResponse {
+	response := organizationOverviewResponse{
+		GeneratedAt: item.GeneratedAt, ProjectsIncluded: item.ProjectsIncluded,
+		Truncated: item.Truncated,
+		Totals: organizationOverviewTotalsResponse{
+			Projects: item.ProjectCount, Applications: item.ApplicationCount,
+			RuntimeTargets:          item.RuntimeTargetCount,
+			ReadyRuntimeTargets:     item.ReadyRuntimeTargetCount,
+			Deployments:             item.DeploymentCount,
+			ActiveDeployments:       item.ActiveDeploymentCount,
+			SuccessfulDeployments:   item.SuccessfulDeploymentCount,
+			FailedDeployments:       item.FailedDeploymentCount,
+			ManagedHostsAvailable:   item.ManagedHostsAvailable,
+			ManagedHosts:            item.ManagedHostCount,
+			OnlineManagedHosts:      item.OnlineManagedHostCount,
+			OfflineManagedHosts:     item.OfflineManagedHostCount,
+			ContainersAvailable:     item.ContainersAvailable,
+			Containers:              item.ContainerSummary.Present,
+			RunningContainers:       item.ContainerSummary.Running,
+			RestartingContainers:    item.ContainerSummary.Restarting,
+			ExitedContainers:        item.ContainerSummary.Exited,
+			HealthyContainers:       item.ContainerSummary.Healthy,
+			UnhealthyContainers:     item.ContainerSummary.Unhealthy,
+			StartingContainers:      item.ContainerSummary.Starting,
+			NoHealthcheckContainers: item.ContainerSummary.NoHealthcheck,
+		},
+		Projects:          make([]organizationOverviewProjectResponse, len(item.Projects)),
+		RecentDeployments: make([]organizationOverviewDeploymentResponse, len(item.RecentDeployments)),
+	}
+	for index, summary := range item.Projects {
+		response.Projects[index] = organizationOverviewProjectResponse{
+			Project:           projectResponseFromDomain(summary.Project),
+			Applications:      summary.ApplicationCount,
+			RuntimeTargets:    summary.RuntimeTargetCount,
+			Deployments:       summary.DeploymentCount,
+			ActiveDeployments: summary.ActiveDeploymentCount,
+			FailedDeployments: summary.FailedDeploymentCount,
+		}
+	}
+	for index, deployment := range item.RecentDeployments {
+		response.RecentDeployments[index] = organizationOverviewDeploymentResponse{
+			ID: deployment.ID, ProjectID: deployment.ProjectID,
+			ApplicationID:   deployment.ApplicationID,
+			EnvironmentID:   deployment.EnvironmentID,
+			RuntimeTargetID: deployment.RuntimeTargetID, ReleaseID: deployment.ReleaseID,
+			Status: string(deployment.Status), Operation: string(deployment.Operation),
+			CreatedAt: deployment.CreatedAt, UpdatedAt: deployment.UpdatedAt,
+		}
+	}
+	return response
 }
 
 type projectMemberResponse struct {
@@ -678,14 +1282,19 @@ type templatePresetResponse struct {
 type templateResponse struct {
 	ID          string                 `json:"id"`
 	Version     uint64                 `json:"version"`
+	Source      string                 `json:"source"`
 	Name        localizedTextResponse  `json:"name"`
 	Description localizedTextResponse  `json:"description"`
 	Preset      templatePresetResponse `json:"preset"`
 }
 
 func templateResponseFromDomain(item biz.Template) templateResponse {
+	source := "custom"
+	if item.BuiltIn {
+		source = "built_in"
+	}
 	return templateResponse{
-		ID: item.ID, Version: item.Version,
+		ID: item.ID, Version: item.Version, Source: source,
 		Name: localizedTextResponse{
 			English:           item.Name.English,
 			SimplifiedChinese: item.Name.SimplifiedChinese,
@@ -698,6 +1307,32 @@ func templateResponseFromDomain(item biz.Template) templateResponse {
 			DockerfilePath: item.Preset.DockerfilePath,
 			ContextPath:    item.Preset.ContextPath,
 			RuntimeSpec:    runtimeSpecPayloadFromDomain(item.Preset.RuntimeSpec),
+		},
+	}
+}
+
+type templateMutationRequest struct {
+	ID              string                 `json:"id"`
+	ExpectedVersion uint64                 `json:"expected_version"`
+	Name            localizedTextResponse  `json:"name"`
+	Description     localizedTextResponse  `json:"description"`
+	Preset          templatePresetResponse `json:"preset"`
+}
+
+func (r templateMutationRequest) domain(id string) biz.Template {
+	return biz.Template{
+		ID: id,
+		Name: biz.LocalizedText{
+			English: r.Name.English, SimplifiedChinese: r.Name.SimplifiedChinese,
+		},
+		Description: biz.LocalizedText{
+			English:           r.Description.English,
+			SimplifiedChinese: r.Description.SimplifiedChinese,
+		},
+		Preset: biz.TemplatePreset{
+			DockerfilePath: r.Preset.DockerfilePath,
+			ContextPath:    r.Preset.ContextPath,
+			RuntimeSpec:    r.Preset.RuntimeSpec.domain(),
 		},
 	}
 }

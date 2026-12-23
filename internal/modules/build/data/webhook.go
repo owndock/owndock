@@ -8,7 +8,6 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -24,7 +23,7 @@ type WebhookSecretResolver interface {
 type EnvironmentWebhookSecretResolver struct{ lookup func(string) (string, bool) }
 
 func NewEnvironmentWebhookSecretResolver() *EnvironmentWebhookSecretResolver {
-	return &EnvironmentWebhookSecretResolver{lookup: os.LookupEnv}
+	return &EnvironmentWebhookSecretResolver{lookup: secretref.Lookup}
 }
 
 func (r *EnvironmentWebhookSecretResolver) ResolveWebhookSecret(ctx context.Context, hook biz.BuildHook) ([]byte, error) {

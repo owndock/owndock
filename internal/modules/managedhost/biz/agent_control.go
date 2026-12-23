@@ -7,6 +7,39 @@ import (
 	sharedaudit "github.com/owndock/owndock/internal/shared/audit"
 )
 
+// AuthenticateAgentCertificate authenticates a client certificate without
+// creating an Agent control session. It is shared by narrow mTLS Agent APIs
+// such as OTLP log ingestion.
+func (u *UseCase) AuthenticateAgentCertificate(
+	ctx context.Context,
+	certificate AgentCertificateIdentity,
+) (AgentIdentity, error) {
+	if u == nil || u.agentConnections == nil {
+		return AgentIdentity{}, ErrAgentControlUnavailable
+	}
+	certificate = normalizeCertificateIdentity(certificate)
+	if certificate.OrganizationID == "" || certificate.ManagedHostID == "" ||
+		certificate.IdentityID == "" || certificate.InstanceID == "" ||
+		certificate.CertificateSerial == "" || certificate.CertificateSHA256 == "" {
+		return AgentIdentity{}, ErrInvalidAgentIdentity
+	}
+	now := u.now().UTC()
+	identity, err := u.agentConnections.AuthenticateAgent(ctx, certificate, now)
+	if err != nil {
+		return AgentIdentity{}, err
+	}
+	if identity.ID != certificate.IdentityID ||
+		identity.OrganizationID != certificate.OrganizationID ||
+		identity.ManagedHostID != certificate.ManagedHostID ||
+		identity.InstanceID != certificate.InstanceID ||
+		identity.CertificateSerial != certificate.CertificateSerial ||
+		identity.CertificateSHA256 != certificate.CertificateSHA256 ||
+		!identity.CertificateExpires.After(now) || !identity.RevokedAt.IsZero() {
+		return AgentIdentity{}, ErrInvalidAgentIdentity
+	}
+	return identity, nil
+}
+
 func (u *UseCase) OpenAgentSession(
 	ctx context.Context,
 	certificate AgentCertificateIdentity,
@@ -32,21 +65,11 @@ func (u *UseCase) OpenAgentSession(
 	if _, supported := u.supportedAgentProtocols[normalizedHello.ProtocolVersion]; !supported {
 		return AgentSession{}, ErrAgentProtocolUnsupported
 	}
-	now := u.now().UTC()
-	identity, err := u.agentConnections.AuthenticateAgent(ctx, certificate, now)
+	identity, err := u.AuthenticateAgentCertificate(ctx, certificate)
 	if err != nil {
 		return AgentSession{}, err
 	}
-	if identity.ID != certificate.IdentityID ||
-		identity.OrganizationID != certificate.OrganizationID ||
-		identity.ManagedHostID != certificate.ManagedHostID ||
-		identity.InstanceID != certificate.InstanceID ||
-		identity.CertificateSerial != certificate.CertificateSerial ||
-		identity.CertificateSHA256 != certificate.CertificateSHA256 ||
-		!identity.CertificateExpires.After(now) ||
-		!identity.RevokedAt.IsZero() {
-		return AgentSession{}, ErrInvalidAgentIdentity
-	}
+	now := u.now().UTC()
 	if !capabilitiesAreSubset(
 		normalizedHello.Capabilities,
 		identity.Capabilities,

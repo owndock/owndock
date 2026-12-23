@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"time"
+
+	"github.com/owndock/owndock/internal/platform/polling"
 )
 
 var ErrInvalidRuntimeTargetRetirementWorker = errors.New("runtime target retirement worker is invalid")
@@ -51,39 +53,8 @@ func (l *RuntimeTargetRetirementLoop) WithObservability(
 }
 
 func (l *RuntimeTargetRetirementLoop) Run(ctx context.Context) error {
-	timer := time.NewTimer(0)
-	defer timer.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-timer.C:
-			startedAt := time.Now()
-			operationContext, cancel := context.WithTimeout(ctx, l.operationTimeout)
-			_, err := l.useCase.ContinueRuntimeTargetRetirements(
-				operationContext, l.batchSize,
-			)
-			cancel()
-			if l.observePoll != nil {
-				l.observePoll(runtimeTargetRetirementResult(err), time.Since(startedAt))
-			}
-			if err != nil && !errors.Is(err, context.Canceled) && l.onError != nil {
-				l.onError(err)
-			}
-			timer.Reset(l.pollInterval)
-		}
-	}
-}
-
-func runtimeTargetRetirementResult(err error) string {
-	switch {
-	case err == nil:
-		return "success"
-	case errors.Is(err, context.DeadlineExceeded):
-		return "timeout"
-	case errors.Is(err, context.Canceled):
-		return "canceled"
-	default:
-		return "error"
-	}
+	return polling.Run(ctx, l.pollInterval, l.operationTimeout, func(ctx context.Context) error {
+		_, err := l.useCase.ContinueRuntimeTargetRetirements(ctx, l.batchSize)
+		return err
+	}, l.observePoll, l.onError)
 }

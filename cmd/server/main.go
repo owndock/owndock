@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"time"
 
@@ -13,6 +14,10 @@ import (
 	"github.com/go-kratos/kratos/v2/transport"
 
 	serverapp "github.com/owndock/owndock/internal/app"
+	alertingbiz "github.com/owndock/owndock/internal/modules/alerting/biz"
+	alertingdata "github.com/owndock/owndock/internal/modules/alerting/data"
+	alertingservice "github.com/owndock/owndock/internal/modules/alerting/service"
+	alertingworker "github.com/owndock/owndock/internal/modules/alerting/worker"
 	applicationroutebiz "github.com/owndock/owndock/internal/modules/applicationroute/biz"
 	applicationroutedata "github.com/owndock/owndock/internal/modules/applicationroute/data"
 	applicationrouteservice "github.com/owndock/owndock/internal/modules/applicationroute/service"
@@ -20,6 +25,7 @@ import (
 	buildbiz "github.com/owndock/owndock/internal/modules/build/biz"
 	builddata "github.com/owndock/owndock/internal/modules/build/data"
 	buildservice "github.com/owndock/owndock/internal/modules/build/service"
+	buildworker "github.com/owndock/owndock/internal/modules/build/worker"
 	controlplanebiz "github.com/owndock/owndock/internal/modules/controlplane/biz"
 	controlplanedata "github.com/owndock/owndock/internal/modules/controlplane/data"
 	controlplaneservice "github.com/owndock/owndock/internal/modules/controlplane/service"
@@ -28,17 +34,34 @@ import (
 	deploymentdata "github.com/owndock/owndock/internal/modules/deployment/data"
 	deploymentservice "github.com/owndock/owndock/internal/modules/deployment/service"
 	deploymentworker "github.com/owndock/owndock/internal/modules/deployment/worker"
+	diagnosticsbiz "github.com/owndock/owndock/internal/modules/diagnostics/biz"
+	diagnosticsdata "github.com/owndock/owndock/internal/modules/diagnostics/data"
+	diagnosticsservice "github.com/owndock/owndock/internal/modules/diagnostics/service"
 	identitybiz "github.com/owndock/owndock/internal/modules/identity/biz"
 	identitydata "github.com/owndock/owndock/internal/modules/identity/data"
 	identityservice "github.com/owndock/owndock/internal/modules/identity/service"
+	internalregistrybiz "github.com/owndock/owndock/internal/modules/internalregistry/biz"
+	internalregistrydata "github.com/owndock/owndock/internal/modules/internalregistry/data"
+	internalregistryservice "github.com/owndock/owndock/internal/modules/internalregistry/service"
+	logsbiz "github.com/owndock/owndock/internal/modules/logs/biz"
+	logsdata "github.com/owndock/owndock/internal/modules/logs/data"
+	logsservice "github.com/owndock/owndock/internal/modules/logs/service"
+	logsworker "github.com/owndock/owndock/internal/modules/logs/worker"
 	managedhostbiz "github.com/owndock/owndock/internal/modules/managedhost/biz"
 	managedhostdata "github.com/owndock/owndock/internal/modules/managedhost/data"
 	managedhostservice "github.com/owndock/owndock/internal/modules/managedhost/service"
 	"github.com/owndock/owndock/internal/modules/meta"
+	monitoringbiz "github.com/owndock/owndock/internal/modules/monitoring/biz"
+	monitoringdata "github.com/owndock/owndock/internal/modules/monitoring/data"
+	monitoringservice "github.com/owndock/owndock/internal/modules/monitoring/service"
 	runtimeinventorybiz "github.com/owndock/owndock/internal/modules/runtimeinventory/biz"
 	runtimeinventorydata "github.com/owndock/owndock/internal/modules/runtimeinventory/data"
 	runtimeinventoryservice "github.com/owndock/owndock/internal/modules/runtimeinventory/service"
 	runtimeinventoryworker "github.com/owndock/owndock/internal/modules/runtimeinventory/worker"
+	serviceviewservice "github.com/owndock/owndock/internal/modules/serviceview/service"
+	slobiz "github.com/owndock/owndock/internal/modules/slo/biz"
+	slodata "github.com/owndock/owndock/internal/modules/slo/data"
+	sloservice "github.com/owndock/owndock/internal/modules/slo/service"
 	supplychainbiz "github.com/owndock/owndock/internal/modules/supplychain/biz"
 	supplychaindata "github.com/owndock/owndock/internal/modules/supplychain/data"
 	supplychainservice "github.com/owndock/owndock/internal/modules/supplychain/service"
@@ -46,18 +69,23 @@ import (
 	terminalbiz "github.com/owndock/owndock/internal/modules/terminal/biz"
 	terminaldata "github.com/owndock/owndock/internal/modules/terminal/data"
 	terminalservice "github.com/owndock/owndock/internal/modules/terminal/service"
+	tracesbiz "github.com/owndock/owndock/internal/modules/traces/biz"
+	tracesdata "github.com/owndock/owndock/internal/modules/traces/data"
+	tracesservice "github.com/owndock/owndock/internal/modules/traces/service"
 	platformaudit "github.com/owndock/owndock/internal/platform/audit"
 	platformconfig "github.com/owndock/owndock/internal/platform/config"
 	"github.com/owndock/owndock/internal/platform/health"
 	"github.com/owndock/owndock/internal/platform/httpx"
 	"github.com/owndock/owndock/internal/platform/id"
 	"github.com/owndock/owndock/internal/platform/ingress"
+	"github.com/owndock/owndock/internal/platform/installationsecret"
 	"github.com/owndock/owndock/internal/platform/lifecycle"
 	"github.com/owndock/owndock/internal/platform/migration"
 	platformmongo "github.com/owndock/owndock/internal/platform/mongo"
 	"github.com/owndock/owndock/internal/platform/observability"
 	"github.com/owndock/owndock/internal/server"
 	"github.com/owndock/owndock/internal/shared/runtimeaccess"
+	"github.com/owndock/owndock/internal/shared/security"
 )
 
 const serviceName = "owndock"
@@ -68,17 +96,63 @@ var (
 	buildTime = "unknown"
 )
 
+type internalRegistryArtifactImporter struct {
+	builds *buildbiz.UseCase
+}
+
+func (i internalRegistryArtifactImporter) ImportInternalRegistryArtifact(ctx context.Context,
+	principal security.Principal, request internalregistrybiz.ArtifactImportRequest) (string, error) {
+	if i.builds == nil {
+		return "", internalregistrybiz.ErrArtifactImportUnavailable
+	}
+	item, err := i.builds.RegisterInternalRegistryArtifact(
+		ctx, principal, request.ProjectID, request.ApplicationID, request.ImageDigest,
+		request.EventID, buildbiz.BuildPlatform(request.TargetPlatform), request.RuntimeSpec, request.RequestID,
+	)
+	if errors.Is(err, buildbiz.ErrInvalidArtifact) {
+		return "", internalregistrybiz.ErrInvalidRequest
+	}
+	if errors.Is(err, buildbiz.ErrIdempotencyMismatch) {
+		return "", internalregistrybiz.ErrImageAlreadyImported
+	}
+	if errors.Is(err, buildbiz.ErrNotFound) {
+		return "", internalregistrybiz.ErrApplicationNotFound
+	}
+	if errors.Is(err, buildbiz.ErrArtifactRegistrationUnavailable) ||
+		errors.Is(err, buildbiz.ErrArtifactRegistryAuthentication) ||
+		errors.Is(err, buildbiz.ErrArtifactRegistryUnavailable) ||
+		errors.Is(err, buildbiz.ErrArtifactRegistryIntegrity) {
+		return "", internalregistrybiz.ErrArtifactImportUnavailable
+	}
+	if err != nil {
+		return "", err
+	}
+	return item.ID, nil
+}
+
 func main() {
-	if err := run(); err != nil {
+	var err error
+	if len(os.Args) > 1 && os.Args[1] == "recover-owner" {
+		err = runOwnerRecovery(os.Args[2:], os.Stdout)
+	} else {
+		err = runServer(os.Args[1:])
+	}
+	if err != nil {
 		_, _ = fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func run() error {
+func runServer(arguments []string) error {
 	var configPath string
-	flag.StringVar(&configPath, "conf", "configs/config.yaml", "configuration file or directory")
-	flag.Parse()
+	flags := flag.NewFlagSet(serviceName, flag.ContinueOnError)
+	flags.StringVar(&configPath, "conf", "configs/config.yaml", "configuration file or directory")
+	if err := flags.Parse(arguments); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 {
+		return fmt.Errorf("unexpected server arguments: %v", flags.Args())
+	}
 
 	cfg, err := platformconfig.Load(configPath)
 	if err != nil {
@@ -116,6 +190,7 @@ func run() error {
 	}
 	var mongoClient *platformmongo.Client
 	var productAPI *server.ProductAPI
+	var watchServer *lifecycle.Server
 	var deploymentWorkerServer *lifecycle.Server
 	var applicationRouteReconciliationWorkerServer *lifecycle.Server
 	var applicationRouteRetirementWorkerServer *lifecycle.Server
@@ -124,6 +199,11 @@ func run() error {
 	var inventoryWorkerServer *lifecycle.Server
 	var inventoryEventWorkerServer *lifecycle.Server
 	var vulnerabilityRescanWorkerServer *lifecycle.Server
+	var alertEvaluatorWorkerServer *lifecycle.Server
+	var alertNotifierWorkerServer *lifecycle.Server
+	var scheduleServer *lifecycle.Server
+	var registryCleanupServer, composeServer *lifecycle.Server
+	var logExportWorkerServer *lifecycle.Server
 	var agentControlServer *server.AgentServer
 	cleanup := func(ctx context.Context) error {
 		var mongoErr error
@@ -148,6 +228,20 @@ func run() error {
 		}
 	}
 	if cfg.Product.Enabled {
+		secretTimeout, err := cfg.Database.Mongo.OperationTimeoutDuration()
+		if err != nil {
+			return fmt.Errorf("resolve installation secret timeout: %w", err)
+		}
+		secretContext, cancelSecret := context.WithTimeout(context.Background(), secretTimeout)
+		cursorSigningKey, err := installationsecret.Resolve(
+			secretContext,
+			mongoClient.Database(),
+			"observability-cursor-hmac-v1",
+		)
+		cancelSecret()
+		if err != nil {
+			return fmt.Errorf("resolve observability cursor signing key: %w", err)
+		}
 		sessionTTL, err := cfg.Security.SessionTTLDuration()
 		if err != nil {
 			return err
@@ -169,6 +263,10 @@ func run() error {
 		if err != nil {
 			return fmt.Errorf("parse user invitation TTL: %w", err)
 		}
+		passwordResetTTL, err := cfg.Security.PasswordResetTTLDuration()
+		if err != nil {
+			return fmt.Errorf("parse password reset TTL: %w", err)
+		}
 		identityUseCase := identitybiz.NewUseCase(
 			identityRepository,
 			mongoClient,
@@ -186,10 +284,39 @@ func run() error {
 			cfg.Security.MaxActiveSessionsValue(),
 		).WithInvitationPolicy(
 			identityRepository, invitationTTL,
+		).WithPasswordResetPolicy(
+			identityRepository, passwordResetTTL,
 		).WithAdministrativeSessions(
 			identityRepository,
 		)
 		identityHTTP := identityservice.NewHTTP(identityUseCase, cfg.Security.BootstrapToken)
+		if cfg.Security.OIDC.Enabled {
+			identityUseCase.WithOIDC(identityRepository, 2*time.Minute)
+			oidcProvider, providerErr := identitydata.NewOIDCProvider(
+				cfg.Security.OIDC.Issuer,
+				cfg.Security.OIDC.ClientID,
+				cfg.Security.OIDC.ClientSecretFile,
+				cfg.Security.OIDC.RedirectURL,
+			)
+			if providerErr != nil {
+				return fmt.Errorf("create OIDC provider: %w", providerErr)
+			}
+			redirectURL, parseErr := url.Parse(cfg.Security.OIDC.RedirectURL)
+			if parseErr != nil {
+				return fmt.Errorf("parse OIDC redirect URL: %w", parseErr)
+			}
+			oidcHTTP, oidcErr := identityservice.NewOIDCHTTP(identityUseCase, oidcProvider, identityservice.OIDCSettings{
+				ProviderName:    cfg.Security.OIDC.ProviderName,
+				Issuer:          cfg.Security.OIDC.Issuer,
+				WebLoginURL:     cfg.Security.OIDC.WebLoginURL,
+				SecureCookie:    redirectURL.Scheme == "https",
+				VerificationKey: cursorSigningKey,
+			})
+			if oidcErr != nil {
+				return fmt.Errorf("create OIDC HTTP service: %w", oidcErr)
+			}
+			identityHTTP.WithOIDC(oidcHTTP)
+		}
 		controlPlaneStore := controlplanedata.NewMongoStore(mongoClient.Database())
 		managedHostStore := managedhostdata.NewMongoRepository(mongoClient.Database())
 		managedHostUseCase := managedhostbiz.NewUseCase(
@@ -205,6 +332,7 @@ func run() error {
 		}
 		var agentCommandDispatcher managedhostbiz.AgentCommandDispatcher
 		var agentConnectionRegistry *managedhostdata.ConnectionRegistry
+		var agentRoutes *http.ServeMux
 		if cfg.Security.AgentPKI.Enabled {
 			enrollmentTTL, err := cfg.Security.AgentPKI.EnrollmentTTLDuration()
 			if err != nil {
@@ -278,7 +406,7 @@ func run() error {
 				if streamErr != nil {
 					return fmt.Errorf("create Agent stream: %w", streamErr)
 				}
-				agentRoutes := http.NewServeMux()
+				agentRoutes = http.NewServeMux()
 				agentRoutes.Handle("/api/v1/agent/connect", agentStream)
 				agentRoutes.Handle(
 					"/api/v1/agent/certificate:rotate",
@@ -340,7 +468,8 @@ func run() error {
 			time.Now,
 		).WithManagedHosts(managedHostStore).
 			WithProjectMembers(controlPlaneStore).
-			WithTemplates(controlplanedata.NewBuiltInTemplateCatalog()).
+			WithSearch(controlPlaneStore).
+			WithTemplates(controlPlaneStore).
 			WithArtifactReleases(controlPlaneStore).
 			WithRuntimeTargetProbe(
 				controlPlaneStore,
@@ -354,6 +483,9 @@ func run() error {
 			return identityHTTP.Authenticate(projectAccess.Authorize(next))
 		}
 		deploymentStore := deploymentdata.NewMongoRepository(mongoClient.Database())
+		runtimeInventoryViewRepository := runtimeinventorydata.NewMongoViewRepository(mongoClient.Database())
+		controlPlaneHTTP.WithOrganizationOverview(deploymentStore, managedHostStore, time.Now).
+			WithOrganizationContainerOverview(runtimeInventoryViewRepository)
 		deploymentReferences := deploymentdata.NewFormalReferenceLookup(controlPlaneStore)
 		deploymentUseCase := deploymentbiz.NewUseCase(deploymentStore, id.New, time.Now).
 			WithFormalReferences(deploymentReferences).
@@ -370,7 +502,390 @@ func run() error {
 		if err != nil {
 			return fmt.Errorf("create product API: %w", err)
 		}
+		registryCredentialTTL, err := cfg.Product.InternalRegistry.CredentialTTLDuration()
+		if err != nil {
+			return fmt.Errorf("parse internal Registry credential TTL: %w", err)
+		}
+		registryTokenTTL, err := cfg.Product.InternalRegistry.TokenTTLDuration()
+		if err != nil {
+			return fmt.Errorf("parse internal Registry token TTL: %w", err)
+		}
+		internalRegistryRepository := internalregistrydata.NewMongoRepository(mongoClient.Database())
+		internalRegistryConfig := internalregistrybiz.Config{
+			Enabled:       cfg.Product.InternalRegistry.Enabled,
+			PublicURL:     cfg.Product.InternalRegistry.PublicURL,
+			Service:       cfg.Product.InternalRegistry.Service,
+			Issuer:        cfg.Product.InternalRegistry.Issuer,
+			CredentialTTL: registryCredentialTTL,
+			TokenTTL:      registryTokenTTL,
+		}
+		internalRegistryUseCase, err := internalregistrybiz.NewUseCase(
+			internalRegistryConfig, internalRegistryRepository,
+			passwords, auditStore, id.New, time.Now,
+		)
+		if err != nil {
+			return fmt.Errorf("create internal Registry use case: %w", err)
+		}
+		var registrySigner internalregistryservice.TokenSigner
+		if cfg.Product.InternalRegistry.Enabled {
+			registrySigner, err = internalregistrydata.LoadJWTSigner(
+				cfg.Product.InternalRegistry.SigningCertificate,
+				cfg.Product.InternalRegistry.SigningPrivateKey,
+				id.New,
+			)
+			if err != nil {
+				return fmt.Errorf("load internal Registry token signer: %w", err)
+			}
+		}
+		registryNotificationToken := ""
+		if cfg.Product.InternalRegistry.Enabled {
+			registryNotificationToken, err = cfg.Product.InternalRegistry.NotificationToken()
+			if err != nil {
+				return fmt.Errorf("load internal Registry notification token: %w", err)
+			}
+		}
+		internalRegistryHTTP, err := internalregistryservice.NewHTTP(internalRegistryUseCase, registrySigner)
+		if err != nil {
+			return fmt.Errorf("create internal Registry HTTP API: %w", err)
+		}
+		registryCABundle, err := supplychaindata.LoadRegistryCABundle(cfg.Product.RegistryCACertFile)
+		if err != nil {
+			return fmt.Errorf("load Registry CA bundle: %w", err)
+		}
+		if registrySigner != nil {
+			internalRegistryHTTP.TagClient, err = internalregistrydata.NewTagClient(registrySigner, registryCABundle)
+			if err != nil {
+				return err
+			}
+		}
+		resolveJobRole := func(ctx context.Context, org, project, actor string) (security.Role, error) {
+			user, err := identityRepository.GetOrganizationUser(ctx, org, actor)
+			if errors.Is(err, identitybiz.ErrNotFound) || (err == nil && user.Disabled) {
+				return "", security.ErrForbidden
+			}
+			if err != nil {
+				return "", err
+			}
+			if user.Role == security.RoleOwner {
+				exists, err := controlPlaneStore.ProjectExists(ctx, org, project)
+				if err != nil {
+					return "", err
+				}
+				if !exists {
+					return "", security.ErrForbidden
+				}
+				return user.Role, nil
+			}
+			role, err := controlPlaneStore.ResolveProjectRole(ctx, org, project, actor)
+			if errors.Is(err, controlplanebiz.ErrNotFound) {
+				return "", security.ErrForbidden
+			}
+			return role, err
+		}
+		if registrySigner != nil {
+			scheduler := &internalregistrybiz.Scheduler{Registry: internalRegistryUseCase, Store: internalRegistryRepository, Client: internalRegistryHTTP.TagClient,
+				Resolve: resolveJobRole,
+				OnError: func(err error) { _ = logger.Log(log.LevelError, "component", "registry_cleanup", "error", err) },
+			}
+			internalRegistryHTTP.Scheduler = scheduler
+			registryCleanupServer = lifecycle.NewServer(scheduler)
+		}
+		internalRegistryHTTP.WithNotificationToken(registryNotificationToken)
+		if err := productAPI.WithInternalRegistry(internalRegistryHTTP, authenticateProject); err != nil {
+			return fmt.Errorf("mount internal Registry API: %w", err)
+		}
+		metricsQueryTimeout, err := cfg.Observability.Metrics.QueryTimeoutDuration()
+		if err != nil {
+			return fmt.Errorf("resolve metrics query timeout: %w", err)
+		}
+		metricsRetention, err := cfg.Observability.Metrics.RetentionDuration()
+		if err != nil {
+			return fmt.Errorf("resolve metrics retention: %w", err)
+		}
+		telemetryResourceResolver := tracesdata.NewTraceResourceResolver(deploymentStore, controlPlaneStore, cursorSigningKey)
+		var metricsReader monitoringbiz.Reader = monitoringdata.UnavailableReader{}
+		if cfg.Observability.Metrics.Enabled {
+			prometheusReader, readerErr := monitoringdata.NewPrometheusReader(
+				cfg.Observability.Metrics.Endpoint,
+				metricsQueryTimeout,
+			)
+			if readerErr != nil {
+				return fmt.Errorf("create Prometheus metrics reader: %w", readerErr)
+			}
+			prometheusReader.WithRouteResolver(monitoringdata.NewMongoRouteResolver(mongoClient.Database()))
+			metricsReader = prometheusReader
+			if agentRoutes != nil {
+				metricsExporter, exporterErr := monitoringservice.NewPrometheusOTLPExporter(
+					cfg.Observability.Metrics.Endpoint,
+					metricsQueryTimeout,
+				)
+				if exporterErr != nil {
+					return fmt.Errorf("create Prometheus OTLP exporter: %w", exporterErr)
+				}
+				metricsIngestHTTP, ingestErr := monitoringservice.NewAgentMetricIngestHTTP(
+					managedHostUseCase,
+					metricsExporter,
+					metricsRetention,
+				)
+				if ingestErr != nil {
+					return fmt.Errorf("create Agent metric ingestion: %w", ingestErr)
+				}
+				metricsIngestHTTP.WithResourceResolver(monitoringservice.MetricResourceResolverFunc(func(ctx context.Context, identity monitoringservice.MetricResourceIdentity) error {
+					err := telemetryResourceResolver.ValidateTraceResource(ctx, tracesservice.TraceResourceIdentity{
+						OrganizationID: identity.OrganizationID, ProjectID: identity.ProjectID, ApplicationID: identity.ApplicationID,
+						EnvironmentID: identity.EnvironmentID, ReleaseID: identity.ReleaseID, DeploymentID: identity.DeploymentID,
+						RuntimeTargetID: identity.RuntimeTargetID, ManagedHostID: identity.ManagedHostID, TelemetryProof: identity.TelemetryProof,
+					})
+					if errors.Is(err, tracesservice.ErrTraceIdentityMismatch) {
+						return monitoringservice.ErrMetricIdentityMismatch
+					}
+					return err
+				}))
+				agentRoutes.Handle("/api/v1/agent/metrics", metricsIngestHTTP)
+			}
+		}
+		monitoringUseCase := monitoringbiz.NewUseCase(metricsReader, metricsRetention, time.Now)
+		monitoringHTTP := monitoringservice.NewHTTP(
+			monitoringUseCase,
+			func(ctx context.Context, principal security.Principal) ([]string, error) {
+				projects, listErr := controlPlaneUseCase.ListProjects(ctx, principal)
+				if listErr != nil {
+					return nil, listErr
+				}
+				projectIDs := make([]string, 0, len(projects))
+				for _, project := range projects {
+					projectIDs = append(projectIDs, project.ID)
+				}
+				return projectIDs, nil
+			},
+		)
+		if err := productAPI.WithMonitoring(monitoringHTTP, identityHTTP.Authenticate); err != nil {
+			return fmt.Errorf("mount monitoring API: %w", err)
+		}
+		sloRepository := slodata.NewMongoRepository(mongoClient.Database())
+		sloMetricsReader := slodata.NewMetricsReader(metricsReader, metricsRetention)
+		sloUseCase := slobiz.NewUseCase(sloRepository, sloMetricsReader, id.New, time.Now)
+		sloHTTP := sloservice.NewHTTP(sloUseCase, func(ctx context.Context, organizationID, projectID, userID string) (security.Role, error) {
+			return controlPlaneStore.ResolveProjectRole(ctx, organizationID, projectID, userID)
+		})
+		if err := productAPI.WithSLO(sloHTTP, identityHTTP.Authenticate); err != nil {
+			return fmt.Errorf("mount SLO API: %w", err)
+		}
+		tracesRetention, err := cfg.Observability.Traces.RetentionDuration()
+		if err != nil {
+			return fmt.Errorf("resolve traces retention: %w", err)
+		}
+		tracesQueryTimeout, err := cfg.Observability.Traces.QueryTimeoutDuration()
+		if err != nil {
+			return fmt.Errorf("resolve traces query timeout: %w", err)
+		}
+		var tracesReader tracesbiz.Reader = tracesdata.UnavailableReader{}
+		if cfg.Observability.Traces.Enabled {
+			tracesReader, err = tracesdata.NewTempoReader(cfg.Observability.Traces.Endpoint, tracesQueryTimeout)
+			if err != nil {
+				return fmt.Errorf("create Tempo trace reader: %w", err)
+			}
+			if agentRoutes != nil {
+				traceExporter, exporterErr := tracesservice.NewTempoOTLPExporter(cfg.Observability.Traces.Endpoint, tracesQueryTimeout)
+				if exporterErr != nil {
+					return fmt.Errorf("create Tempo OTLP exporter: %w", exporterErr)
+				}
+				traceIngestHTTP, ingestErr := tracesservice.NewAgentIngestHTTP(
+					managedHostUseCase,
+					telemetryResourceResolver,
+					traceExporter,
+					tracesRetention,
+				)
+				if ingestErr != nil {
+					return fmt.Errorf("create Agent trace ingestion: %w", ingestErr)
+				}
+				agentRoutes.Handle("/api/v1/agent/traces", traceIngestHTTP)
+			}
+		}
+		tracesUseCase := tracesbiz.NewUseCase(tracesReader, tracesRetention, time.Now)
+		tracesHTTP := tracesservice.NewHTTP(
+			tracesUseCase,
+			func(ctx context.Context, principal security.Principal) ([]string, error) {
+				projects, listErr := controlPlaneUseCase.ListProjects(ctx, principal)
+				if listErr != nil {
+					return nil, listErr
+				}
+				projectIDs := make([]string, 0, len(projects))
+				for _, project := range projects {
+					projectIDs = append(projectIDs, project.ID)
+				}
+				return projectIDs, nil
+			},
+			tracesRetention,
+			tracesQueryTimeout,
+		)
+		if err := productAPI.WithTraces(tracesHTTP, identityHTTP.Authenticate); err != nil {
+			return fmt.Errorf("mount traces API: %w", err)
+		}
+		alertRepository := alertingdata.NewMongoRepository(mongoClient.Database())
+		alertUseCase := alertingbiz.NewUseCase(alertRepository, id.New, time.Now).
+			WithAssigneeResolver(alertingdata.NewAssigneeResolver(mongoClient.Database())).
+			WithSLOResolver(alertingdata.NewSLOResolver(sloRepository)).
+			WithMaintenanceWindows(alertRepository)
+		alertSender, err := alertingdata.NewWebhookSender(alertingdata.NewEnvironmentNotificationSecretResolver(), cursorSigningKey)
+		if err != nil {
+			return fmt.Errorf("create alert notification sender: %w", err)
+		}
+		alertNotificationUseCase := alertingbiz.NewNotificationUseCase(alertRepository, id.New, time.Now).
+			WithVerifier(alertSender)
+		alertHTTP, err := alertingservice.NewHTTP(
+			alertUseCase,
+			func(ctx context.Context, principal security.Principal) ([]string, error) {
+				projects, listErr := controlPlaneUseCase.ListProjects(ctx, principal)
+				if listErr != nil {
+					return nil, listErr
+				}
+				projectIDs := make([]string, 0, len(projects))
+				for _, project := range projects {
+					projectIDs = append(projectIDs, project.ID)
+				}
+				return projectIDs, nil
+			},
+			func(ctx context.Context, organizationID, projectID, userID string) (security.Role, error) {
+				role, resolveErr := controlPlaneStore.ResolveProjectRole(ctx, organizationID, projectID, userID)
+				if errors.Is(resolveErr, controlplanebiz.ErrNotFound) {
+					return "", security.ErrForbidden
+				}
+				return role, resolveErr
+			},
+			cursorSigningKey,
+		)
+		if err != nil {
+			return fmt.Errorf("create alerts HTTP API: %w", err)
+		}
+		alertHTTP.WithNotifications(alertNotificationUseCase)
+		if err := productAPI.WithAlerts(alertHTTP, identityHTTP.Authenticate); err != nil {
+			return fmt.Errorf("mount alerts API: %w", err)
+		}
+		alertNotifier, err := alertingworker.NewNotifier(alertRepository, alertRepository, alertSender, instanceID, 30*time.Second, time.Now)
+		if err != nil {
+			return fmt.Errorf("create alert notifier: %w", err)
+		}
+		alertNotifierLoop, err := alertingworker.NewNotifierLoop(alertNotifier, 2*time.Second, 10*time.Second, func(workerErr error) {
+			_ = logger.Log(log.LevelError, "component", "alert_notifier", "error", workerErr)
+		})
+		if err != nil {
+			return fmt.Errorf("create alert notifier loop: %w", err)
+		}
+		alertNotifierWorkerServer = lifecycle.NewServer(alertNotifierLoop)
+		if cfg.Observability.Metrics.Enabled {
+			alertEvaluator, evaluatorErr := alertingworker.NewEvaluator(alertRepository, metricsReader, id.New, time.Now)
+			if evaluatorErr != nil {
+				return fmt.Errorf("create alert evaluator: %w", evaluatorErr)
+			}
+			alertEvaluator.WithSLOs(sloRepository, sloMetricsReader)
+			alertEvaluator.WithMaintenanceWindows(alertRepository)
+			alertEvaluator.WithLease(alertingdata.NewEvaluatorLease(mongoClient.Database()), instanceID, 55*time.Second)
+			alertLoop, loopErr := alertingworker.NewLoop(alertEvaluator, time.Minute, 30*time.Second, func(workerErr error) {
+				_ = logger.Log(log.LevelError, "component", "alert_evaluator", "error", workerErr)
+			})
+			if loopErr != nil {
+				return fmt.Errorf("create alert evaluator loop: %w", loopErr)
+			}
+			alertEvaluatorWorkerServer = lifecycle.NewServer(alertLoop)
+		}
+		logsRetention, err := cfg.Observability.Logs.RetentionDuration()
+		if err != nil {
+			return fmt.Errorf("resolve logs retention: %w", err)
+		}
+		logsQueryTimeout, err := cfg.Observability.Logs.QueryTimeoutDuration()
+		if err != nil {
+			return fmt.Errorf("resolve logs query timeout: %w", err)
+		}
+		var logsReader logsbiz.Reader = logsdata.UnavailableReader{}
+		if cfg.Observability.Logs.Enabled {
+			logsReader, err = logsdata.NewLokiReader(cfg.Observability.Logs.Endpoint, logsQueryTimeout)
+			if err != nil {
+				return fmt.Errorf("create Loki log reader: %w", err)
+			}
+			if agentRoutes != nil {
+				logsExporter, exporterErr := logsservice.NewLokiOTLPExporter(
+					cfg.Observability.Logs.Endpoint,
+					logsQueryTimeout,
+				)
+				if exporterErr != nil {
+					return fmt.Errorf("create Loki OTLP exporter: %w", exporterErr)
+				}
+				ingestHTTP, ingestErr := logsservice.NewAgentIngestHTTP(
+					managedHostUseCase,
+					logsExporter,
+					logsRetention,
+				)
+				if ingestErr != nil {
+					return fmt.Errorf("create Agent log ingestion: %w", ingestErr)
+				}
+				agentRoutes.Handle("/api/v1/agent/logs", ingestHTTP)
+			}
+		}
+		logsUseCase := logsbiz.NewUseCase(logsReader, logsRetention, time.Now)
+		logExportRepository := logsdata.NewMongoExportRepository(mongoClient.Database())
+		logExportUseCase, err := logsbiz.NewExportUseCase(logExportRepository, id.New, time.Now, logsRetention)
+		if err != nil {
+			return fmt.Errorf("create log export use case: %w", err)
+		}
+		logExportWorkerSuffix, err := id.New()
+		if err != nil {
+			return fmt.Errorf("create log export worker identity: %w", err)
+		}
+		logExporter, err := logsworker.NewExporter(logExportRepository, logsReader, instanceID+":"+logExportWorkerSuffix, 3*time.Minute, time.Now)
+		if err != nil {
+			return fmt.Errorf("create log export worker: %w", err)
+		}
+		logExportLoop, err := logsworker.NewExporterLoop(logExporter, 2*time.Second, 2*time.Minute, func(workerErr error) {
+			_ = logger.Log(log.LevelError, "component", "log_exporter", "error", workerErr)
+		})
+		if err != nil {
+			return fmt.Errorf("create log export loop: %w", err)
+		}
+		logExportWorkerServer = lifecycle.NewServer(logExportLoop)
+		logsHTTP, err := logsservice.NewHTTP(
+			logsUseCase,
+			func(ctx context.Context, principal security.Principal) ([]string, error) {
+				projects, listErr := controlPlaneUseCase.ListProjects(ctx, principal)
+				if listErr != nil {
+					return nil, listErr
+				}
+				projectIDs := make([]string, 0, len(projects))
+				for _, project := range projects {
+					projectIDs = append(projectIDs, project.ID)
+				}
+				return projectIDs, nil
+			},
+			logsRetention,
+			logsQueryTimeout,
+			cursorSigningKey,
+		)
+		if err != nil {
+			return fmt.Errorf("create logs HTTP API: %w", err)
+		}
+		logsHTTP.WithExports(logExportUseCase)
+		if cfg.Observability.Grafana.Enabled {
+			logsHTTP.WithAdvancedAnalysis(cfg.Observability.Grafana.ExternalURL)
+		}
+		if err := productAPI.WithLogs(logsHTTP, identityHTTP.Authenticate); err != nil {
+			return fmt.Errorf("mount logs API: %w", err)
+		}
 		applicationRouteRepository := applicationroutedata.NewMongoRepository(mongoClient.Database())
+		diagnosticRepository := diagnosticsdata.NewMongoRepository(mongoClient.Database())
+		diagnosticUseCase, err := diagnosticsbiz.NewUseCase(
+			diagnosticRepository,
+			diagnosticsdata.NewTargetResolver(applicationRouteRepository, controlPlaneStore),
+			diagnosticsdata.NewAgentExecutor(agentCommandDispatcher),
+			id.New,
+			time.Now,
+			15*time.Second,
+		)
+		if err != nil {
+			return fmt.Errorf("create diagnostic use case: %w", err)
+		}
+		if err := productAPI.WithDiagnostics(diagnosticsservice.NewHTTP(diagnosticUseCase), authenticateProject); err != nil {
+			return fmt.Errorf("mount diagnostics API: %w", err)
+		}
 		applicationRouteUseCase, err := applicationroutebiz.NewUseCase(
 			applicationRouteRepository,
 			applicationroutedata.NewReferenceResolver(controlPlaneStore),
@@ -467,7 +982,7 @@ func run() error {
 			return fmt.Errorf("mount ingress protection: %w", err)
 		}
 		runtimeInventoryViewUseCase, err := runtimeinventorybiz.NewViewUseCase(
-			runtimeinventorydata.NewMongoViewRepository(mongoClient.Database()),
+			runtimeInventoryViewRepository,
 			auditStore,
 			id.New,
 			time.Now,
@@ -476,10 +991,22 @@ func run() error {
 			return fmt.Errorf("create runtime inventory view use case: %w", err)
 		}
 		if err := productAPI.WithRuntimeInventory(
-			runtimeinventoryservice.NewHTTP(runtimeInventoryViewUseCase),
+			runtimeinventoryservice.NewHTTP(runtimeInventoryViewUseCase.WithTargets(controlPlaneStore).WithController(runtimeinventorydata.NewAgentControl(agentCommandDispatcher, id.New))),
 			authenticateProject,
 		); err != nil {
 			return fmt.Errorf("mount runtime inventory API: %w", err)
+		}
+		deploymentHTTP.Composer = &deploymentbiz.Composer{Deploy: deploymentUseCase, Store: deploymentdata.NewComposeStore(mongoClient.Database()), Role: resolveJobRole, Resource: runtimeInventoryViewUseCase.ChangeResource, Log: func(err error) { _ = logger.Log(log.LevelError, "component", "compose", "error", err) }}
+		composeServer = lifecycle.NewServer(deploymentHTTP.Composer)
+		serviceOverviewHTTP, err := serviceviewservice.NewHTTP(
+			controlPlaneUseCase, deploymentUseCase, applicationRouteUseCase,
+			runtimeInventoryViewUseCase, monitoringUseCase, logsUseCase, metricsRetention, logsRetention, time.Now,
+		)
+		if err != nil {
+			return fmt.Errorf("create service overview API: %w", err)
+		}
+		if err := productAPI.WithServiceOverview(serviceOverviewHTTP, authenticateProject); err != nil {
+			return fmt.Errorf("mount service overview API: %w", err)
 		}
 		buildLogRetention, err := cfg.Runtime.BuildWorker.BuildLogRetentionDuration()
 		if err != nil {
@@ -536,6 +1063,9 @@ func run() error {
 			WithArtifactReleases(buildRepository, builddata.NewArtifactReleaseAdapter(controlPlaneUseCase).
 				WithAutomaticDeployments(deploymentUseCase)).
 			WithBuildLogs(buildRepository)
+		scheduleServer = lifecycle.NewServer(&buildworker.Scheduler{Once: buildUseCase.RunScheduled, OnError: func(error) {
+			_ = logger.Log(log.LevelError, "component", "build_schedule", "msg", "scheduled Git build could not be queued")
+		}})
 		buildRetirement, err := buildbiz.NewProductResourceRetirement(
 			buildRepository, mongoClient, auditStore, id.New, time.Now, 100,
 		)
@@ -555,14 +1085,30 @@ func run() error {
 		supplyChainRepository := supplychaindata.NewMongoRepository(mongoClient.Database())
 		registryCredentialProvider :=
 			supplychaindata.NewEnvironmentRegistryCredentialProvider(controlPlaneStore)
-		registryCABundle, err := supplychaindata.LoadRegistryCABundle(cfg.Product.RegistryCACertFile)
-		if err != nil {
-			return fmt.Errorf("load Registry CA bundle: %w", err)
+		var artifactCredentialProvider supplychainbiz.RegistryCredentialProvider = registryCredentialProvider
+		allowInternalRegistryPlainHTTP := false
+		if cfg.Product.InternalRegistry.Enabled {
+			serviceIssuer, issuerErr := internalregistrybiz.NewServiceCredentialIssuer(
+				internalRegistryConfig, internalRegistryRepository, passwords, id.New, time.Now,
+			)
+			if issuerErr != nil {
+				return fmt.Errorf("create internal Registry service credential issuer: %w", issuerErr)
+			}
+			publicURL, _ := url.Parse(cfg.Product.InternalRegistry.PublicURL)
+			allowInternalRegistryPlainHTTP = publicURL.Scheme == "http"
+			artifactCredentialProvider = supplychaindata.NewInternalRegistryCredentialProvider(
+				registryCredentialProvider, publicURL.Host,
+				func(ctx context.Context, projectID string) (string, string, []byte, error) {
+					credential, issueErr := serviceIssuer.IssueProjectPull(ctx, projectID)
+					return credential.Server, credential.Username, []byte(credential.Password), issueErr
+				},
+			)
 		}
 		artifactProber, err := supplychaindata.NewOCIArtifactProber(
 			supplychaindata.OCIArtifactProberOptions{
-				Credentials: registryCredentialProvider, RegistryCABundle: registryCABundle,
+				Credentials: artifactCredentialProvider, RegistryCABundle: registryCABundle,
 				RegistryHTTPSProxy: cfg.Product.RegistryHTTPSProxy,
+				AllowPlainHTTP:     allowInternalRegistryPlainHTTP,
 			},
 		)
 		if err != nil {
@@ -575,6 +1121,7 @@ func run() error {
 				WithVulnerabilityScanning(),
 			artifactProber,
 		)
+		internalRegistryUseCase.WithArtifactImporter(internalRegistryArtifactImporter{builds: buildUseCase})
 		supplyChainUseCase, err := supplychainbiz.NewUseCase(
 			controlPlaneStore,
 			supplychaindata.NewArtifactLookupAdapter(buildRepository),
@@ -585,7 +1132,8 @@ func run() error {
 		}
 		evidenceContentReader, err := supplychaindata.NewOCIContentReader(
 			supplychaindata.OCIContentReaderOptions{
-				Credentials:        registryCredentialProvider,
+				Credentials:        artifactCredentialProvider,
+				AllowPlainHTTP:     allowInternalRegistryPlainHTTP,
 				MaxDocumentBytes:   cfg.Runtime.EvidenceWorker.MaxDocumentBytesValue(),
 				RegistryCABundle:   registryCABundle,
 				RegistryHTTPSProxy: cfg.Product.RegistryHTTPSProxy,
@@ -732,6 +1280,7 @@ func run() error {
 						id.New,
 						time.Now,
 						operationTimeout,
+						cursorSigningKey,
 					)
 				if gatewayErr != nil {
 					return fmt.Errorf(
@@ -760,8 +1309,9 @@ func run() error {
 				WithManagedIngressObservability(metrics.RecordManagedIngressOperation)
 			managedIngressEnabled := false
 			if agentCommandDispatcher != nil {
+				// Ingress commands have a shorter deadline than the full image pull and rollout.
 				routeGateway, gatewayErr := applicationroutedata.NewAgentGateway(
-					agentCommandDispatcher, id.New, time.Now, operationTimeout,
+					agentCommandDispatcher, id.New, time.Now, min(operationTimeout, 5*time.Minute),
 				)
 				if gatewayErr != nil {
 					return fmt.Errorf("create Agent application route gateway: %w", gatewayErr)
@@ -778,6 +1328,14 @@ func run() error {
 				)
 				if cutoverErr != nil {
 					return fmt.Errorf("create application route cutover coordinator: %w", cutoverErr)
+				}
+				if reader, ok := metricsReader.(applicationroutebiz.RolloutMetrics); ok {
+					cutover.WithRolloutMetrics(reader)
+					if metrics, ok := reader.(deploymentworker.WatchMetrics); ok {
+						watchServer = lifecycle.NewServer(&deploymentworker.Watcher{Store: deploymentStore, Metrics: metrics, Actions: deploymentUseCase, OnError: func(error) {
+							_ = logger.Log(log.LevelError, "component", "rollout_monitor", "msg", "monitoring check failed")
+						}})
+					}
 				}
 				if _, configureErr := executor.WithManagedIngress(cutover, 30*time.Second); configureErr != nil {
 					return fmt.Errorf("configure managed application ingress: %w", configureErr)
@@ -931,6 +1489,7 @@ func run() error {
 				return fmt.Errorf("create deployment runner: %w", err)
 			}
 			runner.WithAudit(mongoClient, auditStore, id.New)
+			runner.Recovery = deploymentUseCase
 			if managedIngressEnabled {
 				runner.WithControlPlaneCommitter(executor.MarkControlPlaneCommitted)
 			}
@@ -1174,6 +1733,9 @@ func run() error {
 	}
 
 	managedServers := []transport.Server{httpServer}
+	if watchServer != nil {
+		managedServers = append(managedServers, watchServer)
+	}
 	if deploymentWorkerServer != nil {
 		managedServers = append(managedServers, deploymentWorkerServer)
 	}
@@ -1197,6 +1759,24 @@ func run() error {
 	}
 	if vulnerabilityRescanWorkerServer != nil {
 		managedServers = append(managedServers, vulnerabilityRescanWorkerServer)
+	}
+	if alertEvaluatorWorkerServer != nil {
+		managedServers = append(managedServers, alertEvaluatorWorkerServer)
+	}
+	if alertNotifierWorkerServer != nil {
+		managedServers = append(managedServers, alertNotifierWorkerServer)
+	}
+	if scheduleServer != nil {
+		managedServers = append(managedServers, scheduleServer)
+	}
+	if composeServer != nil {
+		managedServers = append(managedServers, composeServer)
+	}
+	if registryCleanupServer != nil {
+		managedServers = append(managedServers, registryCleanupServer)
+	}
+	if logExportWorkerServer != nil {
+		managedServers = append(managedServers, logExportWorkerServer)
 	}
 	if agentControlServer != nil {
 		managedServers = append(managedServers, agentControlServer)

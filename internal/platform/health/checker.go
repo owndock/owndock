@@ -2,11 +2,12 @@ package health
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"sort"
 	"sync"
 	"sync/atomic"
+
+	"github.com/owndock/owndock/internal/platform/httpx"
 )
 
 type Checker struct {
@@ -38,28 +39,28 @@ func (c *Checker) AddReadinessCheck(name string, check func(context.Context) err
 
 func (c *Checker) Live(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		writeJSON(w, http.StatusMethodNotAllowed, response{Status: "method_not_allowed"})
+		httpx.JSON(w, http.StatusMethodNotAllowed, response{Status: "method_not_allowed"})
 		return
 	}
-	writeJSON(w, http.StatusOK, response{Status: "ok"})
+	httpx.JSON(w, http.StatusOK, response{Status: "ok"})
 }
 
 func (c *Checker) Ready(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		writeJSON(w, http.StatusMethodNotAllowed, response{Status: "method_not_allowed"})
+		httpx.JSON(w, http.StatusMethodNotAllowed, response{Status: "method_not_allowed"})
 		return
 	}
 	if !c.ready.Load() {
-		writeJSON(w, http.StatusServiceUnavailable, response{Status: "not_ready"})
+		httpx.JSON(w, http.StatusServiceUnavailable, response{Status: "not_ready"})
 		return
 	}
 	for _, check := range c.readinessChecks() {
 		if err := check(r.Context()); err != nil {
-			writeJSON(w, http.StatusServiceUnavailable, response{Status: "not_ready"})
+			httpx.JSON(w, http.StatusServiceUnavailable, response{Status: "not_ready"})
 			return
 		}
 	}
-	writeJSON(w, http.StatusOK, response{Status: "ok"})
+	httpx.JSON(w, http.StatusOK, response{Status: "ok"})
 }
 
 func (c *Checker) readinessChecks() []func(context.Context) error {
@@ -75,10 +76,4 @@ func (c *Checker) readinessChecks() []func(context.Context) error {
 		checks = append(checks, c.checks[name])
 	}
 	return checks
-}
-
-func writeJSON(w http.ResponseWriter, status int, value any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(value)
 }

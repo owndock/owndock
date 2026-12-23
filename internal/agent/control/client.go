@@ -260,6 +260,9 @@ func (c *Client) Run(ctx context.Context) (result error) {
 	}
 	request.Header.Set("Content-Type", contentType)
 	request.Header.Set("Accept", contentType)
+	request.Header.Set("OwnDock-Container-Control", "v1")
+	request.Header.Set("OwnDock-Resources", "v1")
+	request.Header.Set("OwnDock-Multi-Resources", "v1")
 	responseHeaders := make(chan struct{})
 	handshakeGuardDone := make(chan struct{})
 	go func() {
@@ -654,6 +657,9 @@ func (c *Client) handleServerFrame(
 			return &PermanentError{Code: "invalid_command"}
 		}
 		command := frame.Command.Domain()
+		if command.Kind == agentprotocol.AgentCommandContainerControl && (!hasCapability(c.config.Capabilities, agentprotocol.CapabilityDeploymentActivate) || !hasCapability(c.config.Capabilities, agentprotocol.CapabilityDeploymentRetire)) {
+			return &PermanentError{Code: "invalid_command"}
+		}
 		if err := command.Validate(); err != nil {
 			return &PermanentError{Code: "invalid_command"}
 		}

@@ -1,0 +1,126 @@
+extensions:
+  file_storage:
+    directory: /var/lib/owndock-collector
+    create_directory: true
+
+receivers:
+  otlp/owndock_traces:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+  docker_stats:
+    endpoint: unix:///var/run/owndock-telemetry/docker.sock
+    collection_interval: 15s
+    timeout: 5s
+    api_version: "1.44"
+    container_labels_to_metric_labels:
+      net.owndock.organization_id: owndock.organization.id
+      net.owndock.project_id: owndock.project.id
+      net.owndock.application_id: service.name
+      net.owndock.environment_id: deployment.environment.name
+      net.owndock.release_id: owndock.release.id
+      net.owndock.deployment_id: owndock.deployment.id
+      net.owndock.runtime_target_id: owndock.runtime_target.id
+      net.owndock.managed_host_id: owndock.managed_host.id
+    metrics:
+      container.cpu.utilization:
+        enabled: true
+      container.memory.usage.total:
+        enabled: true
+      container.network.io.usage.rx_bytes:
+        enabled: true
+      container.network.io.usage.tx_bytes:
+        enabled: true
+      container.blockio.io_service_bytes_recursive:
+        enabled: true
+  prometheus/owndock_ingress:
+    config:
+      scrape_configs:
+        - job_name: owndock-ingress
+          scrape_interval: 15s
+          scrape_timeout: 5s
+          static_configs:
+            - targets: [owndock-ingress:2019]
+          metric_relabel_configs:
+            - source_labels: [__name__]
+              regex: 'caddy_http_(request_duration_seconds|request_size_bytes|response_size_bytes)(_bucket|_sum|_count)?'
+              action: keep
+            - source_labels: [server, handler, host]
+              regex: '(managed|deployment-[0-9a-f]{24});reverse_proxy;[a-zA-Z0-9][a-zA-Z0-9.-]*'
+              action: keep
+processors:
+  # Both receivers add default metrics. The API validates the entire batch.
+  filter/containers:
+    error_mode: propagate
+    metrics:
+      metric:
+        - 'not IsMatch(name, "^container[.](cpu[.]utilization|memory[.]usage[.]total|network[.]io[.]usage[.](rx|tx)_bytes|blockio[.]io_service_bytes_recursive)$")'
+  filter/ingress:
+    error_mode: propagate
+    metrics:
+      metric:
+        - 'not IsMatch(name, "^caddy_http_(request_duration_seconds|request_size_bytes|response_size_bytes)$")'
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 192
+    spike_limit_mib: 48
+  batch:
+    send_batch_size: 512
+    send_batch_max_size: 1000
+    timeout: 2s
+  resource/owndock_metrics:
+    attributes:
+      - key: service.instance.id
+        from_attribute: container.id
+        action: upsert
+  resource/owndock_ingress:
+    attributes:
+      - key: owndock.organization.id
+        value: ${env:OWNDOCK_ORGANIZATION_ID}
+        action: upsert
+      - key: owndock.managed_host.id
+        value: ${env:OWNDOCK_MANAGED_HOST_ID}
+        action: upsert
+
+exporters:
+  otlphttp/owndock:
+    metrics_endpoint: ${env:OWNDOCK_AGENT_METRICS_ENDPOINT}
+    traces_endpoint: ${env:OWNDOCK_AGENT_TRACES_ENDPOINT}
+    compression: none
+    tls:
+      ca_file: /etc/owndock/agent-ca.pem
+      cert_file: /var/lib/owndock-agent/identity/agent-identity.pem
+      key_file: /var/lib/owndock-agent/identity/agent-identity.pem
+      min_version: "1.3"
+    sending_queue:
+      enabled: true
+      storage: file_storage
+      queue_size: 2048
+    retry_on_failure:
+      enabled: true
+      initial_interval: 1s
+      max_interval: 30s
+      max_elapsed_time: 5m
+
+service:
+  extensions: [file_storage]
+  telemetry:
+    logs:
+      level: info
+  pipelines:
+    traces:
+      receivers: [otlp/owndock_traces]
+      processors: [memory_limiter, batch]
+      exporters: [otlphttp/owndock]
+    metrics:
+      receivers: [docker_stats]
+      processors: [memory_limiter, filter/containers, resource/owndock_metrics, batch]
+      exporters: [otlphttp/owndock]
+    metrics/application:
+      receivers: [otlp/owndock_traces]
+      processors: [memory_limiter, batch]
+      exporters: [otlphttp/owndock]
+    metrics/ingress:
+      receivers: [prometheus/owndock_ingress]
+      processors: [memory_limiter, filter/ingress, resource/owndock_ingress, batch]
+      exporters: [otlphttp/owndock]

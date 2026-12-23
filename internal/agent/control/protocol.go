@@ -37,12 +37,14 @@ type agentHello struct {
 }
 
 type agentCommandResult struct {
+	View         *agentprotocol.ContainerView     `json:"container_view,omitempty"`
 	CommandID    string                           `json:"command_id"`
 	Status       agentprotocol.AgentCommandStatus `json:"status"`
 	ErrorCode    string                           `json:"error_code,omitempty"`
 	RuntimeProbe *agentRuntimeProbeResult         `json:"runtime_probe,omitempty"`
 	Inventory    *agentRuntimeInventoryResult     `json:"runtime_inventory,omitempty"`
 	Ingress      *agentIngressResult              `json:"ingress,omitempty"`
+	Diagnostic   *agentRouteDiagnosticResult      `json:"route_diagnostic,omitempty"`
 }
 
 type agentIngressResult struct {
@@ -52,6 +54,21 @@ type agentIngressResult struct {
 
 type agentRuntimeProbeResult struct {
 	Status agentprotocol.RuntimeProbeStatus `json:"status"`
+}
+
+type agentRouteDiagnosticResult struct {
+	ResolvedAddresses []string              `json:"resolved_addresses"`
+	Steps             []agentDiagnosticStep `json:"steps"`
+}
+
+type agentDiagnosticStep struct {
+	Name                 string                             `json:"name"`
+	Status               agentprotocol.DiagnosticStepStatus `json:"status"`
+	DurationMilliseconds int64                              `json:"duration_milliseconds"`
+	ErrorCode            string                             `json:"error_code,omitempty"`
+	HTTPStatus           int                                `json:"http_status,omitempty"`
+	TLSVersion           string                             `json:"tls_version,omitempty"`
+	CertificateNotAfter  time.Time                          `json:"certificate_not_after,omitzero"`
 }
 
 type agentRuntimeInventoryResult struct {
@@ -71,7 +88,7 @@ type agentRuntimeInventoryManifest struct {
 }
 
 func newAgentResult(result agentprotocol.AgentCommandResult) *agentCommandResult {
-	document := &agentCommandResult{
+	document := &agentCommandResult{View: result.View,
 		CommandID: result.CommandID,
 		Status:    result.Status,
 		ErrorCode: result.ErrorCode,
@@ -101,6 +118,19 @@ func newAgentResult(result agentprotocol.AgentCommandResult) *agentCommandResult
 	if result.Ingress != nil {
 		document.Ingress = &agentIngressResult{HostRevision: result.Ingress.HostRevision,
 			ConfigDigest: result.Ingress.ConfigDigest}
+	}
+	if result.Diagnostic != nil {
+		document.Diagnostic = &agentRouteDiagnosticResult{
+			ResolvedAddresses: append([]string(nil), result.Diagnostic.ResolvedAddresses...),
+			Steps:             make([]agentDiagnosticStep, len(result.Diagnostic.Steps)),
+		}
+		for index, step := range result.Diagnostic.Steps {
+			document.Diagnostic.Steps[index] = agentDiagnosticStep{
+				Name: step.Name, Status: step.Status, DurationMilliseconds: step.DurationMilliseconds,
+				ErrorCode: step.ErrorCode, HTTPStatus: step.HTTPStatus, TLSVersion: step.TLSVersion,
+				CertificateNotAfter: step.CertificateNotAfter,
+			}
+		}
 	}
 	return document
 }

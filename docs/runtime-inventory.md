@@ -2,6 +2,10 @@
 
 Docker Runtime Inventory 是 OwnDock 对纳管 Docker Engine 当前资源的安全视图。目标是让获授权用户查看 Container、Image、Network 和 Volume，而不需要 SSH 登录主机，也不向浏览器开放 Docker Remote API。
 
+## 容器操作
+
+项目维护者和组织所有者可通过 `POST /api/v1/projects/{project_id}/runtime-inventory` 请求启动、停止或重启容器。先读取当前列表中的 `controllable`，提交完整的 `runtime_id`、`runtime_target_id` 和 `action`。离线、未授权或旧版 Agent 不提供此能力。操作结果写入审计，列表状态随下一次采集刷新。详见 [Agent 控制协议](../api/agent-control.md)。
+
 ## 当前状态
 
 已经实现：
@@ -43,6 +47,7 @@ Docker Runtime Inventory 是 OwnDock 对纳管 Docker Engine 当前资源的安�
 - 完成 observation 时用同 Organization、Project、Application、Runtime Target 的成功 Deployment 核验容器 Label，伪造或过期归属保持未受管；
 - `GET /api/v1/projects/{project_id}/runtime-inventory` 只返回核验后的 Project 受管容器，Viewer、Developer、Maintainer 和 Owner 可读；
 - `GET /api/v1/managed-hosts/{managed_host_id}/runtime-inventory` 返回 Host 四类安全资源，仅 Owner 和 Maintainer 可读；
+- `GET /api/v1/overview` 在最多 50 个已授权 Project 上用一次 MongoDB 聚合汇总当前 `present` 的核验受管容器，并分别返回运行状态、健康检查状态和显式可用性；历史 `absent` 投影不会进入总数；
 - 两类查询只接受 Runtime Target、固定 Kind、是否包含 absent、页大小和不透明游标，不接受 endpoint、Docker object ID 或任意 filter；
 - 查询响应使用独立 DTO，不返回内部 Labels、Attributes、原始 Inspect 或凭据，且每次成功读取都会写审计；
 - 归属核验按最多 500 个投影批量查询成功 Deployment，避免大主机按容器产生 N+1 查询；
@@ -158,7 +163,7 @@ Project 和 Host 是两种不同的可见性边界：
 - Project 的 Viewer、Developer、Maintainer、Owner 具有 `runtime_inventory.read`；Host 视图仅 Maintainer、Owner 具有 `host_inventory.read`；
 - inventory 权限不等于 Terminal 权限，也不能作为后续容器终端授权依据。
 
-两个 endpoint 都使用固定参数：`runtime_target_id`、`kind`、`include_absent`、`limit` 和 `cursor`。`limit` 默认 100、最大 200；`cursor` 是 Server 返回的不透明续页值，客户端只需原样传回。未知参数和重复参数会被拒绝，因此浏览器不能提交 Docker endpoint、容器 ID 或原生 filter 扩大读取范围。
+两个明细 endpoint 都使用固定参数：`runtime_target_id`、`kind`、`include_absent`、`limit` 和 `cursor`。`limit` 默认 100、最大 200；`cursor` 是 Server 返回的不透明续页值，客户端只需原样传回。未知参数和重复参数会被拒绝，因此浏览器不能提交 Docker endpoint、容器 ID 或原生 filter 扩大读取范围。组织总览不接受浏览器提供的 Project 列表，而是复用服务端已经授权并截断的 Project 范围，避免扩大租户可见性或产生逐 Project 查询。
 
 ```mermaid
 flowchart LR

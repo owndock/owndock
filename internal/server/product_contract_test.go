@@ -6,7 +6,9 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -28,15 +30,25 @@ import (
 	deploymentservice "github.com/owndock/owndock/internal/modules/deployment/service"
 	identitybiz "github.com/owndock/owndock/internal/modules/identity/biz"
 	identityservice "github.com/owndock/owndock/internal/modules/identity/service"
+	internalregistrybiz "github.com/owndock/owndock/internal/modules/internalregistry/biz"
+	internalregistryservice "github.com/owndock/owndock/internal/modules/internalregistry/service"
+	logsbiz "github.com/owndock/owndock/internal/modules/logs/biz"
+	logsdata "github.com/owndock/owndock/internal/modules/logs/data"
+	logsservice "github.com/owndock/owndock/internal/modules/logs/service"
 	managedhostbiz "github.com/owndock/owndock/internal/modules/managedhost/biz"
 	managedhostservice "github.com/owndock/owndock/internal/modules/managedhost/service"
 	"github.com/owndock/owndock/internal/modules/meta"
+	monitoringbiz "github.com/owndock/owndock/internal/modules/monitoring/biz"
+	monitoringdata "github.com/owndock/owndock/internal/modules/monitoring/data"
+	monitoringservice "github.com/owndock/owndock/internal/modules/monitoring/service"
 	runtimeinventorybiz "github.com/owndock/owndock/internal/modules/runtimeinventory/biz"
 	runtimeinventoryservice "github.com/owndock/owndock/internal/modules/runtimeinventory/service"
 	supplychainbiz "github.com/owndock/owndock/internal/modules/supplychain/biz"
 	supplychainservice "github.com/owndock/owndock/internal/modules/supplychain/service"
 	terminalbiz "github.com/owndock/owndock/internal/modules/terminal/biz"
 	terminalservice "github.com/owndock/owndock/internal/modules/terminal/service"
+	tracesbiz "github.com/owndock/owndock/internal/modules/traces/biz"
+	tracesservice "github.com/owndock/owndock/internal/modules/traces/service"
 	platformconfig "github.com/owndock/owndock/internal/platform/config"
 	"github.com/owndock/owndock/internal/platform/health"
 	"github.com/owndock/owndock/internal/platform/ingress"
@@ -53,6 +65,92 @@ const contractInvitationToken = "invite-token-0123456789012345678901234567890123
 const contractMemberToken = "member-token-0123456789012345678901234567890123456"
 
 type contractLoginGuard struct{}
+
+type contractTraceReader struct{}
+
+type contractInternalRegistryRepository struct {
+	grant      internalregistrybiz.Grant
+	candidates []internalregistrybiz.ImageCandidate
+}
+
+func (r *contractInternalRegistryRepository) Create(_ context.Context, grant internalregistrybiz.Grant) error {
+	r.grant = grant
+	return nil
+}
+
+func (r *contractInternalRegistryRepository) GetByUsername(_ context.Context, username string) (internalregistrybiz.Grant, error) {
+	if r.grant.Username != username {
+		return internalregistrybiz.Grant{}, internalregistrybiz.ErrInvalidCredentials
+	}
+	return r.grant, nil
+}
+func (r *contractInternalRegistryRepository) CreateImageCandidate(_ context.Context, candidate internalregistrybiz.ImageCandidate) error {
+	for _, item := range r.candidates {
+		if item.EventID == candidate.EventID {
+			return internalregistrybiz.ErrDuplicateEvent
+		}
+	}
+	r.candidates = append(r.candidates, candidate)
+	return nil
+}
+func (r *contractInternalRegistryRepository) GetImageCandidate(_ context.Context, eventID string) (internalregistrybiz.ImageCandidate, error) {
+	for _, item := range r.candidates {
+		if item.EventID == eventID {
+			return item, nil
+		}
+	}
+	return internalregistrybiz.ImageCandidate{}, internalregistrybiz.ErrInvalidRequest
+}
+func (r *contractInternalRegistryRepository) ListImageCandidates(_ context.Context, projectID string, _ int64) ([]internalregistrybiz.ImageCandidate, error) {
+	result := make([]internalregistrybiz.ImageCandidate, 0, len(r.candidates))
+	for _, item := range r.candidates {
+		if item.ProjectID == projectID {
+			result = append(result, item)
+		}
+	}
+	return result, nil
+}
+func (r *contractInternalRegistryRepository) ClaimImageCandidate(_ context.Context, eventID, applicationID, artifactID string, importedAt time.Time) error {
+	for index := range r.candidates {
+		if r.candidates[index].EventID == eventID && r.candidates[index].ArtifactID == "" {
+			r.candidates[index].ApplicationID, r.candidates[index].ArtifactID = applicationID, artifactID
+			r.candidates[index].ImportedAt = importedAt
+			return nil
+		}
+	}
+	return internalregistrybiz.ErrDuplicateEvent
+}
+
+type contractInternalRegistryPasswords struct{}
+
+func (contractInternalRegistryPasswords) Hash(string) (string, error) { return "contract-hash", nil }
+func (contractInternalRegistryPasswords) Verify(_, hash string) bool  { return hash == "contract-hash" }
+func (contractInternalRegistryPasswords) DummyHash() string           { return "dummy-hash" }
+
+type contractInternalRegistrySigner struct{}
+
+func (contractInternalRegistrySigner) Sign(internalregistrybiz.TokenAuthorization) (string, error) {
+	return "contract-registry-token", nil
+}
+
+type contractInternalRegistryArtifactImporter struct{}
+
+func (contractInternalRegistryArtifactImporter) ImportInternalRegistryArtifact(
+	context.Context,
+	security.Principal,
+	internalregistrybiz.ArtifactImportRequest,
+) (string, error) {
+	return "test-id", nil
+}
+
+func (contractTraceReader) Search(context.Context, string, tracesbiz.Query) (tracesbiz.SearchResult, error) {
+	return tracesbiz.SearchResult{Status: tracesbiz.StatusNoData}, nil
+}
+
+func (contractTraceReader) Get(_ context.Context, _ string, query tracesbiz.DetailQuery) (tracesbiz.Detail, error) {
+	start := time.Unix(50, 0).UTC()
+	return tracesbiz.Detail{Summary: tracesbiz.Summary{TraceID: query.TraceID, ProjectID: query.ProjectID, RootServiceName: "test-id", RootSpanName: "GET /", StartTime: start, Duration: time.Millisecond, SpanCount: 1}, Spans: []tracesbiz.Span{{SpanID: "0123456789abcdef", Name: "GET /", ServiceName: "test-id", Kind: "server", Status: "ok", StartTime: start, Duration: time.Millisecond, Attributes: map[string]string{}}}}, nil
+}
 
 type contractAdmissionEvaluator struct{ now func() time.Time }
 
@@ -127,6 +225,7 @@ func newProductContractHTTPHandler(t *testing.T) http.Handler {
 		15*time.Minute,
 	).WithSessionPolicy(10).
 		WithInvitationPolicy(identityRepository, 24*time.Hour).
+		WithPasswordResetPolicy(identityRepository, 30*time.Minute).
 		WithAdministrativeSessions(identityRepository)
 	identityHTTP := identityservice.NewHTTP(identityUseCase, func() (string, error) {
 		return "bootstrap-secret", nil
@@ -136,6 +235,7 @@ func newProductContractHTTPHandler(t *testing.T) http.Handler {
 		Email: "member@example.com", Role: security.RoleViewer,
 	}}}
 	managedHostStore := &contractManagedHostStore{}
+	deploymentStore := deploymentdata.NewMemoryRepository()
 	runtimeTargetRetirer := &contractRuntimeTargetRetirer{}
 	productResourceRetirer := &contractProductResourceRetirer{}
 	controlUseCase := controlplanebiz.NewUseCaseWithResources(
@@ -143,16 +243,20 @@ func newProductContractHTTPHandler(t *testing.T) http.Handler {
 		transaction.Passthrough{}, audits, audits, newID, now,
 	).WithManagedHosts(managedHostStore).
 		WithProjectMembers(controlStore).
+		WithSearch(controlStore).
 		WithTemplates(controlplanedata.NewBuiltInTemplateCatalog()).
 		WithRuntimeTargetProbe(controlStore, contractRuntimeTargetProber{}).
 		WithRuntimeTargetRetirement(controlStore, runtimeTargetRetirer).
 		WithProductResourceRetirement(controlStore, productResourceRetirer)
-	controlHTTP := controlplaneservice.NewHTTP(controlUseCase)
+	runtimeInventoryRepository := contractRuntimeInventory{}
+	controlHTTP := controlplaneservice.NewHTTP(controlUseCase).
+		WithOrganizationOverview(deploymentStore, managedHostStore, now).
+		WithOrganizationContainerOverview(runtimeInventoryRepository)
 	managedHostHTTP := managedhostservice.NewHTTP(managedhostbiz.NewUseCase(
 		managedHostStore, transaction.Passthrough{}, audits, newID, now,
 	))
 	formalDeploymentHTTP := deploymentservice.NewHTTP(
-		deploymentbiz.NewUseCase(deploymentdata.NewMemoryRepository(), newID, now).
+		deploymentbiz.NewUseCase(deploymentStore, newID, now).
 			WithFormalReferences(deploymentdata.NewFormalReferenceLookup(controlStore)).
 			WithFormalSecurity(transaction.Passthrough{}, audits).
 			WithAdmissionEvaluator(contractAdmissionEvaluator{now: now}),
@@ -163,6 +267,59 @@ func newProductContractHTTPHandler(t *testing.T) http.Handler {
 	)
 	if err != nil {
 		t.Fatalf("NewProductAPI() error = %v", err)
+	}
+	if err := productAPI.WithMonitoring(
+		monitoringservice.NewHTTP(
+			monitoringbiz.NewUseCase(monitoringdata.UnavailableReader{}, 30*24*time.Hour, now),
+			func(context.Context, security.Principal) ([]string, error) {
+				return []string{"test-id"}, nil
+			},
+		),
+		identityHTTP.Authenticate,
+	); err != nil {
+		t.Fatalf("WithMonitoring() error = %v", err)
+	}
+	if err := productAPI.WithSLO(contractSLOHandler{}, identityHTTP.Authenticate); err != nil {
+		t.Fatalf("WithSLO() error = %v", err)
+	}
+	logsHTTP, err := logsservice.NewHTTP(
+		logsbiz.NewUseCase(logsdata.UnavailableReader{}, 30*24*time.Hour, now),
+		func(context.Context, security.Principal) ([]string, error) { return []string{"test-id"}, nil },
+		30*24*time.Hour,
+		10*time.Second,
+		[]byte(strings.Repeat("k", 32)),
+	)
+	if err != nil {
+		t.Fatalf("New logs HTTP error = %v", err)
+	}
+	logExportRepository := &contractLogExportRepository{content: []byte{0x1f, 0x8b, 0x08, 0x00}}
+	logExportUseCase, err := logsbiz.NewExportUseCase(logExportRepository, newID, now, 30*24*time.Hour)
+	if err != nil {
+		t.Fatalf("New log export use case error = %v", err)
+	}
+	logsHTTP.WithExports(logExportUseCase)
+	if err := productAPI.WithLogs(logsHTTP, identityHTTP.Authenticate); err != nil {
+		t.Fatalf("WithLogs() error = %v", err)
+	}
+	if err := productAPI.WithTraces(
+		tracesservice.NewHTTP(
+			tracesbiz.NewUseCase(contractTraceReader{}, 30*24*time.Hour, now),
+			func(context.Context, security.Principal) ([]string, error) { return []string{"test-id"}, nil },
+			30*24*time.Hour,
+			10*time.Second,
+		),
+		identityHTTP.Authenticate,
+	); err != nil {
+		t.Fatalf("WithTraces() error = %v", err)
+	}
+	if err := productAPI.WithAlerts(contractAlertsHandler{}, identityHTTP.Authenticate); err != nil {
+		t.Fatalf("WithAlerts() error = %v", err)
+	}
+	if err := productAPI.WithServiceOverview(contractServiceOverviewHandler{}, identityHTTP.Authenticate); err != nil {
+		t.Fatalf("WithServiceOverview() error = %v", err)
+	}
+	if err := productAPI.WithDiagnostics(contractDiagnosticsHandler{}, identityHTTP.Authenticate); err != nil {
+		t.Fatalf("WithDiagnostics() error = %v", err)
 	}
 	applicationRouteRepository := &contractApplicationRouteRepository{
 		items: make(map[string]applicationroutebiz.ApplicationRoute),
@@ -180,7 +337,7 @@ func newProductContractHTTPHandler(t *testing.T) http.Handler {
 		t.Fatalf("WithApplicationRoutes() error = %v", err)
 	}
 	runtimeInventoryUseCase, err := runtimeinventorybiz.NewViewUseCase(
-		contractRuntimeInventory{}, audits, newID, now,
+		runtimeInventoryRepository, audits, newID, now,
 	)
 	if err != nil {
 		t.Fatalf("NewViewUseCase() error = %v", err)
@@ -190,6 +347,26 @@ func newProductContractHTTPHandler(t *testing.T) http.Handler {
 		identityHTTP.Authenticate,
 	); err != nil {
 		t.Fatalf("WithRuntimeInventory() error = %v", err)
+	}
+	internalRegistryUseCase, err := internalregistrybiz.NewUseCase(
+		internalregistrybiz.Config{
+			Enabled: true, PublicURL: "https://registry.example.com", Service: "registry.example.com",
+			Issuer: "owndock", CredentialTTL: time.Hour, TokenTTL: 5 * time.Minute,
+		},
+		&contractInternalRegistryRepository{}, contractInternalRegistryPasswords{}, audits, newID, now,
+	)
+	if err != nil {
+		t.Fatalf("New internal registry use case: %v", err)
+	}
+	internalRegistryUseCase.WithArtifactImporter(contractInternalRegistryArtifactImporter{})
+	internalRegistryHTTP, err := internalregistryservice.NewHTTP(internalRegistryUseCase, contractInternalRegistrySigner{})
+	if err != nil {
+		t.Fatalf("New internal registry HTTP: %v", err)
+	}
+	internalRegistryHTTP.Scheduler = &internalregistrybiz.Scheduler{Registry: internalRegistryUseCase, Store: &contractScheduleStore{item: internalregistrybiz.Schedule{Keep: 5, Days: 30}}, Resolve: func(context.Context, string, string, string) (security.Role, error) { return security.RoleOwner, nil }}
+	internalRegistryHTTP.WithNotificationToken("contract-registry-event-secret")
+	if err := productAPI.WithInternalRegistry(internalRegistryHTTP, identityHTTP.Authenticate); err != nil {
+		t.Fatalf("WithInternalRegistry() error = %v", err)
 	}
 	buildStore := newContractBuildStore()
 	buildUseCase := buildbiz.NewUseCase(
@@ -334,6 +511,202 @@ func newProductContractHTTPHandler(t *testing.T) http.Handler {
 		t.Fatalf("NewHTTPServer() error = %v", err)
 	}
 	return srv
+}
+
+type contractLogExportRepository struct {
+	job     logsbiz.ExportJob
+	content []byte
+}
+
+func (r *contractLogExportRepository) CreateExport(_ context.Context, item logsbiz.ExportJob, _ sharedaudit.Event) error {
+	r.job = item
+	r.job.Status = logsbiz.ExportReady
+	r.job.SHA256 = "fd72d30440b0bae1b1c6db6c8ad807f238ef3ca613aa7e8d5329e1e8ddf7da72"
+	r.job.CompressedSize = int64(len(r.content))
+	completed := item.CreatedAt
+	r.job.CompletedAt = &completed
+	return nil
+}
+
+func (r *contractLogExportRepository) GetExport(_ context.Context, _, _ string) (logsbiz.ExportJob, error) {
+	if r.job.ID == "" {
+		return logsbiz.ExportJob{}, logsbiz.ErrExportNotFound
+	}
+	return r.job, nil
+}
+
+func (r *contractLogExportRepository) ListExports(context.Context, string, []string, int) ([]logsbiz.ExportJob, error) {
+	if r.job.ID == "" {
+		return []logsbiz.ExportJob{}, nil
+	}
+	return []logsbiz.ExportJob{r.job}, nil
+}
+
+func (r *contractLogExportRepository) RecordExportDownload(context.Context, logsbiz.ExportJob, sharedaudit.Event) error {
+	return nil
+}
+
+func (r *contractLogExportRepository) ReadExportContent(context.Context, string, string) ([]byte, error) {
+	return append([]byte(nil), r.content...), nil
+}
+
+type contractAlertsHandler struct{}
+
+type contractSLOHandler struct{}
+
+func (contractSLOHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	item := map[string]any{
+		"id": "test-id", "project_id": "test-id", "name": "API availability", "enabled": true,
+		"indicator": "availability", "objective_percent": 99.9, "window": "7d", "application_id": "test-id",
+		"version": 1, "created_by": "test-id", "updated_by": "test-id",
+		"created_at": "1970-01-01T00:01:40Z", "updated_at": "1970-01-01T00:01:40Z",
+	}
+	status, response := http.StatusOK, any(item)
+	switch {
+	case r.URL.Path == "/api/v1/projects/test-id/slos" && r.Method == http.MethodPost:
+		status, response = http.StatusCreated, item
+	case r.URL.Path == "/api/v1/projects/test-id/slos" && r.Method == http.MethodGet:
+		response = map[string]any{"items": []any{item}}
+	case r.URL.Path == "/api/v1/projects/test-id/slos/test-id/status":
+		response = map[string]any{
+			"status": "available", "indicator": "availability", "generated_at": "1970-01-01T00:01:40Z", "from": "1970-01-01T00:00:40Z",
+			"to": "1970-01-01T00:01:40Z", "request_count": 1000, "bad_event_count": 1, "error_count": 1,
+			"observed_compliance_percent": 99.9, "allowed_bad_event_percent": 0.1,
+			"observed_availability_percent": 99.9, "allowed_error_percent": 0.1,
+			"error_budget_consumed_percent": 100, "error_budget_remaining_percent": 0,
+			"burn_rate": 1, "budget_exhausted": true,
+		}
+	case r.URL.Path != "/api/v1/projects/test-id/slos/test-id":
+		status, response = http.StatusNotFound, map[string]any{"code": "not_found", "message": "not found", "request_id": "contract-request"}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(response)
+}
+
+func (contractAlertsHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	rule := map[string]any{
+		"id": "test-id", "organization_id": "test-id", "project_id": "test-id",
+		"name": "High memory usage", "enabled": true, "severity": "warning",
+		"metric": "memory_usage", "comparator": "gte", "threshold": 536870912,
+		"for": "5m0s", "no_data_state": "keep_state", "version": 1, "created_by": "test-id", "updated_by": "test-id",
+		"created_at": "1970-01-01T00:01:40Z", "updated_at": "1970-01-01T00:01:40Z",
+	}
+	incident := map[string]any{
+		"id": "test-id", "organization_id": "test-id", "project_id": "test-id",
+		"rule_id": "test-id", "rule_name": "High memory usage", "severity": "warning", "status": "open",
+		"evidence": map[string]any{
+			"captured_at": "1970-01-01T00:01:40Z", "window_from": "1970-01-01T00:00:40Z",
+			"window_to": "1970-01-01T00:01:40Z", "metric": "memory_usage",
+			"observed": 734003200, "threshold": 536870912,
+			"points": []map[string]any{{"timestamp": "1970-01-01T00:01:40Z", "value": 734003200}},
+		},
+		"version": 1, "opened_at": "1970-01-01T00:01:40Z", "updated_at": "1970-01-01T00:01:40Z",
+		"timeline": []map[string]any{{
+			"id": "test-id", "action": "opened", "actor_id": "system", "created_at": "1970-01-01T00:01:40Z",
+		}},
+	}
+	channel := map[string]any{
+		"id": "test-id", "organization_id": "test-id", "project_id": "test-id",
+		"name": "Primary webhook", "kind": "webhook", "enabled": false,
+		"events": []string{"opened", "recovered"}, "endpoint_configured": true,
+		"signing_secret_configured": true, "verified": false, "version": 1, "created_by": "test-id",
+		"updated_by": "test-id", "created_at": "1970-01-01T00:01:40Z", "updated_at": "1970-01-01T00:01:40Z",
+	}
+	verifiedChannel := maps.Clone(channel)
+	verifiedChannel["verified"], verifiedChannel["verified_at"], verifiedChannel["verified_by"] = true, "1970-01-01T00:01:40Z", "test-id"
+	verifiedChannel["version"] = 2
+	maintenanceWindow := map[string]any{
+		"id": "test-id", "organization_id": "test-id", "project_id": "test-id", "name": "Release window",
+		"reason": "Planned rollout", "enabled": true, "status": "scheduled", "application_id": "test-id",
+		"starts_at": "2099-01-01T00:00:00Z", "ends_at": "2099-01-01T01:00:00Z", "version": 1,
+		"created_by": "test-id", "updated_by": "test-id", "created_at": "1970-01-01T00:01:40Z", "updated_at": "1970-01-01T00:01:40Z",
+	}
+	delivery := map[string]any{
+		"id": "test-id", "incident_id": "test-id", "event": "opened", "channel_id": "test-id",
+		"channel_name": "Primary webhook", "status": "delivered", "attempts": 1, "http_status": 204,
+		"retry_scheduled": false,
+		"last_attempt_at": "1970-01-01T00:01:40Z", "delivered_at": "1970-01-01T00:01:40Z",
+		"created_at": "1970-01-01T00:01:40Z", "updated_at": "1970-01-01T00:01:40Z",
+	}
+	status, response := http.StatusOK, any(incident)
+	switch {
+	case r.URL.Path == "/api/v1/projects/test-id/alert-rules" && r.Method == http.MethodPost:
+		status, response = http.StatusCreated, rule
+	case r.URL.Path == "/api/v1/projects/test-id/alert-rules" && r.Method == http.MethodGet:
+		response = map[string]any{"items": []any{rule}}
+	case r.URL.Path == "/api/v1/projects/test-id/alert-rules/test-id":
+		response = rule
+	case r.URL.Path == "/api/v1/projects/test-id/alert-maintenance-windows" && r.Method == http.MethodPost:
+		status, response = http.StatusCreated, maintenanceWindow
+	case r.URL.Path == "/api/v1/projects/test-id/alert-maintenance-windows" && r.Method == http.MethodGet:
+		response = map[string]any{"items": []any{maintenanceWindow}}
+	case r.URL.Path == "/api/v1/projects/test-id/alert-maintenance-windows/test-id":
+		response = maintenanceWindow
+	case r.URL.Path == "/api/v1/projects/test-id/alert-channels" && r.Method == http.MethodPost:
+		status, response = http.StatusCreated, channel
+	case r.URL.Path == "/api/v1/projects/test-id/alert-channels" && r.Method == http.MethodGet:
+		response = map[string]any{"items": []any{channel}}
+	case r.URL.Path == "/api/v1/projects/test-id/alert-channels/test-id:verify" && r.Method == http.MethodPost:
+		response = verifiedChannel
+	case r.URL.Path == "/api/v1/projects/test-id/alert-channels/test-id":
+		response = channel
+	case r.URL.Path == "/api/v1/alerts" && r.Method == http.MethodGet:
+		response = map[string]any{"items": []any{incident}, "next_cursor": ""}
+	case r.URL.Path == "/api/v1/alerts/test-id/deliveries":
+		response = map[string]any{"items": []any{delivery}}
+	case strings.HasPrefix(r.URL.Path, "/api/v1/alerts/test-id"):
+		response = incident
+	default:
+		status, response = http.StatusNotFound, map[string]any{"code": "not_found", "message": "not found", "request_id": "contract-request"}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(response)
+}
+
+type contractServiceOverviewHandler struct{}
+
+func (contractServiceOverviewHandler) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"generated_at": "1970-01-01T00:01:40Z", "from": "1970-01-01T00:00:40Z",
+		"to": "1970-01-01T00:01:40Z", "step_seconds": 10, "truncated": false,
+		"application": map[string]any{"id": "test-id", "project_id": "test-id", "name": "API", "status": "active", "created_at": "1970-01-01T00:01:40Z"},
+		"releases":    []any{}, "environments": []any{}, "runtime_targets": []any{},
+		"deployments": []any{}, "endpoints": []any{}, "instances": []any{},
+		"metrics": map[string]any{"status": "no_data", "truncated": false, "series": []any{}},
+		"logs":    map[string]any{"status": "no_data", "from": "1970-01-01T00:00:40Z", "to": "1970-01-01T00:01:40Z", "truncated": false, "events": []any{}},
+	})
+}
+
+type contractDiagnosticsHandler struct{}
+
+func (contractDiagnosticsHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	job := map[string]any{
+		"id": "test-id", "project_id": "test-id", "route_id": "test-id",
+		"application_id": "test-id", "environment_id": "test-id",
+		"runtime_target_id": "test-id", "managed_host_id": "test-id",
+		"hostname": "app.example.com", "port": 443, "use_tls": true,
+		"status": "succeeded", "resolved_addresses": []string{"192.0.2.10"},
+		"steps": []map[string]any{
+			{"name": "dns", "status": "succeeded", "duration_milliseconds": 1},
+			{"name": "tcp", "status": "succeeded", "duration_milliseconds": 2},
+			{"name": "tls", "status": "succeeded", "duration_milliseconds": 3, "tls_version": "TLS 1.3", "certificate_not_after": "2030-01-01T00:00:00Z"},
+			{"name": "http", "status": "succeeded", "duration_milliseconds": 4, "http_status": 200},
+		},
+		"created_by": "test-id", "created_at": "1970-01-01T00:01:40Z",
+		"completed_at": "1970-01-01T00:01:41Z",
+	}
+	status, response := http.StatusOK, any(job)
+	if r.URL.Path == "/api/v1/projects/test-id/diagnostic-jobs" && r.Method == http.MethodGet {
+		response = map[string]any{"items": []any{job}}
+	} else if r.URL.Path == "/api/v1/projects/test-id/diagnostic-jobs" && r.Method == http.MethodPost {
+		status = http.StatusCreated
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(response)
 }
 
 type contractApplicationRouteReferences struct{}
@@ -543,6 +916,15 @@ func (contractTerminalTickets) Hash(string) string { return strings.Repeat("a", 
 
 type contractRuntimeInventory struct{}
 
+func (contractRuntimeInventory) SummarizeProjects(
+	context.Context, string, []string,
+) (runtimeinventorybiz.ContainerHealthSummary, error) {
+	return runtimeinventorybiz.ContainerHealthSummary{
+		Total: 3, Present: 3, Running: 2, Exited: 1,
+		Healthy: 1, Unhealthy: 1, NoHealthcheck: 1,
+	}, nil
+}
+
 func (contractRuntimeInventory) ListProject(
 	context.Context, string, string, runtimeinventorybiz.ViewQuery,
 ) (runtimeinventorybiz.StatePage, error) {
@@ -575,11 +957,13 @@ func contractInventoryState() runtimeinventorybiz.State {
 }
 
 type contractIdentityRepository struct {
-	user        identitybiz.User
-	users       map[string]identitybiz.User
-	usersByID   map[string]identitybiz.User
-	invitations map[string]identitybiz.Invitation
-	sessions    map[string]identitybiz.Session
+	organization   identitybiz.Organization
+	user           identitybiz.User
+	users          map[string]identitybiz.User
+	usersByID      map[string]identitybiz.User
+	invitations    map[string]identitybiz.Invitation
+	passwordResets map[string]identitybiz.PasswordReset
+	sessions       map[string]identitybiz.Session
 }
 
 func (r *contractIdentityRepository) HasUsers(context.Context) (bool, error) {
@@ -588,16 +972,68 @@ func (r *contractIdentityRepository) HasUsers(context.Context) (bool, error) {
 
 func (r *contractIdentityRepository) CreateBootstrap(
 	_ context.Context,
-	_ identitybiz.Organization,
+	organization identitybiz.Organization,
 	user identitybiz.User,
 	session identitybiz.Session,
 ) error {
+	r.organization = organization
 	r.user = user
 	r.users = map[string]identitybiz.User{user.EmailNormalized: user}
 	r.usersByID = map[string]identitybiz.User{user.ID: user}
 	r.invitations = make(map[string]identitybiz.Invitation)
+	r.passwordResets = make(map[string]identitybiz.PasswordReset)
 	r.sessions = map[string]identitybiz.Session{session.TokenHash: session}
 	return nil
+}
+
+func (r *contractIdentityRepository) CreatePasswordReset(_ context.Context, item identitybiz.PasswordReset) (identitybiz.PasswordReset, error) {
+	for id, current := range r.passwordResets {
+		if current.UserID == item.UserID && current.Status == identitybiz.PasswordResetStatusActive {
+			current.Status, current.TokenHash = identitybiz.PasswordResetStatusRevoked, ""
+			r.passwordResets[id] = current
+		}
+	}
+	r.passwordResets[item.ID] = item
+	return item, nil
+}
+
+func (r *contractIdentityRepository) FindPasswordResetByTokenHash(_ context.Context, tokenHash string,
+	now time.Time) (identitybiz.PasswordReset, error) {
+	for _, item := range r.passwordResets {
+		if item.TokenHash == tokenHash && item.Status == identitybiz.PasswordResetStatusActive && item.ExpiresAt.After(now) {
+			return item, nil
+		}
+	}
+	return identitybiz.PasswordReset{}, identitybiz.ErrInvalidPasswordReset
+}
+
+func (r *contractIdentityRepository) ConsumePasswordReset(_ context.Context, consumed identitybiz.PasswordReset,
+	expectedVersion uint64, expectedPasswordHash, newPasswordHash string) (int64, error) {
+	current, ok := r.passwordResets[consumed.ID]
+	user, userOK := r.usersByID[consumed.UserID]
+	if !ok || current.Version != expectedVersion || current.Status != identitybiz.PasswordResetStatusActive ||
+		!userOK || user.PasswordHash != expectedPasswordHash {
+		return 0, identitybiz.ErrInvalidPasswordReset
+	}
+	r.passwordResets[consumed.ID] = consumed
+	user.PasswordHash = newPasswordHash
+	r.usersByID[user.ID], r.users[user.EmailNormalized] = user, user
+	return r.DeleteUserSessions(context.Background(), user.ID)
+}
+
+func (r *contractIdentityRepository) GetOrganization(_ context.Context, organizationID string) (identitybiz.Organization, error) {
+	if r.organization.ID != organizationID {
+		return identitybiz.Organization{}, identitybiz.ErrNotFound
+	}
+	return r.organization, nil
+}
+
+func (r *contractIdentityRepository) UpdateOrganization(_ context.Context, item identitybiz.Organization, expectedVersion uint64) (identitybiz.Organization, error) {
+	if r.organization.ID != item.ID || r.organization.Version != expectedVersion {
+		return identitybiz.Organization{}, identitybiz.ErrOrganizationConflict
+	}
+	r.organization = item
+	return item, nil
 }
 
 func (r *contractIdentityRepository) FindUserByEmail(_ context.Context, email string) (identitybiz.User, error) {
@@ -616,6 +1052,25 @@ func (r *contractIdentityRepository) GetUserCredential(
 	user, ok := r.usersByID[userID]
 	if !ok || user.OrganizationID != organizationID {
 		return identitybiz.User{}, identitybiz.ErrNotFound
+	}
+	return user, nil
+}
+
+func (r *contractIdentityRepository) UpdateUserProfile(
+	_ context.Context, organizationID, userID, displayName, locale string,
+) (identitybiz.User, error) {
+	user, ok := r.usersByID[userID]
+	if !ok || user.OrganizationID != organizationID {
+		return identitybiz.User{}, identitybiz.ErrNotFound
+	}
+	user.DisplayName = displayName
+	if locale != "" {
+		user.Locale = locale
+	}
+	r.usersByID[userID] = user
+	r.users[user.EmailNormalized] = user
+	if r.user.ID == userID {
+		r.user = user
 	}
 	return user, nil
 }
@@ -712,7 +1167,7 @@ func (r *contractIdentityRepository) CreateSession(
 	_ int,
 ) error {
 	user, ok := r.usersByID[session.UserID]
-	if !ok || user.PasswordHash != expectedPasswordHash {
+	if !ok || user.Disabled || user.PasswordHash != expectedPasswordHash {
 		return identitybiz.ErrInvalidCredentials
 	}
 	r.sessions[session.TokenHash] = session
@@ -794,6 +1249,32 @@ func (r *contractIdentityRepository) DeleteUserSessions(_ context.Context, userI
 	return deleted, nil
 }
 
+func (r *contractIdentityRepository) SetUserDisabled(_ context.Context, organizationID, userID,
+	actorID string, now time.Time, disabled bool) (identitybiz.User, int64, error) {
+	user, ok := r.usersByID[userID]
+	if !ok || user.OrganizationID != organizationID || user.Role == security.RoleOwner || user.Disabled == disabled {
+		return identitybiz.User{}, 0, identitybiz.ErrUserStatusConflict
+	}
+	user.Disabled = disabled
+	if disabled {
+		user.DisabledBy, user.DisabledAt = actorID, now.UTC()
+	} else {
+		user.DisabledBy, user.DisabledAt = "", time.Time{}
+	}
+	r.usersByID[user.ID], r.users[user.EmailNormalized] = user, user
+	if !disabled {
+		return user, 0, nil
+	}
+	for id, reset := range r.passwordResets {
+		if reset.UserID == userID && reset.Status == identitybiz.PasswordResetStatusActive {
+			reset.Status, reset.TokenHash = identitybiz.PasswordResetStatusRevoked, ""
+			r.passwordResets[id] = reset
+		}
+	}
+	revoked, err := r.DeleteUserSessions(context.Background(), userID)
+	return user, revoked, err
+}
+
 type contractPasswords struct{}
 
 func (contractPasswords) Hash(value string) (string, error) { return "hash:" + value, nil }
@@ -828,15 +1309,15 @@ func (a *contractAudit) Record(_ context.Context, event sharedaudit.Event) error
 	return nil
 }
 
-func (a *contractAudit) List(_ context.Context, organizationID, projectID string, limit int64) ([]sharedaudit.Event, error) {
+func (a *contractAudit) List(_ context.Context, organizationID string, query sharedaudit.Filter) ([]sharedaudit.Event, error) {
 	var result []sharedaudit.Event
 	for _, event := range a.events {
-		if event.OrganizationID == organizationID && (projectID == "" || event.ProjectID == projectID) {
+		if event.OrganizationID == organizationID && (query.ProjectID == "" || event.ProjectID == query.ProjectID) {
 			result = append(result, event)
 		}
 	}
-	if int64(len(result)) > limit {
-		result = result[:limit]
+	if int64(len(result)) > query.Limit {
+		result = result[:query.Limit]
 	}
 	return result, nil
 }
@@ -971,6 +1452,16 @@ func (s *contractControlStore) ListProjects(_ context.Context, organizationID st
 		}
 	}
 	return result, nil
+}
+
+func (s *contractControlStore) SearchProjectResources(
+	_ context.Context,
+	_ []string,
+	_ string,
+	_ []controlplanebiz.SearchResourceType,
+	_ int64,
+) ([]controlplanebiz.SearchResource, error) {
+	return []controlplanebiz.SearchResource{}, nil
 }
 
 func (s *contractControlStore) CreateProject(_ context.Context, item controlplanebiz.Project) (controlplanebiz.Project, error) {
@@ -2176,4 +2667,18 @@ func (s *contractBuildStore) UpdateSourceProbe(
 	item.UpdatedAt = probedAt
 	s.sources[sourceID] = item
 	return item, nil
+}
+
+type contractScheduleStore struct {
+	internalregistrybiz.ScheduleStore
+	item internalregistrybiz.Schedule
+}
+
+func (c *contractScheduleStore) ReadSchedule(context.Context, string, string) (internalregistrybiz.Schedule, error) {
+	return c.item, nil
+}
+func (c *contractScheduleStore) SaveSchedule(_ context.Context, v internalregistrybiz.Schedule, _ time.Time) error {
+	v.Version++
+	c.item = v
+	return nil
 }

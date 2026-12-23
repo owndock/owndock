@@ -29,6 +29,9 @@ var (
 // step. Executor operations must be idempotent for a deployment ID because an
 // expired lease can be reclaimed after an interrupted process.
 type Runner struct {
+	Recovery interface {
+		RecoverGroup(context.Context, biz.Deployment) error
+	}
 	repo               biz.Repository
 	executor           biz.Executor
 	workerID           string
@@ -96,6 +99,21 @@ func (r *Runner) WithControlPlaneCommitter(
 }
 
 func (r *Runner) RunOnce(ctx context.Context) (runErr error) {
+	if r.Recovery != nil {
+		if queue, ok := r.repo.(recoveryStore); ok {
+			if failed, err := queue.PendingRecovery(ctx); err == nil && failed.ID != "" {
+				if err = r.Recovery.RecoverGroup(ctx, failed); err == nil {
+					if err = queue.FinishRecovery(ctx, failed.ID); err != nil {
+						return err
+					}
+				} else {
+					runErr = err
+				}
+			} else if err != nil {
+				return err
+			}
+		}
+	}
 	now := r.now().UTC()
 	item, claimed, err := r.repo.ClaimNext(ctx, biz.Claim{
 		WorkerID:  r.workerID,
@@ -103,7 +121,7 @@ func (r *Runner) RunOnce(ctx context.Context) (runErr error) {
 		ExpiresAt: now.Add(r.leaseDuration),
 	})
 	if err != nil || !claimed {
-		return err
+		return errors.Join(err, runErr)
 	}
 	var span trace.Span
 	if r.tracer != nil {
@@ -122,6 +140,26 @@ func (r *Runner) RunOnce(ctx context.Context) (runErr error) {
 		}()
 	}
 
+	if item.Status == biz.StatusQueued && item.AfterID != "" {
+		prev, e := r.repo.Get(ctx, item.ProjectID, item.AfterID)
+		if e != nil {
+			return e
+		}
+		if !biz.SameWave(item, prev) {
+			return biz.ErrStaleExecution
+		}
+		if !prev.Terminal() || (prev.Status == biz.StatusSucceeded && now.Before(prev.UpdatedAt.Add(10*time.Second))) {
+			item.Lease.ExpiresAt = now.Add(2 * time.Second)
+			_, e = r.repo.SaveClaimed(ctx, item, item.Version, r.workerID, now)
+			return e
+		}
+		if prev.Status != biz.StatusSucceeded || (prev.Report != nil && prev.Report.State == "requested") {
+			if e = item.Transition(biz.StatusCanceling, now); e != nil {
+				return e
+			}
+			return r.cancelWaiting(ctx, item, now)
+		}
+	}
 	if item.Status == biz.StatusQueued {
 		item, err = r.advance(ctx, item, biz.StatusPreparing)
 		if err != nil {

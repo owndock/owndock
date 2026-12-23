@@ -99,12 +99,50 @@ func TestCommunityPreflightEnforcesInitialSupportBaseline(t *testing.T) {
 		`[ -S /var/run/docker.sock ] && [ ! -L /var/run/docker.sock ]`,
 		`[ "$docker_engine" = 29.6.1 ]`,
 		`[ "$docker_cgroup" = 2 ]`,
+		`docker_kernel=$(/usr/bin/docker info --format '{{.KernelVersion}}')`,
+		`check-mongodb-kernel.sh`,
 		`/usr/bin/docker compose version`,
-		`"docker_socket":true,"docker_compose":true`,
+		`"docker_socket":true,"docker_compose":true,"mongodb_kernel_compatible":true`,
 	} {
 		if !strings.Contains(script, required) {
 			t.Fatalf("community preflight is missing %q", required)
 		}
+	}
+}
+
+func TestCommunityMongoKernelCompatibilityCheck(t *testing.T) {
+	tests := []struct {
+		name      string
+		version   string
+		wantError bool
+	}{
+		{name: "supported long term kernel", version: "5.15.0-generic"},
+		{name: "supported previous kernel", version: "6.18.12-linuxkit"},
+		{name: "affected first kernel", version: "6.19.0-linuxkit", wantError: true},
+		{name: "affected later six series", version: "6.22.4", wantError: true},
+		{name: "last affected", version: "7.0.13-linuxkit", wantError: true},
+		{name: "distribution suffix", version: "7.0.0-14-generic", wantError: true},
+		{name: "oversized", version: "999999999999999999.0.0", wantError: true},
+		{name: "first fixed", version: "7.0.14-linuxkit"},
+		{name: "later minor", version: "7.1.0"},
+		{name: "later major", version: "8.1.0"},
+		{name: "missing patch", version: "6.18", wantError: true},
+		{name: "unsafe characters", version: `6.18.0$(id)`, wantError: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			command := exec.Command("sh", "check-mongodb-kernel.sh", test.version)
+			output, err := command.CombinedOutput()
+			if test.wantError && err == nil {
+				t.Fatalf("kernel %q unexpectedly passed", test.version)
+			}
+			if !test.wantError && err != nil {
+				t.Fatalf("kernel %q failed: %v: %s", test.version, err, output)
+			}
+			if test.wantError && !strings.Contains(string(output), "check-mongodb-kernel:") {
+				t.Fatalf("kernel %q did not return a stable failure: %s", test.version, output)
+			}
+		})
 	}
 }
 

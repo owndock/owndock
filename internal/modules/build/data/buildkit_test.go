@@ -19,11 +19,13 @@ import (
 )
 
 type buildKitClientStub struct {
-	version  string
-	opt      buildkitclient.SolveOpt
-	result   *buildkitclient.SolveResponse
-	err      error
-	statuses []*buildkitclient.SolveStatus
+	calls      []buildkitclient.SolveOpt
+	failTarget string
+	version    string
+	opt        buildkitclient.SolveOpt
+	result     *buildkitclient.SolveResponse
+	err        error
+	statuses   []*buildkitclient.SolveStatus
 }
 
 func (c *buildKitClientStub) Info(context.Context) (*buildkitclient.Info, error) {
@@ -35,12 +37,16 @@ func (c *buildKitClientStub) Info(context.Context) (*buildkitclient.Info, error)
 
 func (c *buildKitClientStub) Solve(_ context.Context, _ *llb.Definition, opt buildkitclient.SolveOpt,
 	statusChannel chan *buildkitclient.SolveStatus) (*buildkitclient.SolveResponse, error) {
+	c.calls = append(c.calls, opt)
 	c.opt = opt
 	if statusChannel != nil {
 		for _, status := range c.statuses {
 			statusChannel <- status
 		}
 		close(statusChannel)
+	}
+	if c.failTarget != "" && c.failTarget == opt.FrontendAttrs["target"] {
+		return nil, errors.New("fixture failure")
 	}
 	return c.result, c.err
 }
@@ -336,5 +342,49 @@ func buildExecutionRequestFixture(workspace string) biz.BuildExecutionRequest {
 			AuthenticationMode: registryauth.ModeBasic,
 			Username:           "builder", PasswordRef: "secret://production",
 		},
+	}
+}
+
+func TestBuildKitFailureBeforeImagePush(t *testing.T) {
+	for input, want := range map[string]error{
+		"failed to fetch anonymous token: service=registry.docker.io: i/o timeout": biz.ErrBuildExecutionFailed,
+		"failed to push registry.example.org/app: denied":                          biz.ErrRegistryPushFailed,
+		"failed to push: unauthorized":                                             biz.ErrRegistryAuthentication,
+	} {
+		if got := classifyBuildKitError(t.Context(), t.Context(), errors.New(input)); got != want {
+			t.Errorf("%q: got %v, want %v", input, got, want)
+		}
+	}
+}
+
+func TestPipelineChecksBeforeExport(t *testing.T) {
+	for _, fail := range []string{"", "test"} {
+		t.Run("fail-"+fail, func(t *testing.T) {
+			workspace := t.TempDir()
+			if err := os.WriteFile(filepath.Join(workspace, "Dockerfile"), []byte("FROM scratch\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			client := &buildKitClientStub{failTarget: fail, version: PinnedBuildKitVersion, result: &buildkitclient.SolveResponse{ExporterResponse: map[string]string{exptypes.ExporterImageDigestKey: "sha256:" + strings.Repeat("a", 64)}}}
+			g, err := newBuildKitGateway(t.Context(), registrySecretResolverStub{secret: []byte("fixture")}, PinnedBuildKitVersion, "http://build-egress-gateway:3128", func(context.Context) (buildKitClient, error) { return client, nil })
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := buildExecutionRequestFixture(workspace)
+			r.Configuration.Pipeline = biz.Pipeline{Checks: []string{"lint", "test"}, Target: "runtime", Args: map[string]string{"APP_MODE": "ci"}}
+			_, err = g.Build(t.Context(), r)
+			if fail != "" {
+				if !errors.Is(err, biz.ErrPipelineCheck) || len(client.calls) != 2 {
+					t.Fatalf("failure %v, calls %d", err, len(client.calls))
+				}
+			} else if err != nil || len(client.calls) != 3 {
+				t.Fatalf("success %v, calls %d", err, len(client.calls))
+			}
+			for i, opt := range client.calls {
+				name := []string{"lint", "test", "runtime"}[i]
+				if opt.FrontendAttrs["target"] != name || opt.FrontendAttrs["build-arg:APP_MODE"] != "ci" || (i < 2 && (len(opt.Exports) > 0 || opt.FrontendAttrs["no-cache"] != name)) || (i == 2 && len(opt.Exports) != 1) {
+					t.Fatalf("invalid stage %s", name)
+				}
+			}
+		})
 	}
 }

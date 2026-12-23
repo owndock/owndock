@@ -71,6 +71,16 @@ func NewCertificateRotator(
 	}, nil
 }
 
+// A short-lived issuer may cap the leaf lifetime below the configured
+// renewal window. Avoid immediately rotating each newly issued certificate.
+func rotationDelay(leaf *x509.Certificate, now time.Time, renewBefore time.Duration) time.Duration {
+	lifetime := leaf.NotAfter.Sub(leaf.NotBefore)
+	if renewBefore >= lifetime {
+		renewBefore = lifetime / 2
+	}
+	return leaf.NotAfter.Sub(now) - renewBefore
+}
+
 func (r *CertificateRotator) Run(ctx context.Context) error {
 	for {
 		now := r.now().UTC()
@@ -80,7 +90,7 @@ func (r *CertificateRotator) Run(ctx context.Context) error {
 		if err != nil || certificate.Leaf == nil {
 			return fmt.Errorf("load Agent identity for rotation: %w", err)
 		}
-		delay := certificate.Leaf.NotAfter.Sub(now) - r.config.RenewBefore
+		delay := rotationDelay(certificate.Leaf, now, r.config.RenewBefore)
 		if delay > 0 {
 			if !waitForReconnect(ctx, delay) {
 				return nil

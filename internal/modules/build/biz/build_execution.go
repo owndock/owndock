@@ -10,6 +10,7 @@ import (
 
 var (
 	ErrInvalidBuildExecution     = errors.New("build execution request is invalid")
+	ErrPipelineCheck             = errors.New("pipeline check failed")
 	ErrBuildKitUnavailable       = errors.New("BuildKit is unavailable")
 	ErrBuildExecutionFailed      = errors.New("image build failed")
 	ErrBuildNetworkDenied        = errors.New("build network policy denied egress")
@@ -54,13 +55,16 @@ func (c BuildRegistryCredential) Validate(projectID, credentialID string) error 
 }
 
 type BuildExecutionRequest struct {
-	BuildID       string
-	ProjectID     string
-	Generation    uint64
-	Workspace     string
-	Configuration BuildConfigurationSnapshot
-	Credential    BuildRegistryCredential
-	LogSink       BuildLogSink
+	OriginalTrigger BuildTriggerSource
+	Trigger         BuildTriggerSource
+	Ref             string
+	BuildID         string
+	ProjectID       string
+	Generation      uint64
+	Workspace       string
+	Configuration   BuildConfigurationSnapshot
+	Credential      BuildRegistryCredential
+	LogSink         BuildLogSink
 }
 
 func (r BuildExecutionRequest) Validate() error {
@@ -74,7 +78,7 @@ func (r BuildExecutionRequest) Validate() error {
 		r.Configuration.ConfigurationVersion == 0 ||
 		!validIdentifier(r.Configuration.SourceRepositoryID) ||
 		!validIdentifier(r.Configuration.RegistryCredentialID) ||
-		!contextOK || contextPath != r.Configuration.ContextPath ||
+		!r.Configuration.Pipeline.Valid() || !contextOK || contextPath != r.Configuration.ContextPath ||
 		!dockerfileOK || dockerfilePath != r.Configuration.DockerfilePath ||
 		!pathWithinContext(contextPath, dockerfilePath) ||
 		!imageOK || imageRepository != r.Configuration.ImageRepository ||

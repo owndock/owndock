@@ -14,7 +14,9 @@ for executable in "$agent" "$tool"; do
         fail "inputs must be executable regular files"
 done
 
-workspace=$(mktemp -d "${TMPDIR:-/tmp}/owndock-agent-rotation.XXXXXX")
+temporary_root=${TMPDIR:-/tmp}
+temporary_root=${temporary_root%/}
+workspace=$(mktemp -d "$temporary_root/owndock-agent-rotation.XXXXXX")
 agent_pid=
 server_pid=
 cleanup() {
@@ -83,7 +85,10 @@ wait "$agent_pid" || fail "Agent did not stop after interrupted rotation"
 agent_pid=
 pending=$materials/client-identity.pem.rotation-pending
 [ -f "$pending" ] && [ ! -L "$pending" ] || fail "rotation request was not persisted"
-pending_mode=$(stat -f %Lp "$pending" 2>/dev/null || stat -c %a "$pending")
+case "$(uname -s)" in
+    Darwin) pending_mode=$(stat -f %Lp "$pending") ;;
+    *) pending_mode=$(stat -c %a "$pending") ;;
+esac
 [ "$pending_mode" = 600 ] || fail "pending rotation mode is not 0600"
 grep -Fq '"rotation_id"' "$first_request" || fail "rotation request has no ID"
 grep -Fq 'CERTIFICATE REQUEST' "$first_request" || fail "rotation request has no CSR"

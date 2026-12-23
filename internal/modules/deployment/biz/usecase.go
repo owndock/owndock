@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"github.com/owndock/owndock/internal/shared/rollout"
+	"github.com/owndock/owndock/internal/shared/runtimeidentity"
 	"time"
 
 	sharedaudit "github.com/owndock/owndock/internal/shared/audit"
@@ -85,6 +87,7 @@ func (u *UseCase) CreateFormal(
 	ctx context.Context,
 	principal security.Principal,
 	projectID, releaseID, applicationID, environmentID, runtimeTargetID, idempotencyKey, requestID string,
+	options ...ReleaseOptions,
 ) (Deployment, error) {
 	if err := principal.Require(security.PermissionDeploymentCreate); err != nil {
 		return Deployment{}, err
@@ -99,6 +102,20 @@ func (u *UseCase) CreateFormal(
 	item, err := NewFormal(id, projectID, releaseID, applicationID, environmentID, runtimeTargetID, idempotencyKey, u.now())
 	if err != nil {
 		return Deployment{}, err
+	}
+	if len(options) > 1 {
+		return Deployment{}, ErrInvalidStrategy
+	}
+	if len(options) == 1 {
+		item.Bindings = options[0].Bindings
+		if !item.Bindings.Valid() {
+			return Deployment{}, ErrInvalidStrategy
+		}
+		item.Strategy = options[0].Strategy
+		item.Rollout = options[0].Rollout
+		if !item.Rollout.Valid(item.Strategy) {
+			return Deployment{}, ErrInvalidStrategy
+		}
 	}
 	item.OrganizationID = principal.OrganizationID
 	if u.formalReferences == nil {
@@ -264,7 +281,7 @@ func (u *UseCase) RetryFormal(
 		return Deployment{}, err
 	}
 	return u.createDerivedFormal(
-		ctx, principal, projectID, sourceDeploymentID, "", idempotencyKey, requestID, AuditActionRetry,
+		ctx, principal, projectID, sourceDeploymentID, "", idempotencyKey, requestID, AuditActionRetry, false,
 	)
 }
 
@@ -277,14 +294,21 @@ func (u *UseCase) RollbackFormal(
 		return Deployment{}, err
 	}
 	return u.createDerivedFormal(
-		ctx, principal, projectID, sourceDeploymentID, releaseID, idempotencyKey, requestID, AuditActionRollback,
+		ctx, principal, projectID, sourceDeploymentID, releaseID, idempotencyKey, requestID, AuditActionRollback, false,
 	)
+}
+
+func (u *UseCase) RollbackWatched(ctx context.Context, d Deployment, release string) (Deployment, error) {
+	const actor = "system:rollout-monitor"
+	p := security.Principal{OrganizationID: d.OrganizationID, UserID: actor, SessionID: actor, Role: security.RoleMaintainer}
+	key := "watch:" + d.ID
+	return u.createDerivedFormal(ctx, p, d.ProjectID, d.ID, release, key, key, AuditActionRollback, true)
 }
 
 func (u *UseCase) createDerivedFormal(
 	ctx context.Context,
 	principal security.Principal,
-	projectID, sourceDeploymentID, releaseID, idempotencyKey, requestID, action string,
+	projectID, sourceDeploymentID, releaseID, idempotencyKey, requestID, action string, monitored bool,
 ) (Deployment, error) {
 	if u.formalReferences == nil {
 		return Deployment{}, ErrReferenceLookup
@@ -309,6 +333,16 @@ func (u *UseCase) createDerivedFormal(
 		item, err = source.Retry(id, idempotencyKey, u.now())
 	case AuditActionRollback:
 		item, err = source.Rollback(id, releaseID, idempotencyKey, u.now())
+		if monitored {
+			eligible := source.Rollout.Watch
+			if principal.UserID == "system:group-recovery" {
+				eligible = source.TriggerSource == TriggerSourceAutomatic && source.SourceBuildID != ""
+			}
+			if source.OrganizationID != principal.OrganizationID || !eligible || source.Status != StatusSucceeded || source.CutoverSequence == 0 {
+				return Deployment{}, ErrStaleExecution
+			}
+			item.ExpectedSequence = source.CutoverSequence
+		}
 	default:
 		return Deployment{}, ErrInvalidTransition
 	}
@@ -370,7 +404,7 @@ func (u *UseCase) findReplay(ctx context.Context, intent Deployment) (Deployment
 	}
 	if existing.ReleaseID != intent.ReleaseID || existing.ApplicationID != intent.ApplicationID ||
 		existing.EnvironmentID != intent.EnvironmentID || existing.RuntimeTargetID != intent.RuntimeTargetID ||
-		existing.Operation != intent.Operation || existing.TriggerSource != intent.TriggerSource ||
+		!existing.Bindings.Equal(intent.Bindings) || existing.Rollout != intent.Rollout || existing.Strategy != intent.Strategy || existing.Operation != intent.Operation || existing.TriggerSource != intent.TriggerSource ||
 		existing.SourceArtifactID != intent.SourceArtifactID || existing.SourceBuildID != intent.SourceBuildID ||
 		existing.BuildConfigurationID != intent.BuildConfigurationID ||
 		existing.SourceDeploymentID != intent.SourceDeploymentID {
@@ -385,6 +419,16 @@ func (u *UseCase) persistFormal(
 	item Deployment,
 	requestID, action string,
 ) (Deployment, error) {
+	if !item.Bindings.Empty() {
+		if err := principal.Require(security.PermissionRuntimeTargetWrite); err != nil {
+			return Deployment{}, err
+		}
+	}
+	if item.Rollout.Watch {
+		if err := principal.Require(security.PermissionDeploymentRollback); err != nil {
+			return Deployment{}, err
+		}
+	}
 	auditID, err := u.newID()
 	if err != nil {
 		return Deployment{}, err
@@ -402,6 +446,13 @@ func (u *UseCase) persistFormal(
 		}
 		if !active {
 			return ErrApplicationNotFound
+		}
+		if item.Admission.EnvironmentStage == "production" {
+			if item.TriggerSource == TriggerSourceAutomatic {
+				return ErrAutomaticDeploymentNotAllowed
+			}
+			item.RequestedBy = principal.UserID
+			item.Status = StatusPendingApproval
 		}
 		created, createErr := u.repo.Create(transactionContext, item)
 		if createErr != nil {
@@ -424,4 +475,78 @@ func (u *UseCase) persistFormal(
 		}
 	}
 	return item, err
+}
+
+// ReviewFormal separates the production requester from the reviewer. Pending
+// requests cannot be leased. Only an audited compare-and-swap can queue one.
+func (u *UseCase) ReviewFormal(ctx context.Context, p security.Principal, project, id string, approve bool, requestID string) (Deployment, error) {
+	if err := p.Require(security.PermissionDeploymentRollback); err != nil {
+		return Deployment{}, err
+	}
+	if u.transaction == nil || u.audit == nil || u.formalReferences == nil || u.resourceFence == nil {
+		return Deployment{}, ErrFormalSecurity
+	}
+	if err := u.formalReferences.ValidateProject(ctx, p.OrganizationID, project); err != nil {
+		return Deployment{}, err
+	}
+	item, err := u.repo.Get(ctx, project, id)
+	if err != nil {
+		return Deployment{}, err
+	}
+	if item.OrganizationID != p.OrganizationID {
+		return Deployment{}, ErrNotFound
+	}
+	if item.Status != StatusPendingApproval || item.RequestedBy == "" || item.Admission.EnvironmentStage != "production" {
+		return Deployment{}, ErrInvalidTransition
+	}
+	if item.RequestedBy == p.UserID {
+		return Deployment{}, security.ErrForbidden
+	}
+	version := item.Version
+	eventID, err := u.newID()
+	if err != nil {
+		return Deployment{}, err
+	}
+	action := "deployment.reject"
+	item.Status = StatusCanceled
+	if approve {
+		if err = u.formalReferences.Validate(ctx, project, item.ReleaseID, item.ApplicationID, item.EnvironmentID, item.RuntimeTargetID); err != nil {
+			return Deployment{}, err
+		}
+		if err = u.evaluateAdmission(ctx, &item); err != nil {
+			return Deployment{}, err
+		}
+		if item.Admission.EnvironmentStage != "production" {
+			return Deployment{}, ErrInvalidTransition
+		}
+		action = "deployment.approve"
+		item.Status = StatusQueued
+	}
+	item.ReviewedBy = p.UserID
+	item.UpdatedAt = u.now().UTC()
+	var saved Deployment
+	err = u.transaction.WithinTransaction(ctx, func(tx context.Context) error {
+		if approve {
+			active, e := u.resourceFence.FenceProductResourceAdmission(tx, project, item.ApplicationID, item.EnvironmentID)
+			if e != nil {
+				return e
+			}
+			if !active {
+				return ErrApplicationNotFound
+			}
+		}
+		result, e := u.repo.Save(tx, item, version)
+		if e != nil {
+			return e
+		}
+		saved = result
+		return u.audit.Record(tx, sharedaudit.Event{ID: eventID, OrganizationID: p.OrganizationID, ProjectID: project, ActorID: p.UserID, Action: action, ResourceType: "deployment", ResourceID: id, RequestID: requestID, CreatedAt: item.UpdatedAt})
+	})
+	return saved, err
+}
+
+type ReleaseOptions struct {
+	Bindings runtimeidentity.Bindings
+	Strategy string
+	Rollout  rollout.Policy
 }

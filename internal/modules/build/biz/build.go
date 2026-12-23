@@ -35,6 +35,7 @@ const (
 	BuildFailureConfiguration            BuildFailureCategory = "build_configuration"
 	BuildFailureResourceLimit            BuildFailureCategory = "build_resource_limit"
 	BuildFailureNetworkPolicy            BuildFailureCategory = "build_network_policy"
+	BuildFailureCheck                    BuildFailureCategory = "check_failed"
 	BuildFailureBuild                    BuildFailureCategory = "build_failed"
 	BuildFailureRegistryAuthentication   BuildFailureCategory = "registry_authentication"
 	BuildFailureRegistryPush             BuildFailureCategory = "registry_push"
@@ -46,7 +47,7 @@ func (c BuildFailureCategory) Valid() bool {
 	switch c {
 	case BuildFailureRepositoryAuthentication, BuildFailureRepositoryUnreachable,
 		BuildFailureRevisionNotFound, BuildFailureCheckout, BuildFailureConfiguration,
-		BuildFailureResourceLimit, BuildFailureNetworkPolicy, BuildFailureBuild, BuildFailureRegistryAuthentication,
+		BuildFailureResourceLimit, BuildFailureNetworkPolicy, BuildFailureCheck, BuildFailureBuild, BuildFailureRegistryAuthentication,
 		BuildFailureRegistryPush, BuildFailureCanceled, BuildFailureUnknown:
 		return true
 	default:
@@ -108,6 +109,7 @@ func (c BuildClaim) ClaimableStatuses() []BuildStatus {
 type BuildTriggerSource string
 
 const (
+	BuildTriggerSourceSchedule   BuildTriggerSource = "schedule"
 	BuildTriggerSourceManual     BuildTriggerSource = "manual"
 	BuildTriggerSourceTriggerAPI BuildTriggerSource = "trigger_api"
 	BuildTriggerSourceWebhook    BuildTriggerSource = "webhook"
@@ -115,7 +117,7 @@ const (
 )
 
 func (s BuildTriggerSource) Valid() bool {
-	return s == BuildTriggerSourceManual ||
+	return s == BuildTriggerSourceSchedule || s == BuildTriggerSourceManual ||
 		s == BuildTriggerSourceTriggerAPI ||
 		s == BuildTriggerSourceWebhook ||
 		s == BuildTriggerSourceRetry
@@ -146,6 +148,7 @@ type BuildConfigurationSnapshot struct {
 	ConfigurationID      string
 	ConfigurationVersion uint64
 	SourceRepositoryID   string
+	Pipeline             Pipeline
 	DockerfilePath       string
 	ContextPath          string
 	AllowedRefs          []string
@@ -165,7 +168,7 @@ func (c BuildConfiguration) Snapshot() BuildConfigurationSnapshot {
 		ConfigurationID:      c.ID,
 		ConfigurationVersion: c.Version,
 		SourceRepositoryID:   c.SourceRepositoryID,
-		DockerfilePath:       c.DockerfilePath,
+		Pipeline:             c.Pipeline.Clone(), DockerfilePath: c.DockerfilePath,
 		ContextPath:          c.ContextPath,
 		AllowedRefs:          append([]string(nil), c.AllowedRefs...),
 		RegistryCredentialID: c.RegistryCredentialID,
@@ -188,12 +191,14 @@ type Build struct {
 	BuildConfigurationID string
 	Revision             SourceRevision
 	Configuration        BuildConfigurationSnapshot
+	OriginalTrigger      BuildTriggerSource
 	TriggerSource        BuildTriggerSource
 	TriggerID            string
 	IdempotencyKey       string
 	Status               BuildStatus
 	FailureCategory      BuildFailureCategory
 	Version              uint64
+	ApprovedBy           string
 	TriggeredBy          string
 	SourceBuildID        string
 	ImageDigest          string
@@ -268,7 +273,7 @@ func (b *Build) Acquire(claim BuildClaim) error {
 	}
 	switch b.Status {
 	case BuildStatusQueued, BuildStatusCheckingOut, BuildStatusBuilding, BuildStatusPushing, BuildStatusCanceling:
-		if b.Lease.Active(claim.Now) {
+		if b.Lease.Active(claim.Now) || (b.Status == BuildStatusQueued && b.Configuration.Pipeline.Approval && b.ApprovedBy == "") {
 			return ErrBuildNotClaimable
 		}
 	default:
@@ -289,6 +294,9 @@ func (b *Build) Renew(owner string, generation uint64, now, expiresAt time.Time)
 }
 
 func (b *Build) Transition(next BuildStatus, now time.Time) error {
+	if next == BuildStatusCheckingOut && b.Configuration.Pipeline.Approval && b.ApprovedBy == "" {
+		return ErrInvalidBuildTransition
+	}
 	valid := (b.Status == BuildStatusQueued && (next == BuildStatusCheckingOut || next == BuildStatusCanceling)) ||
 		(b.Status == BuildStatusCheckingOut && (next == BuildStatusBuilding || next == BuildStatusFailed || next == BuildStatusCanceling)) ||
 		(b.Status == BuildStatusBuilding && (next == BuildStatusPushing || next == BuildStatusFailed || next == BuildStatusCanceling)) ||
@@ -356,8 +364,13 @@ func (b Build) Retry(newID, idempotencyKey, triggeredBy string, now time.Time) (
 	if !validIdentifier(newID) || !validIdentifier(idempotencyKey) || !validIdentifier(triggeredBy) || now.IsZero() {
 		return Build{}, ErrInvalidBuild
 	}
+	original := b.OriginalTrigger
+	if original == "" {
+		original = b.TriggerSource
+	}
 	return Build{
-		ID: newID, OrganizationID: b.OrganizationID, ProjectID: b.ProjectID,
+		OriginalTrigger: original,
+		ID:              newID, OrganizationID: b.OrganizationID, ProjectID: b.ProjectID,
 		ApplicationID: b.ApplicationID, BuildConfigurationID: b.BuildConfigurationID,
 		Revision: b.Revision, Configuration: b.Configuration.clone(),
 		TriggerSource: BuildTriggerSourceRetry, IdempotencyKey: idempotencyKey,
@@ -367,6 +380,7 @@ func (b Build) Retry(newID, idempotencyKey, triggeredBy string, now time.Time) (
 }
 
 func (s BuildConfigurationSnapshot) clone() BuildConfigurationSnapshot {
+	s.Pipeline = s.Pipeline.Clone()
 	s.AllowedRefs = append([]string(nil), s.AllowedRefs...)
 	s.ReleaseRuntimeSpec = cloneRuntimeSpec(s.ReleaseRuntimeSpec)
 	s.AutomaticDeployments = cloneAutomaticDeployments(s.AutomaticDeployments)

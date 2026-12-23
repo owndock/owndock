@@ -258,7 +258,7 @@ func (r *RuntimeTargetRetirement) cleanupSlots(
 ) error {
 	var credential RuntimeCredential
 	credentialResolved := false
-	defer clearRetirementCredential(&credential)
+	defer credential.Clear()
 	slots := make(map[string][]Deployment)
 	for _, item := range items {
 		key := item.ApplicationID + "\x00" + item.EnvironmentID
@@ -345,20 +345,4 @@ func retirementPlan(
 		RuntimeTargetID:  deployment.RuntimeTargetID,
 		TargetConnection: connection, ContainerName: containerName,
 	}, nil
-}
-
-func clearRetirementCredential(credential *RuntimeCredential) {
-	values := [][]byte{credential.RegistryAuthorization}
-	if credential.DirectDocker != nil {
-		values = append(values,
-			credential.DirectDocker.CACertificate,
-			credential.DirectDocker.ClientCertificate,
-			credential.DirectDocker.ClientKey,
-		)
-	}
-	for _, value := range values {
-		for index := range value {
-			value[index] = 0
-		}
-	}
 }

@@ -108,6 +108,18 @@ func TestFormalCreateReturnsImmutableReferences(t *testing.T) {
 	}
 }
 
+func TestResponseIncludesReadableReleaseReference(t *testing.T) {
+	item := biz.Deployment{ID: "deployment-1", ProjectID: "project-1", ApplicationID: "application-1",
+		EnvironmentID: "environment-1", RuntimeTargetID: "target-1", ReleaseID: "release-1",
+		ReleaseImageDigest: "registry.example.test/team/api@sha256:" + strings.Repeat("a", 64),
+		Operation:          biz.OperationDeploy, TriggerSource: biz.TriggerSourceManual, Status: biz.StatusSucceeded,
+		CreatedAt: time.Unix(1, 0).UTC(), UpdatedAt: time.Unix(2, 0).UTC()}
+	response := toResponse(item)
+	if response.ReleaseImageDigest != item.ReleaseImageDigest {
+		t.Fatalf("release image digest = %q", response.ReleaseImageDigest)
+	}
+}
+
 func TestFormalCreateAcceptsIdempotencyHeader(t *testing.T) {
 	service := NewHTTP(newTestUseCase(t))
 	recorder := httptest.NewRecorder()
@@ -332,5 +344,23 @@ func TestFormalDerivedOperationsRejectInvalidSourceState(t *testing.T) {
 	service.HandleFormal(retry, retryRequest)
 	if retry.Code != http.StatusConflict || !strings.Contains(retry.Body.String(), "deployment_conflict") {
 		t.Fatalf("retry = %d %s", retry.Code, retry.Body.String())
+	}
+}
+
+func TestStrategyIsPartOfDeploymentIdentity(t *testing.T) {
+	service := NewHTTP(newTestUseCase(t))
+	for _, tc := range []struct {
+		strategy string
+		status   int
+	}{
+		{"invalid", http.StatusUnprocessableEntity}, {"canary", 201}, {"canary", 201}, {"blue_green", 409},
+	} {
+		req := formalRequest(http.MethodPost, fmt.Sprintf(`{"release_id":"rel-1","application_id":"app-1","environment_id":"env-1","runtime_target_id":"target-1","strategy":%q}`, tc.strategy), developerPrincipal())
+		req.Header.Set("Idempotency-Key", "strategy-test")
+		w := httptest.NewRecorder()
+		service.HandleFormal(w, req)
+		if w.Code != tc.status || w.Code == 201 && !strings.Contains(w.Body.String(), `"strategy":"canary"`) {
+			t.Fatalf("%s: %d %s", tc.strategy, w.Code, w.Body.String())
+		}
 	}
 }

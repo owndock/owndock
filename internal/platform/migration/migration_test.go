@@ -26,14 +26,47 @@ func TestValidateMigrations(t *testing.T) {
 	}
 }
 
-func TestDefaultMigrationIsSingleInitialSchema(t *testing.T) {
+func TestDefaultMigrationsPreserveInitialSchemaAndAddRegistryCollections(t *testing.T) {
 	items := Default()
-	if len(items) != 1 {
-		t.Fatalf("Default() migration count = %d, want 1", len(items))
+	if len(items) != 14 {
+		t.Fatalf("Default() migration count = %d, want 14", len(items))
 	}
 	item := items[0]
 	if item.Version != 1 || item.Name != "initial_owndock_schema" || item.Up == nil {
 		t.Fatalf("initial migration = %+v", item)
+	}
+	if items[1].Version != 2 || items[1].Name != "internal_registry_grants" || items[1].Up == nil {
+		t.Fatalf("registry migration = %+v", items[1])
+	}
+	if items[2].Version != 3 || items[2].Name != "internal_registry_image_candidates" || items[2].Up == nil {
+		t.Fatalf("registry image candidate migration = %+v", items[2])
+	}
+	if items[3].Version != 4 || items[3].Name != "runtime_inventory_organization_summary" || items[3].Up == nil {
+		t.Fatalf("runtime inventory organization summary migration = %+v", items[3])
+	}
+	if items[4].Version != 5 || items[4].Name != "organization_application_templates" || items[4].Up == nil {
+		t.Fatalf("Application Template migration = %+v", items[4])
+	}
+	if items[5].Version != 6 || items[5].Name != "service_level_objectives" || items[5].Up == nil {
+		t.Fatalf("SLO migration = %+v", items[5])
+	}
+	if items[6].Version != 7 || items[6].Name != "audit_event_search" || items[6].Up == nil {
+		t.Fatalf("audit event search migration = %+v", items[6])
+	}
+	if items[7].Version != 8 || items[7].Name != "organization_settings" || items[7].Up == nil {
+		t.Fatalf("organization settings migration = %+v", items[7])
+	}
+	if items[8].Version != 9 || items[8].Name != "password_resets" || items[8].Up == nil {
+		t.Fatalf("password reset migration = %+v", items[8])
+	}
+	if items[11].Version != 12 || items[11].Name != "deployment_watch" || items[11].Up == nil {
+		t.Fatal("missing watch indexes")
+	}
+	if items[10].Version != 11 || items[10].Name != "registry_cleanup_schedules" || items[10].Up == nil {
+		t.Fatal("missing cleanup schedule index")
+	}
+	if items[9].Version != 10 || items[9].Name != "oidc_login" || items[9].Up == nil {
+		t.Fatalf("OIDC login migration = %+v", items[9])
 	}
 }
 
@@ -47,50 +80,9 @@ func TestInitialIndexStepsPropagateCanceledDatabaseOperations(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	steps := []struct {
-		name string
-		up   func(context.Context, *mongo.Database) error
-	}{
-		{"product", createBaselineProductIndexes},
-		{"inventory current", createBaselineInventoryCurrentIndexes},
-		{"build execution", createBaselineBuildExecutionIndexes},
-		{"artifacts", createBaselineArtifactIndexes},
-		{"automatic deployments", createBaselineAutomaticDeploymentIndex},
-		{"terminal lifecycle", createBaselineTerminalLifecycleIndexes},
-		{"evidence", createBaselineEvidenceIndexes},
-		{"resource retirements", createBaselineResourceRetirementIndexes},
-		{"resource sessions", createBaselineResourceSessionIndexes},
-		{"vulnerability rescans", createBaselineVulnerabilityRescanIndexes},
-		{"deployment rollback", indexDeploymentRollbackLookup},
-		{"registry credentials", indexRegistryCredentials},
-		{"managed hosts", indexManagedHostsAndTargetConnections},
-		{"agent identity", indexAgentEnrollmentAndIdentity},
-		{"login attempts", indexLoginAttemptExpiry},
-		{"inventory", indexRuntimeInventory},
-		{"inventory schedule", scheduleRuntimeInventory},
-		{"inventory events", scheduleRuntimeInventoryEvents},
-		{"inventory views", createRuntimeInventoryViewIndexes},
-		{"source repositories", indexSourceRepositories},
-		{"build configurations", indexBuildConfigurations},
-		{"builds", indexBuilds},
-		{"build triggers", indexBuildTriggers},
-		{"build hooks", indexBuildHooks},
-		{"build push results", indexBuildPushResults},
-		{"build logs", indexBoundedBuildLogs},
-		{"invitations", addUserInvitations},
-		{"project members", addProjectMembers},
-		{"ingress limits", addIngressRateLimits},
-		{"terminal", addTerminalAccessAndSessions},
-		{"trust policies", indexSignatureTrustPolicies},
-		{"evidence verifications", indexEvidenceVerifications},
-		{"signing profiles", indexSignatureSigningProfiles},
-		{"vulnerability observations", indexVulnerabilityObservations},
-		{"vulnerability waivers", indexVulnerabilityWaivers},
-		{"deployment policies", indexDeploymentPolicies},
-		{"runtime target retirements", scheduleRuntimeTargetRetirements},
-		{"runtime target sessions", indexRuntimeTargetTerminalConvergence},
-		{"application builds", indexApplicationBuildRetirement},
-		{"application artifacts", indexApplicationArtifactReleaseRetirement},
+	steps := baselineSteps()
+	for _, item := range Default()[1:] {
+		steps = append(steps, schemaStep{name: item.Name, up: item.Up})
 	}
 	for _, step := range steps {
 		t.Run(step.name, func(t *testing.T) {

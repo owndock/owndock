@@ -5,6 +5,8 @@ import (
 	"errors"
 	"sync"
 	"time"
+
+	"github.com/owndock/owndock/internal/platform/polling"
 )
 
 var ErrInvalidLoop = errors.New("runtime inventory worker loop is invalid")
@@ -52,49 +54,9 @@ func (l *Loop) Run(ctx context.Context) error {
 	for index := 0; index < l.concurrency; index++ {
 		go func() {
 			defer workers.Done()
-			l.runWorker(ctx)
+			_ = polling.Run(ctx, l.pollInterval, l.operationTimeout, l.runner.RunOnce, l.observePoll, l.onError)
 		}()
 	}
 	workers.Wait()
 	return ctx.Err()
-}
-
-func (l *Loop) runWorker(ctx context.Context) {
-	timer := time.NewTimer(0)
-	defer timer.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-timer.C:
-			startedAt := time.Now()
-			operationContext, cancel := context.WithTimeout(
-				ctx,
-				l.operationTimeout,
-			)
-			err := l.runner.RunOnce(operationContext)
-			cancel()
-			if l.observePoll != nil {
-				l.observePoll(loopResult(err), time.Since(startedAt))
-			}
-			if err != nil && !errors.Is(err, context.Canceled) &&
-				l.onError != nil {
-				l.onError(err)
-			}
-			timer.Reset(l.pollInterval)
-		}
-	}
-}
-
-func loopResult(err error) string {
-	switch {
-	case err == nil:
-		return "success"
-	case errors.Is(err, context.DeadlineExceeded):
-		return "timeout"
-	case errors.Is(err, context.Canceled):
-		return "canceled"
-	default:
-		return "error"
-	}
 }

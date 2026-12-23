@@ -1,0 +1,61 @@
+version: 0.1
+
+log:
+  level: info
+  formatter: json
+  fields:
+    service: owndock-registry
+
+# Region, bucket, optional endpoint/root prefix, and optional KMS key are
+# supplied through REGISTRY_STORAGE_S3_* environment overrides. Static
+# credentials are intentionally absent so the AWS credential chain can use a
+# workload identity by default.
+storage:
+  s3:
+    region: required-by-compose
+    bucket: required-by-compose
+    rootdirectory: /owndock-registry
+    encrypt: true
+    secure: true
+    skipverify: false
+    v4auth: true
+    forcepathstyle: false
+    chunksize: 10485760
+    objectacl: private
+  delete:
+    enabled: false
+  maintenance:
+    uploadpurging:
+      enabled: true
+      age: 24h
+      interval: 1h
+      dryrun: false
+
+http:
+  addr: 0.0.0.0:5000
+  debug:
+    addr: 0.0.0.0:5001
+  headers:
+    X-Content-Type-Options: [nosniff]
+    Referrer-Policy: [no-referrer]
+
+health:
+  storagedriver:
+    enabled: true
+    interval: 10s
+    threshold: 3
+
+notifications:
+  events:
+    includereferences: true
+  endpoints:
+    - name: owndock-artifact-inbox
+      url: http://registry-edge:5002/api/v1/registry/events
+      headers:
+        X-OwnDock-Registry-Event: [v1]
+      timeout: 2s
+      threshold: 5
+      backoff: 5s
+      ignore:
+        mediatypes: []
+        actions: [pull, delete, mount]

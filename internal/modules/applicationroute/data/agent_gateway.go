@@ -55,11 +55,11 @@ func (g *AgentGateway) execute(ctx context.Context, desired applicationroutebiz.
 	sort.Slice(routes, func(i, j int) bool { return routes[i].RouteID < routes[j].RouteID })
 	probeRouteIDs := append([]string(nil), desired.ProbeRouteIDs...)
 	sort.Strings(probeRouteIDs)
-	digest, err := agentprotocol.IngressConfigDigest(desired.HostRevision, routes)
+	digest, err := (agentprotocol.IngressCommand{Strategy: desired.Strategy, Rollout: desired.Rollout, HostRevision: desired.HostRevision, Routes: routes, ProbeRouteIDs: probeRouteIDs}).DesiredDigest()
 	if err != nil {
 		return applicationroutebiz.GatewayObservation{}, applicationroutebiz.ErrGatewayConfiguration
 	}
-	ingress := agentprotocol.IngressCommand{HostRevision: desired.HostRevision,
+	ingress := agentprotocol.IngressCommand{Stage: desired.Stage, Strategy: desired.Strategy, Rollout: desired.Rollout, HostRevision: desired.HostRevision,
 		ConfigDigest: digest, Routes: routes, ProbeRouteIDs: probeRouteIDs}
 	if err := ingress.Validate(); err != nil {
 		return applicationroutebiz.GatewayObservation{}, applicationroutebiz.ErrGatewayConfiguration

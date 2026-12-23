@@ -3,11 +3,14 @@ package biz
 import (
 	"context"
 	"errors"
+	"github.com/owndock/owndock/internal/shared/rollout"
+	"github.com/owndock/owndock/internal/shared/runtimeidentity"
 	"strings"
 	"time"
 )
 
 var (
+	ErrInvalidStrategy                = errors.New("invalid deployment strategy")
 	ErrInvalidApplication             = errors.New("application id is required")
 	ErrInvalidProject                 = errors.New("project id is required")
 	ErrInvalidEnvironment             = errors.New("environment id is required")
@@ -44,14 +47,15 @@ type Operation string
 type TriggerSource string
 
 const (
-	StatusQueued     Status = "queued"
-	StatusPreparing  Status = "preparing"
-	StatusDeploying  Status = "deploying"
-	StatusCommitting Status = "committing"
-	StatusSucceeded  Status = "succeeded"
-	StatusFailed     Status = "failed"
-	StatusCanceling  Status = "canceling"
-	StatusCanceled   Status = "canceled"
+	StatusPendingApproval Status = "pending_approval"
+	StatusQueued          Status = "queued"
+	StatusPreparing       Status = "preparing"
+	StatusDeploying       Status = "deploying"
+	StatusCommitting      Status = "committing"
+	StatusSucceeded       Status = "succeeded"
+	StatusFailed          Status = "failed"
+	StatusCanceling       Status = "canceling"
+	StatusCanceled        Status = "canceled"
 
 	OperationDeploy   Operation = "deploy"
 	OperationRetry    Operation = "retry"
@@ -76,10 +80,20 @@ func (l Lease) Active(now time.Time) bool {
 }
 
 type Deployment struct {
-	ID                   string
-	OrganizationID       string
-	ProjectID            string
-	ReleaseID            string
+	AfterID                 string
+	Bindings                runtimeidentity.Bindings
+	Report                  *rollout.Report
+	ExpectedSequence        uint64
+	Strategy                string
+	Rollout                 rollout.Policy
+	RequestedBy, ReviewedBy string
+	ID                      string
+	OrganizationID          string
+	ProjectID               string
+	ReleaseID               string
+	// ReleaseImageDigest is a read-only presentation projection populated from
+	// the authorized Release. It is never persisted in the Deployment record.
+	ReleaseImageDigest   string
 	ApplicationID        string
 	EnvironmentID        string
 	RuntimeTargetID      string
@@ -140,6 +154,10 @@ func NewFormal(id, projectID, releaseID, applicationID, environmentID, runtimeTa
 }
 
 type AutomaticDeploymentInput struct {
+	AfterID              string
+	Bindings             runtimeidentity.Bindings
+	Strategy             string
+	Rollout              rollout.Policy
 	OrganizationID       string
 	ProjectID            string
 	ReleaseID            string
@@ -167,7 +185,14 @@ func NewAutomatic(id, idempotencyKey string, input AutomaticDeploymentInput, now
 		input.BuildConfigurationID == "" {
 		return Deployment{}, ErrAutomaticDeploymentUnavailable
 	}
+	item.Bindings = input.Bindings.Clone()
+	if !item.Bindings.Valid() || !input.Rollout.Valid(input.Strategy) {
+		return Deployment{}, ErrInvalidStrategy
+	}
+	item.Strategy = input.Strategy
+	item.Rollout = input.Rollout
 	item.OrganizationID = input.OrganizationID
+	item.AfterID = input.AfterID
 	item.TriggerSource = TriggerSourceAutomatic
 	item.SourceArtifactID = input.ArtifactID
 	item.SourceBuildID = input.BuildID
@@ -260,6 +285,11 @@ func (d *Deployment) Fail(category FailureCategory, now time.Time) error {
 // Cancel requests cooperative cancellation. Workers must observe canceling and
 // only then move the operation to canceled, preserving the audit trail.
 func (d *Deployment) Cancel(now time.Time) error {
+	if d.Status == StatusPendingApproval {
+		d.Status = StatusCanceled
+		d.UpdatedAt = now.UTC()
+		return nil
+	}
 	if d.Terminal() {
 		return ErrInvalidTransition
 	}
@@ -276,6 +306,9 @@ func (d Deployment) Retry(newID, idempotencyKey string, now time.Time) (Deployme
 	if err != nil {
 		return Deployment{}, err
 	}
+	item.Strategy = d.Strategy
+	item.Rollout = d.Rollout
+	item.Bindings = d.Bindings
 	item.Operation = OperationRetry
 	item.OrganizationID = d.OrganizationID
 	item.SourceDeploymentID = d.ID
@@ -295,6 +328,7 @@ func (d Deployment) Rollback(newID, releaseID, idempotencyKey string, now time.T
 		return Deployment{}, err
 	}
 	item.Operation = OperationRollback
+	item.Bindings = d.Bindings
 	item.OrganizationID = d.OrganizationID
 	item.SourceDeploymentID = d.ID
 	return item, nil

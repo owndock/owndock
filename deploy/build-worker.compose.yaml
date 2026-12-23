@@ -123,6 +123,7 @@ services:
     command: ["-conf", "/etc/owndock/config.yaml"]
     environment:
       OWNDOCK_MONGODB_URI: ${OWNDOCK_MONGODB_URI:?required}
+      HOME: /tmp
     volumes:
       - ${OWNDOCK_CONFIG_FILE:?required}:/etc/owndock/config.yaml:ro
       # If product.source_git_ca_cert_file is configured, mount the same CA

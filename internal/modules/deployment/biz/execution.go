@@ -3,6 +3,7 @@ package biz
 import (
 	"context"
 	"errors"
+	"github.com/owndock/owndock/internal/shared/runtimeidentity"
 	"time"
 
 	"github.com/owndock/owndock/internal/shared/runtimeaccess"
@@ -21,6 +22,9 @@ const (
 	FailureCredential        FailureCategory = "credential"
 	FailureTargetUnreachable FailureCategory = "target_unreachable"
 	FailureImagePull         FailureCategory = "image_pull"
+	FailureRolloutLatency    FailureCategory = "rollout_latency"
+	FailureRolloutErrors     FailureCategory = "rollout_errors"
+	FailureRolloutSamples    FailureCategory = "rollout_samples"
 	FailureRuntime           FailureCategory = "runtime"
 	FailureUnsupportedTarget FailureCategory = "unsupported_target"
 	FailureUnknown           FailureCategory = "unknown"
@@ -29,7 +33,7 @@ const (
 func (c FailureCategory) Valid() bool {
 	switch c {
 	case FailureConfiguration, FailureCredential, FailureTargetUnreachable,
-		FailureImagePull, FailureRuntime, FailureUnsupportedTarget, FailureUnknown:
+		FailureImagePull, FailureRuntime, FailureUnsupportedTarget, FailureUnknown, FailureRolloutErrors, FailureRolloutLatency, FailureRolloutSamples:
 		return true
 	default:
 		return false
@@ -69,11 +73,14 @@ func CategorizeExecutionError(err error, fallback FailureCategory) FailureCatego
 }
 
 type ExecutionPlan struct {
+	Bindings            runtimeidentity.Bindings
 	DeploymentID        string
 	WorkerID            string
 	FencingToken        uint64
 	CutoverSequence     uint64
+	OrganizationID      string
 	ProjectID           string
+	ReleaseID           string
 	ApplicationID       string
 	EnvironmentID       string
 	RuntimeTargetID     string
@@ -87,6 +94,7 @@ type ExecutionPlan struct {
 	Environment         []string
 	ContainerName       string
 	ManagedIngress      bool
+	ManagedHostID       string
 }
 
 type RuntimeCredential struct {
@@ -167,4 +175,14 @@ type Executor interface {
 	Deploy(context.Context, Deployment) error
 	Commit(context.Context, Deployment) error
 	Cancel(context.Context, Deployment) error
+}
+
+// Clear wipes the credential buffers shared with the runtime client.
+func (c *RuntimeCredential) Clear() {
+	clear(c.RegistryAuthorization)
+	if d := c.DirectDocker; d != nil {
+		clear(d.CACertificate)
+		clear(d.ClientCertificate)
+		clear(d.ClientKey)
+	}
 }

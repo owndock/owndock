@@ -5,6 +5,8 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"github.com/owndock/owndock/internal/shared/runtimeidentity"
+	"net"
 	"reflect"
 	"regexp"
 	"strings"
@@ -27,11 +29,13 @@ const maximumCommandDocumentBytes = 60 * 1024
 var (
 	containerNameRule   = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{0,127}$`)
 	environmentNameRule = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	domainLabelRule     = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
 )
 
 type AgentCommandKind string
 
 const (
+	AgentCommandContainerControl   AgentCommandKind = "container.control"
 	AgentCommandRuntimeProbe       AgentCommandKind = "runtime.probe"
 	AgentCommandDeploymentPrepare  AgentCommandKind = "deployment.prepare"
 	AgentCommandDeploymentStage    AgentCommandKind = "deployment.stage"
@@ -47,6 +51,7 @@ const (
 	AgentCommandIngressPrepare     AgentCommandKind = "ingress.prepare"
 	AgentCommandIngressCommit      AgentCommandKind = "ingress.commit"
 	AgentCommandIngressAbort       AgentCommandKind = "ingress.abort"
+	AgentCommandDiagnosticRoute    AgentCommandKind = "diagnostic.route"
 )
 
 func (k AgentCommandKind) Valid() bool {
@@ -67,12 +72,40 @@ func (k AgentCommandKind) Valid() bool {
 		AgentCommandIngressCommit,
 		AgentCommandIngressAbort:
 		return true
+	case AgentCommandContainerControl, AgentCommandDiagnosticRoute:
+		return true
 	default:
 		return false
 	}
 }
 
+var fullContainerID = regexp.MustCompile("^[a-f0-9]{64}$")
+
+type ContainerControl struct {
+	Task            *ContainerTask `json:"task,omitempty"`
+	Name            string         `json:"name,omitempty"`
+	OrganizationID  string         `json:"organization_id"`
+	ProjectID       string         `json:"project_id"`
+	ManagedHostID   string         `json:"managed_host_id"`
+	RuntimeTargetID string         `json:"runtime_target_id"`
+	DeploymentID    string         `json:"deployment_id"`
+	RuntimeID       string         `json:"runtime_id"`
+	Action          string         `json:"action"`
+}
+
+func (x ContainerControl) validOperation() bool {
+	container := validIdentifier(x.DeploymentID) && fullContainerID.MatchString(x.RuntimeID)
+	if x.Task != nil {
+		return container && x.Name == "" && x.Task.Valid(x.Action)
+	}
+	if x.Name == "" {
+		return container && (x.Action == "start" || x.Action == "stop" || x.Action == "restart")
+	}
+	return (container || x.DeploymentID == "" && x.RuntimeID == "") && runtimeidentity.ValidResourceAction(x.Action, x.Name, container)
+}
+
 type AgentCommand struct {
+	Control      *ContainerControl
 	ID           string
 	Kind         AgentCommandKind
 	Deadline     time.Time
@@ -81,10 +114,18 @@ type AgentCommand struct {
 	Cutover      *CutoverCommand
 	Inventory    *RuntimeInventoryCommand
 	Ingress      *IngressCommand
+	Diagnostic   *RouteDiagnosticCommand
 }
 
 type RuntimeProbeCommand struct {
 	RuntimeTargetID string
+}
+
+type RouteDiagnosticCommand struct {
+	RouteID  string
+	Hostname string
+	Port     uint16
+	UseTLS   bool
 }
 
 type RuntimeInventoryCommand struct {
@@ -110,6 +151,7 @@ type CutoverCommand struct {
 // fields are present only for the operation that consumes them and must never
 // be persisted; durable idempotency stores CommandFingerprint instead.
 type DeploymentCommand struct {
+	Bindings        runtimeidentity.Bindings
 	DeploymentID    string
 	WorkerID        string
 	FencingToken    uint64
@@ -117,10 +159,13 @@ type DeploymentCommand struct {
 	RuntimeTargetID string
 	ContainerName   string
 
-	ProjectID     string
-	ApplicationID string
-	EnvironmentID string
-	ImageDigest   string
+	OrganizationID string
+	ProjectID      string
+	ReleaseID      string
+	ApplicationID  string
+	EnvironmentID  string
+	ManagedHostID  string
+	ImageDigest    string
 
 	RegistryAuthorization []byte
 	RuntimeSpec           runtimespec.Spec
@@ -132,9 +177,18 @@ func (c AgentCommand) Validate() error {
 	if !validIdentifier(c.ID) || c.Deadline.IsZero() || !c.Kind.Valid() {
 		return ErrCommandInvalid
 	}
+	if c.Control != nil && c.Kind != AgentCommandContainerControl {
+		return ErrCommandInvalid
+	}
 	switch c.Kind {
+	case AgentCommandContainerControl:
+		x := c.Control
+		if x == nil || c.Deployment != nil || c.Inventory != nil || c.Ingress != nil || c.Diagnostic != nil || c.Cutover != nil || c.RuntimeProbe != nil ||
+			!validIdentifier(x.OrganizationID) || !validIdentifier(x.ProjectID) || !validIdentifier(x.ManagedHostID) || !validIdentifier(x.RuntimeTargetID) || !x.validOperation() {
+			return ErrCommandInvalid
+		}
 	case AgentCommandRuntimeProbe:
-		if c.Deployment != nil || c.Cutover != nil || c.Inventory != nil || c.Ingress != nil ||
+		if c.Deployment != nil || c.Cutover != nil || c.Inventory != nil || c.Ingress != nil || c.Diagnostic != nil ||
 			c.RuntimeProbe == nil ||
 			!validIdentifier(c.RuntimeProbe.RuntimeTargetID) {
 			return ErrCommandInvalid
@@ -144,13 +198,13 @@ func (c AgentCommand) Validate() error {
 		AgentCommandDeploymentActivate,
 		AgentCommandDeploymentRetire,
 		AgentCommandDeploymentCancel:
-		if c.RuntimeProbe != nil || c.Cutover != nil || c.Inventory != nil || c.Ingress != nil ||
+		if c.RuntimeProbe != nil || c.Cutover != nil || c.Inventory != nil || c.Ingress != nil || c.Diagnostic != nil ||
 			c.Deployment == nil ||
 			!validDeploymentCommand(c.Kind, *c.Deployment) {
 			return ErrCommandInvalid
 		}
 	case AgentCommandRuntimeRemove, AgentCommandCutoverRelease:
-		if c.RuntimeProbe != nil || c.Deployment != nil || c.Inventory != nil || c.Ingress != nil ||
+		if c.RuntimeProbe != nil || c.Deployment != nil || c.Inventory != nil || c.Ingress != nil || c.Diagnostic != nil ||
 			c.Cutover == nil || !validCutoverCommand(*c.Cutover) {
 			return ErrCommandInvalid
 		}
@@ -158,7 +212,7 @@ func (c AgentCommand) Validate() error {
 		AgentCommandInventoryChunk,
 		AgentCommandInventoryRelease,
 		AgentCommandInventoryEvents:
-		if c.RuntimeProbe != nil || c.Deployment != nil || c.Cutover != nil || c.Ingress != nil ||
+		if c.RuntimeProbe != nil || c.Deployment != nil || c.Cutover != nil || c.Ingress != nil || c.Diagnostic != nil ||
 			c.Inventory == nil ||
 			!validInventoryCommand(c.Kind, *c.Inventory) {
 			return ErrCommandInvalid
@@ -166,8 +220,13 @@ func (c AgentCommand) Validate() error {
 	case AgentCommandIngressPrepare,
 		AgentCommandIngressCommit,
 		AgentCommandIngressAbort:
-		if c.RuntimeProbe != nil || c.Deployment != nil || c.Cutover != nil || c.Inventory != nil ||
-			c.Ingress == nil || !validIngressCommand(*c.Ingress) {
+		if c.RuntimeProbe != nil || c.Deployment != nil || c.Cutover != nil || c.Inventory != nil || c.Diagnostic != nil ||
+			c.Ingress == nil || !validIngressCommand(*c.Ingress) || (c.Ingress.Stage != 0 && c.Kind != AgentCommandIngressPrepare) || (c.Kind == AgentCommandIngressPrepare && c.Ingress.RequiresStage() && c.Ingress.Stage == 0) {
+			return ErrCommandInvalid
+		}
+	case AgentCommandDiagnosticRoute:
+		if c.RuntimeProbe != nil || c.Deployment != nil || c.Cutover != nil || c.Inventory != nil || c.Ingress != nil ||
+			c.Diagnostic == nil || !validRouteDiagnosticCommand(*c.Diagnostic) {
 			return ErrCommandInvalid
 		}
 	default:
@@ -224,6 +283,24 @@ func (c AgentCommand) Fingerprint() ([sha256.Size]byte, error) {
 			writeFingerprintString(hasher, value)
 		}
 		writeFingerprintBool(hasher, deployment.ManagedIngress)
+		if b := deployment.Bindings; !b.Empty() {
+			writeFingerprintString(hasher, b.Volume)
+			writeFingerprintString(hasher, b.Path)
+			writeFingerprintBool(hasher, b.ReadOnly)
+			writeFingerprintString(hasher, b.Network)
+			if b.Multi() {
+				writeFingerprintUint64(hasher, uint64(len(b.Volumes)))
+				for _, m := range b.Volumes {
+					writeFingerprintString(hasher, m.Volume)
+					writeFingerprintString(hasher, m.Path)
+					writeFingerprintBool(hasher, m.ReadOnly)
+				}
+				writeFingerprintUint64(hasher, uint64(len(b.Networks)))
+				for _, n := range b.Networks {
+					writeFingerprintString(hasher, n)
+				}
+			}
+		}
 	}
 	if c.Cutover != nil {
 		writeFingerprintString(hasher, c.Cutover.DeploymentID)
@@ -242,6 +319,9 @@ func (c AgentCommand) Fingerprint() ([sha256.Size]byte, error) {
 	if c.Ingress != nil {
 		writeFingerprintUint64(hasher, c.Ingress.HostRevision)
 		writeFingerprintString(hasher, c.Ingress.ConfigDigest)
+		if c.Ingress.Stage != 0 {
+			writeFingerprintInt64(hasher, int64(c.Ingress.Stage))
+		}
 		writeFingerprintUint64(hasher, uint64(len(c.Ingress.Routes)))
 		for _, route := range c.Ingress.Routes {
 			writeIngressRouteFingerprint(hasher, route)
@@ -250,6 +330,24 @@ func (c AgentCommand) Fingerprint() ([sha256.Size]byte, error) {
 		for _, routeID := range c.Ingress.ProbeRouteIDs {
 			writeFingerprintString(hasher, routeID)
 		}
+	}
+	if x := c.Control; x != nil {
+		if x.Task != nil {
+			raw, _ := json.Marshal(x.Task)
+			writeFingerprintBytes(hasher, raw)
+		}
+		if x.Name != "" {
+			writeFingerprintString(hasher, x.Name)
+		}
+		for _, v := range []string{x.OrganizationID, x.ProjectID, x.ManagedHostID, x.RuntimeTargetID, x.DeploymentID, x.RuntimeID, x.Action} {
+			writeFingerprintString(hasher, v)
+		}
+	}
+	if c.Diagnostic != nil {
+		writeFingerprintString(hasher, c.Diagnostic.RouteID)
+		writeFingerprintString(hasher, c.Diagnostic.Hostname)
+		writeFingerprintUint64(hasher, uint64(c.Diagnostic.Port))
+		writeFingerprintBool(hasher, c.Diagnostic.UseTLS)
 	}
 	var fingerprint [sha256.Size]byte
 	copy(fingerprint[:], hasher.Sum(nil))
@@ -281,12 +379,37 @@ func (s RuntimeProbeStatus) Valid() bool {
 }
 
 type AgentCommandResult struct {
+	View         *ContainerView
 	CommandID    string
 	Status       AgentCommandStatus
 	ErrorCode    string
 	RuntimeProbe *RuntimeProbeResult
 	Inventory    *RuntimeInventoryResult
 	Ingress      *IngressResult
+	Diagnostic   *RouteDiagnosticResult
+}
+
+type DiagnosticStepStatus string
+
+const (
+	DiagnosticStepSucceeded DiagnosticStepStatus = "succeeded"
+	DiagnosticStepFailed    DiagnosticStepStatus = "failed"
+	DiagnosticStepSkipped   DiagnosticStepStatus = "skipped"
+)
+
+type RouteDiagnosticResult struct {
+	ResolvedAddresses []string
+	Steps             []DiagnosticStep
+}
+
+type DiagnosticStep struct {
+	Name                 string
+	Status               DiagnosticStepStatus
+	DurationMilliseconds int64
+	ErrorCode            string
+	HTTPStatus           int
+	TLSVersion           string
+	CertificateNotAfter  time.Time
 }
 
 type RuntimeProbeResult struct {
@@ -315,6 +438,9 @@ func (r AgentCommandResult) Validate(command AgentCommand) error {
 	}
 	if err := r.ValidateShape(command.Kind); err != nil {
 		return err
+	}
+	if r.Status == AgentCommandSucceeded && (command.Control != nil && command.Control.Task != nil) != (r.View != nil) {
+		return ErrResultInvalid
 	}
 	if r.Status != AgentCommandSucceeded {
 		return nil
@@ -348,6 +474,9 @@ func (r AgentCommandResult) Validate(command AgentCommand) error {
 // ValidateShape validates a cached result without requiring the secret-bearing
 // command payload to be persisted.
 func (r AgentCommandResult) ValidateShape(kind AgentCommandKind) error {
+	if r.View != nil && (kind != AgentCommandContainerControl || r.Status != AgentCommandSucceeded || !ValidText(r.View.Text) || !ValidData(r.View.Data) || r.View.Size < 0 || r.View.Size > MaxTransfer || r.View.Ready < 0 || r.View.Ready > 8 || (r.View.Replicas != nil && !r.View.Replicas.Valid()) || (r.View.Scale != nil && !r.View.Scale.Valid()) || len(r.View.Files)+len(r.View.Directories) > 100 || len(r.View.Mounts) > 8) {
+		return ErrResultInvalid
+	}
 	if !validIdentifier(r.CommandID) || !kind.Valid() {
 		return ErrResultInvalid
 	}
@@ -358,28 +487,28 @@ func (r AgentCommandResult) ValidateShape(kind AgentCommandKind) error {
 		}
 		switch kind {
 		case AgentCommandRuntimeProbe:
-			if r.RuntimeProbe == nil || r.Inventory != nil || r.Ingress != nil ||
+			if r.RuntimeProbe == nil || r.Inventory != nil || r.Ingress != nil || r.Diagnostic != nil ||
 				!r.RuntimeProbe.Status.Valid() {
 				return ErrResultInvalid
 			}
-		case AgentCommandDeploymentPrepare,
+		case AgentCommandContainerControl, AgentCommandDeploymentPrepare,
 			AgentCommandDeploymentStage,
 			AgentCommandDeploymentActivate,
 			AgentCommandDeploymentRetire,
 			AgentCommandDeploymentCancel,
 			AgentCommandRuntimeRemove,
 			AgentCommandCutoverRelease:
-			if r.RuntimeProbe != nil || r.Inventory != nil || r.Ingress != nil {
+			if r.RuntimeProbe != nil || r.Inventory != nil || r.Ingress != nil || r.Diagnostic != nil {
 				return ErrResultInvalid
 			}
 		case AgentCommandInventoryPrepare:
-			if r.RuntimeProbe != nil || r.Inventory == nil || r.Ingress != nil ||
+			if r.RuntimeProbe != nil || r.Inventory == nil || r.Ingress != nil || r.Diagnostic != nil ||
 				!validInventoryManifest(r.Inventory.Manifest) ||
 				r.Inventory.Chunk != nil || r.Inventory.Events != nil {
 				return ErrResultInvalid
 			}
 		case AgentCommandInventoryChunk:
-			if r.RuntimeProbe != nil || r.Inventory == nil || r.Ingress != nil ||
+			if r.RuntimeProbe != nil || r.Inventory == nil || r.Ingress != nil || r.Diagnostic != nil ||
 				r.Inventory.Manifest != nil || r.Inventory.Chunk == nil ||
 				r.Inventory.Events != nil ||
 				r.Inventory.Chunk.Validate(
@@ -388,11 +517,11 @@ func (r AgentCommandResult) ValidateShape(kind AgentCommandKind) error {
 				return ErrResultInvalid
 			}
 		case AgentCommandInventoryRelease:
-			if r.RuntimeProbe != nil || r.Inventory != nil || r.Ingress != nil {
+			if r.RuntimeProbe != nil || r.Inventory != nil || r.Ingress != nil || r.Diagnostic != nil {
 				return ErrResultInvalid
 			}
 		case AgentCommandInventoryEvents:
-			if r.RuntimeProbe != nil || r.Inventory == nil || r.Ingress != nil ||
+			if r.RuntimeProbe != nil || r.Inventory == nil || r.Ingress != nil || r.Diagnostic != nil ||
 				r.Inventory.Manifest != nil || r.Inventory.Chunk != nil ||
 				r.Inventory.Events == nil || r.Inventory.Events.Validate() != nil {
 				return ErrResultInvalid
@@ -400,8 +529,13 @@ func (r AgentCommandResult) ValidateShape(kind AgentCommandKind) error {
 		case AgentCommandIngressPrepare,
 			AgentCommandIngressCommit,
 			AgentCommandIngressAbort:
-			if r.RuntimeProbe != nil || r.Inventory != nil || r.Ingress == nil ||
+			if r.RuntimeProbe != nil || r.Inventory != nil || r.Ingress == nil || r.Diagnostic != nil ||
 				r.Ingress.HostRevision == 0 || !ingressDigest.MatchString(r.Ingress.ConfigDigest) {
+				return ErrResultInvalid
+			}
+		case AgentCommandDiagnosticRoute:
+			if r.RuntimeProbe != nil || r.Inventory != nil || r.Ingress != nil ||
+				!validRouteDiagnosticResult(r.Diagnostic) {
 				return ErrResultInvalid
 			}
 		default:
@@ -409,7 +543,7 @@ func (r AgentCommandResult) ValidateShape(kind AgentCommandKind) error {
 		}
 	case AgentCommandFailed:
 		if !validErrorCode(r.ErrorCode) || r.RuntimeProbe != nil ||
-			r.Inventory != nil || r.Ingress != nil {
+			r.Inventory != nil || r.Ingress != nil || r.Diagnostic != nil {
 			return ErrResultInvalid
 		}
 	default:
@@ -423,14 +557,10 @@ func (r AgentCommandResult) Equivalent(other AgentCommandResult) bool {
 		r.ErrorCode != other.ErrorCode {
 		return false
 	}
-	switch {
-	case r.RuntimeProbe == nil && other.RuntimeProbe == nil:
-		return reflect.DeepEqual(r.Inventory, other.Inventory) && reflect.DeepEqual(r.Ingress, other.Ingress)
-	case r.RuntimeProbe == nil || other.RuntimeProbe == nil:
-		return false
-	default:
-		return r.RuntimeProbe.Status == other.RuntimeProbe.Status
-	}
+	return reflect.DeepEqual(r.View, other.View) && reflect.DeepEqual(r.RuntimeProbe, other.RuntimeProbe) &&
+		reflect.DeepEqual(r.Inventory, other.Inventory) &&
+		reflect.DeepEqual(r.Ingress, other.Ingress) &&
+		reflect.DeepEqual(r.Diagnostic, other.Diagnostic)
 }
 
 func (k AgentCommandKind) DurableResult() bool {
@@ -441,11 +571,76 @@ func (k AgentCommandKind) DurableResult() bool {
 		AgentCommandInventoryEvents,
 		AgentCommandIngressPrepare,
 		AgentCommandIngressCommit,
-		AgentCommandIngressAbort:
+		AgentCommandIngressAbort,
+		AgentCommandDiagnosticRoute:
 		return false
 	default:
 		return k.Valid()
 	}
+}
+
+func validRouteDiagnosticCommand(command RouteDiagnosticCommand) bool {
+	if !validIdentifier(command.RouteID) || command.Port == 0 || len(command.Hostname) > 253 ||
+		command.Hostname != strings.ToLower(strings.TrimSpace(command.Hostname)) || net.ParseIP(command.Hostname) != nil {
+		return false
+	}
+	labels := strings.Split(command.Hostname, ".")
+	if len(labels) < 2 {
+		return false
+	}
+	for _, label := range labels {
+		if !domainLabelRule.MatchString(label) {
+			return false
+		}
+	}
+	return true
+}
+
+func validRouteDiagnosticResult(result *RouteDiagnosticResult) bool {
+	if result == nil || len(result.ResolvedAddresses) > 8 || len(result.Steps) != 4 {
+		return false
+	}
+	for _, address := range result.ResolvedAddresses {
+		if net.ParseIP(address) == nil {
+			return false
+		}
+	}
+	expected := []string{"dns", "tcp", "tls", "http"}
+	for index, step := range result.Steps {
+		if step.Name != expected[index] || step.DurationMilliseconds < 0 || step.DurationMilliseconds > 30000 {
+			return false
+		}
+		switch step.Status {
+		case DiagnosticStepSucceeded:
+			if step.ErrorCode != "" {
+				return false
+			}
+		case DiagnosticStepFailed:
+			if !validErrorCode(step.ErrorCode) {
+				return false
+			}
+		case DiagnosticStepSkipped:
+			if step.ErrorCode != "" || step.DurationMilliseconds != 0 {
+				return false
+			}
+		default:
+			return false
+		}
+		if step.Name != "http" && step.HTTPStatus != 0 || step.HTTPStatus < 0 || step.HTTPStatus > 599 ||
+			step.Name != "tls" && (step.TLSVersion != "" || !step.CertificateNotAfter.IsZero()) ||
+			step.TLSVersion != "" && step.TLSVersion != "TLS 1.2" && step.TLSVersion != "TLS 1.3" {
+			return false
+		}
+		if step.Name == "http" && step.Status == DiagnosticStepSucceeded &&
+			(step.HTTPStatus < 100 || step.HTTPStatus > 599) {
+			return false
+		}
+		if step.Name == "tls" && step.Status == DiagnosticStepSucceeded &&
+			(step.TLSVersion == "" || step.CertificateNotAfter.IsZero()) {
+			return false
+		}
+	}
+	return true
 }
 
 func validInventoryCommand(
@@ -511,6 +706,9 @@ func validDeploymentCommand(
 	kind AgentCommandKind,
 	command DeploymentCommand,
 ) bool {
+	if !command.Bindings.Empty() && (kind != AgentCommandDeploymentStage || !command.Bindings.Valid() || command.OrganizationID == "" || command.ManagedHostID == "") {
+		return false
+	}
 	if !validIdentifier(command.DeploymentID) ||
 		!validIdentifier(command.WorkerID) ||
 		command.FencingToken == 0 ||
@@ -523,15 +721,19 @@ func validDeploymentCommand(
 	case AgentCommandDeploymentPrepare:
 		return validImageDigest(command.ImageDigest) &&
 			len(command.RegistryAuthorization) <= 16*1024 &&
+			command.OrganizationID == "" &&
 			command.ProjectID == "" &&
 			command.ApplicationID == "" &&
 			command.EnvironmentID == "" &&
 			zeroRuntimeSpec(command.RuntimeSpec) &&
 			len(command.Environment) == 0 && !command.ManagedIngress
 	case AgentCommandDeploymentStage:
-		return validIdentifier(command.ProjectID) &&
+		return validOptionalIdentifier(command.OrganizationID) &&
+			validIdentifier(command.ProjectID) &&
+			validOptionalIdentifier(command.ReleaseID) &&
 			validIdentifier(command.ApplicationID) &&
 			validIdentifier(command.EnvironmentID) &&
+			validOptionalIdentifier(command.ManagedHostID) &&
 			validImageDigest(command.ImageDigest) &&
 			len(command.RegistryAuthorization) == 0 &&
 			validNormalizedRuntimeSpec(command.RuntimeSpec) &&
@@ -543,9 +745,12 @@ func validDeploymentCommand(
 	case AgentCommandDeploymentActivate,
 		AgentCommandDeploymentRetire,
 		AgentCommandDeploymentCancel:
-		return command.ProjectID == "" &&
+		return command.OrganizationID == "" &&
+			command.ProjectID == "" &&
+			command.ReleaseID == "" &&
 			command.ApplicationID == "" &&
 			command.EnvironmentID == "" &&
+			command.ManagedHostID == "" &&
 			command.ImageDigest == "" &&
 			len(command.RegistryAuthorization) == 0 &&
 			zeroRuntimeSpec(command.RuntimeSpec) &&
@@ -730,6 +935,10 @@ func validIdentifier(value string) bool {
 		return false
 	}
 	return true
+}
+
+func validOptionalIdentifier(value string) bool {
+	return value == "" || validIdentifier(value)
 }
 
 func validErrorCode(value string) bool {

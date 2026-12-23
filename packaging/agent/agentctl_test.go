@@ -72,6 +72,10 @@ func TestAgentManagerRejectsTamperingAndVersionReplacement(t *testing.T) {
 	root := t.TempDir()
 	original := createPackage(t, repository, "2.0.0", "original")
 	runManager(t, root, original, true, "install")
+	for _, version := range []string{"2.0.0-01", "2.0.0-rc..1", "02.0.0"} {
+		invalid := createPackage(t, repository, version, "invalid-version")
+		runManager(t, root, invalid, false, "install")
+	}
 
 	tampered := createPackage(t, repository, "2.1.0", "tampered")
 	if err := os.WriteFile(filepath.Join(tampered, "owndock-agent"), []byte("changed"), 0o755); err != nil {
@@ -110,10 +114,11 @@ func TestSystemdUnitKeepsConfigurationReadOnlyAndIdentityWritable(t *testing.T) 
 	unit := string(value)
 	for _, required := range []string{
 		"User=owndock-agent", "Group=owndock-agent", "SupplementaryGroups=docker",
+		"RuntimeDirectory=owndock-agent", "RuntimeDirectoryMode=0770",
 		"NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=yes",
 		"SystemCallArchitectures=native",
 		"CapabilityBoundingSet=", "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6",
-		"ReadWritePaths=/var/lib/owndock-agent",
+		"ReadWritePaths=/var/lib/owndock-agent /run/owndock-agent",
 		"ConditionPathExists=/var/lib/owndock-agent/identity/agent-identity.pem",
 	} {
 		if !strings.Contains(unit, required+"\n") {
@@ -159,7 +164,8 @@ func createPackage(t *testing.T, repository, version, marker string) string {
 	for _, name := range []string{
 		"owndock-agentctl", "owndock-agent.service", "owndock-ingress.service",
 		"owndock-ingress.compose.yaml", "owndock-ingress-bootstrap.json",
-		"owndock-ingress-image.json",
+		"owndock-ingress-image.json", "owndock-collector.compose.yaml",
+		"owndock-collector.yaml",
 	} {
 		value, err := os.ReadFile(filepath.Join(repository, "packaging/agent", name))
 		if err != nil {
@@ -174,6 +180,13 @@ func createPackage(t *testing.T, repository, version, marker string) string {
 		if err := os.WriteFile(filepath.Join(directory, name), value, mode); err != nil {
 			t.Fatal(err)
 		}
+	}
+	imageLock, err := os.ReadFile(filepath.Join(repository, "deploy", "observability-images.lock.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(directory, "observability-images.lock.yaml"), imageLock, 0o644); err != nil {
+		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(directory, "VERSION"), []byte(version+"\n"), 0o644); err != nil {
 		t.Fatal(err)

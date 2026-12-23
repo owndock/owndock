@@ -29,10 +29,87 @@ type ProductAPI struct {
 	protectedBuild            http.Handler
 	protectedSupplyChain      http.Handler
 	protectedApplicationRoute http.Handler
+	protectedMonitoring       http.Handler
+	protectedSLO              http.Handler
+	protectedTraces           http.Handler
+	protectedLogs             http.Handler
+	protectedAlerts           http.Handler
+	protectedServiceOverview  http.Handler
+	protectedDiagnostics      http.Handler
+	protectedInternalRegistry http.Handler
 	protectedTerminal         http.Handler
+	internalRegistry          http.Handler
 	terminal                  http.Handler
 	build                     http.Handler
 	ingress                   http.Handler
+}
+
+func (p *ProductAPI) WithInternalRegistry(registryAPI http.Handler, authenticate func(http.Handler) http.Handler) error {
+	if registryAPI == nil || authenticate == nil {
+		return fmt.Errorf("product internal registry API is required")
+	}
+	p.internalRegistry = registryAPI
+	p.protectedInternalRegistry = authenticate(registryAPI)
+	return nil
+}
+
+func (p *ProductAPI) WithTraces(tracesAPI http.Handler, authenticate func(http.Handler) http.Handler) error {
+	if tracesAPI == nil || authenticate == nil {
+		return fmt.Errorf("product traces API is required")
+	}
+	p.protectedTraces = authenticate(tracesAPI)
+	return nil
+}
+
+func (p *ProductAPI) WithDiagnostics(diagnosticsAPI http.Handler, authenticate func(http.Handler) http.Handler) error {
+	if diagnosticsAPI == nil || authenticate == nil {
+		return fmt.Errorf("product diagnostics API is required")
+	}
+	p.protectedDiagnostics = authenticate(diagnosticsAPI)
+	return nil
+}
+
+func (p *ProductAPI) WithServiceOverview(serviceOverview http.Handler, authenticate func(http.Handler) http.Handler) error {
+	if serviceOverview == nil || authenticate == nil {
+		return fmt.Errorf("product service overview API is required")
+	}
+	p.protectedServiceOverview = authenticate(serviceOverview)
+	return nil
+}
+
+func (p *ProductAPI) WithAlerts(alertsAPI http.Handler, authenticate func(http.Handler) http.Handler) error {
+	if alertsAPI == nil || authenticate == nil {
+		return fmt.Errorf("product alerts API is required")
+	}
+	p.protectedAlerts = authenticate(alertsAPI)
+	return nil
+}
+
+func (p *ProductAPI) WithLogs(logsAPI http.Handler, authenticate func(http.Handler) http.Handler) error {
+	if logsAPI == nil || authenticate == nil {
+		return fmt.Errorf("product logs API is required")
+	}
+	p.protectedLogs = authenticate(logsAPI)
+	return nil
+}
+
+func (p *ProductAPI) WithMonitoring(
+	monitoringAPI http.Handler,
+	authenticate func(http.Handler) http.Handler,
+) error {
+	if monitoringAPI == nil || authenticate == nil {
+		return fmt.Errorf("product monitoring API is required")
+	}
+	p.protectedMonitoring = authenticate(monitoringAPI)
+	return nil
+}
+
+func (p *ProductAPI) WithSLO(sloAPI http.Handler, authenticate func(http.Handler) http.Handler) error {
+	if sloAPI == nil || authenticate == nil {
+		return fmt.Errorf("product SLO API is required")
+	}
+	p.protectedSLO = authenticate(sloAPI)
+	return nil
 }
 
 func (p *ProductAPI) WithApplicationRoutes(
@@ -158,17 +235,25 @@ func (p *ProductAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (p *ProductAPI) route(w http.ResponseWriter, r *http.Request) {
 	switch {
+	case p.internalRegistry != nil && r.URL.Path == apiV1+"/registry/events":
+		p.internalRegistry.ServeHTTP(w, r)
+	case p.internalRegistry != nil && r.URL.Path == apiV1+"/registry/token":
+		p.internalRegistry.ServeHTTP(w, r)
 	case p.build != nil && isExternalBuildHookPath(r.URL.Path):
 		p.build.ServeHTTP(w, r)
 	case p.build != nil && isExternalBuildTriggerPath(r.URL.Path):
 		p.build.ServeHTTP(w, r)
 	case strings.HasPrefix(r.URL.Path, apiV1+"/auth/"):
 		p.identity.ServeHTTP(w, r)
+	case r.URL.Path == apiV1+"/organization-settings" || r.URL.Path == apiV1+"/ops-center":
+		p.identity.ServeHTTP(w, r)
 	case p.agentEnrollment != nil &&
 		r.URL.Path == apiV1+"/agent/enrollments:exchange":
 		p.agentEnrollment.ServeHTTP(w, r)
 	case p.protectedInventory != nil && isRuntimeInventoryPath(r.URL.Path):
 		p.protectedInventory.ServeHTTP(w, r)
+	case p.protectedInternalRegistry != nil && isInternalRegistryPath(r.URL.Path):
+		p.protectedInternalRegistry.ServeHTTP(w, r)
 	case p.terminal != nil && isTerminalConnectPath(r.URL.Path):
 		p.terminal.ServeHTTP(w, r)
 	case p.protectedTerminal != nil && isTerminalPath(r.URL.Path):
@@ -177,6 +262,22 @@ func (p *ProductAPI) route(w http.ResponseWriter, r *http.Request) {
 		p.protectedSupplyChain.ServeHTTP(w, r)
 	case p.protectedApplicationRoute != nil && isApplicationRoutePath(r.URL.Path):
 		p.protectedApplicationRoute.ServeHTTP(w, r)
+	case p.protectedMonitoring != nil && r.URL.Path == apiV1+"/monitoring/query":
+		p.protectedMonitoring.ServeHTTP(w, r)
+	case p.protectedSLO != nil && isSLOPath(r.URL.Path):
+		p.protectedSLO.ServeHTTP(w, r)
+	case p.protectedTraces != nil && (r.URL.Path == apiV1+"/traces" || strings.HasPrefix(r.URL.Path, apiV1+"/traces/")):
+		p.protectedTraces.ServeHTTP(w, r)
+	case p.protectedLogs != nil && (r.URL.Path == apiV1+"/logs" || r.URL.Path == apiV1+"/logs/stream" ||
+		r.URL.Path == apiV1+"/logs/advanced-analysis" ||
+		strings.HasPrefix(r.URL.Path, apiV1+"/log-exports")):
+		p.protectedLogs.ServeHTTP(w, r)
+	case p.protectedAlerts != nil && isAlertPath(r.URL.Path):
+		p.protectedAlerts.ServeHTTP(w, r)
+	case p.protectedServiceOverview != nil && isServiceOverviewPath(r.URL.Path):
+		p.protectedServiceOverview.ServeHTTP(w, r)
+	case p.protectedDiagnostics != nil && isDiagnosticPath(r.URL.Path):
+		p.protectedDiagnostics.ServeHTTP(w, r)
 	case p.protectedBuild != nil && isProjectBuildPath(r.URL.Path):
 		p.protectedBuild.ServeHTTP(w, r)
 	case p.protectedDeployment != nil && isProjectDeploymentPath(r.URL.Path):
@@ -185,8 +286,11 @@ func (p *ProductAPI) route(w http.ResponseWriter, r *http.Request) {
 		(r.URL.Path == apiV1+"/managed-hosts" ||
 			strings.HasPrefix(r.URL.Path, apiV1+"/managed-hosts/")):
 		p.protectedManagedHost.ServeHTTP(w, r)
-	case r.URL.Path == apiV1+"/projects",
+	case r.URL.Path == apiV1+"/overview",
+		r.URL.Path == apiV1+"/search",
+		r.URL.Path == apiV1+"/projects",
 		r.URL.Path == apiV1+"/audit-events",
+		strings.HasPrefix(r.URL.Path, apiV1+"/audit-events/"),
 		r.URL.Path == apiV1+"/templates",
 		strings.HasPrefix(r.URL.Path, apiV1+"/templates/"),
 		strings.HasPrefix(r.URL.Path, apiV1+"/projects/"):
@@ -194,6 +298,50 @@ func (p *ProductAPI) route(w http.ResponseWriter, r *http.Request) {
 	default:
 		httpx.ErrorRequest(w, r, http.StatusNotFound, "not_found")
 	}
+}
+
+func isInternalRegistryPath(path string) bool {
+	segments := strings.Split(strings.Trim(path, "/"), "/")
+	return (len(segments) == 5 || len(segments) == 6 &&
+		(segments[5] == "credentials" || segments[5] == "images" || segments[5] == "cleanup" || segments[5] == "cleanup-schedule") ||
+		len(segments) == 7 && segments[5] == "images" && strings.HasSuffix(segments[6], ":import")) &&
+		segments[0] == "api" && segments[1] == "v1" && segments[2] == "projects" &&
+		segments[3] != "" && segments[4] == "internal-registry"
+}
+
+func isSLOPath(path string) bool {
+	segments := strings.Split(strings.Trim(path, "/"), "/")
+	return (len(segments) == 5 || len(segments) == 6 || len(segments) == 7 && segments[6] == "status") &&
+		segments[0] == "api" && segments[1] == "v1" && segments[2] == "projects" &&
+		segments[3] != "" && segments[4] == "slos" && (len(segments) == 5 || segments[5] != "")
+}
+
+func isDiagnosticPath(path string) bool {
+	segments := strings.Split(strings.Trim(path, "/"), "/")
+	return (len(segments) == 5 || len(segments) == 6) && segments[0] == "api" &&
+		segments[1] == "v1" && segments[2] == "projects" && segments[3] != "" &&
+		segments[4] == "diagnostic-jobs" && (len(segments) == 5 || segments[5] != "")
+}
+
+func isAlertPath(path string) bool {
+	segments := strings.Split(strings.Trim(path, "/"), "/")
+	if len(segments) == 3 && segments[0] == "api" && segments[1] == "v1" && segments[2] == "alerts" {
+		return true
+	}
+	if (len(segments) == 4 || (len(segments) == 5 && segments[4] == "deliveries")) &&
+		segments[0] == "api" && segments[1] == "v1" && segments[2] == "alerts" && segments[3] != "" {
+		return true
+	}
+	return (len(segments) == 5 || len(segments) == 6) && segments[0] == "api" && segments[1] == "v1" &&
+		segments[2] == "projects" && segments[3] != "" &&
+		(segments[4] == "alert-rules" || segments[4] == "alert-channels" || segments[4] == "alert-maintenance-windows") &&
+		(len(segments) == 5 || segments[5] != "")
+}
+
+func isServiceOverviewPath(path string) bool {
+	segments := strings.Split(strings.Trim(path, "/"), "/")
+	return len(segments) == 6 && segments[0] == "api" && segments[1] == "v1" &&
+		segments[2] == "projects" && segments[3] != "" && segments[4] == "services" && segments[5] != ""
 }
 
 func isApplicationRoutePath(path string) bool {
@@ -330,7 +478,7 @@ func NewHTTPServer(
 			httpx.Recovery(logger),
 			metrics.Instrument,
 		),
-		kratoshttp.NotFoundHandler(errorHandler(http.StatusNotFound, "not_found")),
+		kratoshttp.NotFoundHandler(webFallback(errorHandler(http.StatusNotFound, "not_found"))),
 		kratoshttp.MethodNotAllowedHandler(errorHandler(http.StatusMethodNotAllowed, "method_not_allowed")),
 	)
 
@@ -340,10 +488,27 @@ func NewHTTPServer(
 	srv.HandleFunc(apiV1+"/meta/version", metaService.Version)
 	if productAPI != nil {
 		srv.HandlePrefix(apiV1+"/auth/", productAPI)
+		srv.Handle(apiV1+"/organization-settings", productAPI)
+		srv.Handle(apiV1+"/ops-center", productAPI)
 		srv.Handle(apiV1+"/agent/enrollments:exchange", productAPI)
+		srv.Handle(apiV1+"/overview", productAPI)
+		srv.Handle(apiV1+"/search", productAPI)
+		srv.Handle(apiV1+"/monitoring/query", productAPI)
+		srv.Handle(apiV1+"/traces", productAPI)
+		srv.HandlePrefix(apiV1+"/traces/", productAPI)
+		srv.Handle(apiV1+"/logs", productAPI)
+		srv.Handle(apiV1+"/logs/stream", productAPI)
+		srv.Handle(apiV1+"/logs/advanced-analysis", productAPI)
+		srv.Handle(apiV1+"/log-exports", productAPI)
+		srv.HandlePrefix(apiV1+"/log-exports/", productAPI)
+		srv.Handle(apiV1+"/alerts", productAPI)
+		srv.HandlePrefix(apiV1+"/alerts/", productAPI)
 		srv.Handle(apiV1+"/projects", productAPI)
 		srv.HandlePrefix(apiV1+"/projects/", productAPI)
+		srv.Handle(apiV1+"/registry/token", productAPI)
+		srv.Handle(apiV1+"/registry/events", productAPI)
 		srv.Handle(apiV1+"/audit-events", productAPI)
+		srv.HandlePrefix(apiV1+"/audit-events/", productAPI)
 		srv.Handle(apiV1+"/templates", productAPI)
 		srv.HandlePrefix(apiV1+"/templates/", productAPI)
 		srv.HandlePrefix(apiV1+"/build-triggers/", productAPI)

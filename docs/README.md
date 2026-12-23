@@ -8,6 +8,8 @@
 
 ## 从哪里开始
 
+[本地运维验收范围](local-ops-validation.md)涵盖生产审批、远程容器控制、标签清理、群告警和安装升级。
+
 | 读者 | 推荐入口 |
 | --- | --- |
 | 产品、设计、官网内容 | [产品定义](product.md) |
@@ -16,6 +18,7 @@
 | 第一次从 Git 部署 | [从 Git 到开发环境：完整用户旅程](git-to-deploy-quickstart.md) |
 | 构建配方 | [Build Configuration 使用说明](build-configurations.md) |
 | Registry 公开/私有连接 | [Registry 连接、匿名访问与 Basic 认证](registry-connections.md) |
+| 安装内置 OCI Registry | [OwnDock Internal Registry](internal-registry.md) |
 | 手动构建 | [手动触发 Build](builds.md) |
 | OwnDock/外部 CI 镜像与 Release | [Artifact 来源、外部登记与 Release 交接](artifacts.md) |
 | 镜像 SBOM、签名与来源证据 | [Artifact Evidence：镜像证据索引](artifact-evidence.md) |
@@ -26,6 +29,10 @@
 | 开发环境持续交付 | [自动部署规则](automatic-deployments.md) |
 | Build Worker 运维与安全 | [Build Worker 运行与安全边界](build-worker.md) |
 | Worker 指标、Trace 与告警 | [Worker 可观测性与告警](worker-observability.md) |
+| 产品监控、集中日志与 Trace 技术栈 | [产品可观测性技术栈](product-observability-stack.md) |
+| Loki/Tempo 生产 S3 存储、迁移与恢复 | [可观测性对象存储](observability-object-storage.md) |
+| 可观测性容量、故障与对象存储恢复验收 | [可观测性生产验收证据](observability-acceptance.md) |
+| 正式发布的跨组件证据归档 | [生产证据封包](production-evidence.md) |
 | Git-to-Deploy 安全验收 | [构建攻击、故障与秘密门禁](build-security-acceptance.md) |
 | 构建日志与排障 | [Build 日志与排障](build-logs.md) |
 | Git 平台自动触发 | [Build Trigger Token](build-triggers.md) |
@@ -36,6 +43,7 @@
 | 社区版发布维护者 | [发布候选自动门禁与外部验收边界](release-readiness.md) |
 | 前端和 API 客户端 | [API 契约说明](../api/README.md)、[OpenAPI](../api/openapi.yaml) 与 [Agent Control v1](../api/agent-control.md) |
 | Web 前端跨域与 Token 安全 | [浏览器接入 API：Origin、Token 与安全响应头](browser-api-security.md) |
+| API 客户端错误处理 | [Browser API 错误码目录](api-errors.md) |
 | 中英文界面、官网与开发文档 | [多语言与本地化](localization.md) |
 | 本地账号与团队接入 | [本地用户邀请](users-and-invitations.md) |
 | Project 成员、角色与即时撤权 | [Project 成员与权限](project-members.md) |

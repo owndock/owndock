@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/owndock/owndock/internal/shared/agentprotocol"
+	"github.com/owndock/owndock/internal/shared/evidencefile"
 )
 
 const (
@@ -158,7 +159,7 @@ func runServer(arguments []string) error {
 	}
 	defer func() { _ = listener.Close() }()
 	endpoint := "https://" + listener.Addr().String() + exchangePath
-	if err := writeFile(readyFile, []byte(endpoint+"\n"), 0o600); err != nil {
+	if err := writeFile(readyFile, []byte(endpoint+"\n")); err != nil {
 		return err
 	}
 	completed := make(chan error, 1)
@@ -243,7 +244,12 @@ func (handler *enrollmentHandler) handle(writer http.ResponseWriter, request *ht
 	}
 	defer clearBytes(canonical)
 	if handler.expectedRequestFile != "" {
-		expected, readErr := os.ReadFile(handler.expectedRequestFile)
+		expected, readErr := evidencefile.ReadRegular(
+			handler.expectedRequestFile,
+			"expected enrollment request",
+			true,
+			maximumBody,
+		)
 		if readErr != nil {
 			return readErr
 		}
@@ -252,7 +258,7 @@ func (handler *enrollmentHandler) handle(writer http.ResponseWriter, request *ht
 			return errors.New("retried enrollment request did not reuse the exact CSR and metadata")
 		}
 	}
-	if err := writeFile(handler.requestFile, canonical, 0o600); err != nil {
+	if err := writeFile(handler.requestFile, canonical); err != nil {
 		return err
 	}
 	if handler.mode == "drop" {
@@ -332,13 +338,13 @@ func generateMaterials(paths materialPaths, now time.Time) error {
 		pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: serverKeyDER})...,
 	)
 	defer clearBytes(serverBundle)
-	if err := writeFile(paths.caCertificate, caPEM, 0o600); err != nil {
+	if err := writeFile(paths.caCertificate, caPEM); err != nil {
 		return err
 	}
-	if err := writeFile(paths.caKey, caKeyPEM, 0o600); err != nil {
+	if err := writeFile(paths.caKey, caKeyPEM); err != nil {
 		return err
 	}
-	return writeFile(paths.serverBundle, serverBundle, 0o600)
+	return writeFile(paths.serverBundle, serverBundle)
 }
 
 func loadMaterials(paths materialPaths) (tls.Certificate, *x509.Certificate, ed25519.PrivateKey, []byte, error) {
@@ -469,29 +475,14 @@ func cleanAbsolute(value string) (string, error) {
 }
 
 func readRegular(path string, forbiddenMode os.FileMode) ([]byte, error) {
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 ||
-		info.Mode().Perm()&forbiddenMode != 0 || info.Size() > maximumBody {
-		return nil, errors.New("fixture input must be a private regular file")
+	if forbiddenMode != 0o077 {
+		return nil, errors.New("fixture input permission policy is invalid")
 	}
-	return os.ReadFile(path)
+	return evidencefile.ReadRegular(path, "fixture input", true, maximumBody)
 }
 
-func writeFile(path string, value []byte, mode os.FileMode) error {
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
-	if err != nil {
-		return err
-	}
-	if _, err = file.Write(value); err == nil {
-		err = file.Sync()
-	}
-	if closeErr := file.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		_ = os.Remove(path)
-	}
-	return err
+func writeFile(path string, value []byte) error {
+	return evidencefile.WritePrivate(path, value)
 }
 
 func clearBytes(value []byte) {

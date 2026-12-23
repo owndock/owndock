@@ -3,6 +3,7 @@ package data
 import (
 	"context"
 	"strings"
+	"time"
 
 	"github.com/owndock/owndock/internal/modules/controlplane/biz"
 	"github.com/owndock/owndock/internal/shared/runtimespec"
@@ -18,7 +19,7 @@ type BuiltInTemplateCatalog struct {
 func NewBuiltInTemplateCatalog() *BuiltInTemplateCatalog {
 	return &BuiltInTemplateCatalog{items: []biz.Template{
 		{
-			ID: "http-service", Version: 1,
+			ID: "http-service", Version: 1, BuiltIn: true,
 			Name: biz.LocalizedText{
 				English: "HTTP service", SimplifiedChinese: "HTTP 服务",
 			},
@@ -34,7 +35,7 @@ func NewBuiltInTemplateCatalog() *BuiltInTemplateCatalog {
 			},
 		},
 		{
-			ID: "background-worker", Version: 1,
+			ID: "background-worker", Version: 1, BuiltIn: true,
 			Name: biz.LocalizedText{
 				English: "Background worker", SimplifiedChinese: "后台任务",
 			},
@@ -51,7 +52,7 @@ func NewBuiltInTemplateCatalog() *BuiltInTemplateCatalog {
 }
 
 func (c *BuiltInTemplateCatalog) ListTemplates(
-	context.Context,
+	context.Context, string,
 ) ([]biz.Template, error) {
 	items := make([]biz.Template, 0, len(c.items))
 	for _, item := range c.items {
@@ -65,7 +66,7 @@ func (c *BuiltInTemplateCatalog) ListTemplates(
 }
 
 func (c *BuiltInTemplateCatalog) GetTemplate(
-	_ context.Context,
+	_ context.Context, _ string,
 	id string,
 ) (biz.Template, error) {
 	id = strings.TrimSpace(id)
@@ -75,6 +76,18 @@ func (c *BuiltInTemplateCatalog) GetTemplate(
 		}
 	}
 	return biz.Template{}, biz.ErrNotFound
+}
+
+func (c *BuiltInTemplateCatalog) CreateTemplate(
+	context.Context, string, biz.Template, string, time.Time,
+) (biz.Template, error) {
+	return biz.Template{}, biz.ErrTemplateConflict
+}
+
+func (c *BuiltInTemplateCatalog) UpdateTemplate(
+	context.Context, string, biz.Template, uint64, string, time.Time,
+) (biz.Template, error) {
+	return biz.Template{}, biz.ErrTemplateConflict
 }
 
 func cloneTemplate(item biz.Template) biz.Template {

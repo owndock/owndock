@@ -39,6 +39,9 @@ var (
 	ErrResourceRetirementPending          = errors.New("resource retirement is pending")
 	ErrNotFound                           = errors.New("resource was not found")
 	ErrInvalidTemplate                    = errors.New("template is invalid")
+	ErrTemplateConflict                   = errors.New("template already exists or has changed")
+	ErrAuditExportTooLarge                = errors.New("audit export exceeds the bounded record limit")
+	ErrInvalidSearch                      = errors.New("resource search is invalid")
 )
 
 type Project struct {
@@ -47,6 +50,39 @@ type Project struct {
 	Name           string
 	CreatedBy      string
 	CreatedAt      time.Time
+}
+
+type SearchResourceType string
+
+const (
+	SearchResourceProject       SearchResourceType = "project"
+	SearchResourceApplication   SearchResourceType = "application"
+	SearchResourceEnvironment   SearchResourceType = "environment"
+	SearchResourceRuntimeTarget SearchResourceType = "runtime_target"
+)
+
+func (t SearchResourceType) Valid() bool {
+	return t == SearchResourceProject || t == SearchResourceApplication ||
+		t == SearchResourceEnvironment || t == SearchResourceRuntimeTarget
+}
+
+type SearchResource struct {
+	Type        SearchResourceType
+	ID          string
+	Name        string
+	ProjectID   string
+	ProjectName string
+	Status      string
+}
+
+type SearchRepository interface {
+	SearchProjectResources(
+		context.Context,
+		[]string,
+		string,
+		[]SearchResourceType,
+		int64,
+	) ([]SearchResource, error)
 }
 
 // ProjectMember grants a local Organization user access to one Project. Owner
@@ -120,6 +156,7 @@ type TemplatePreset struct {
 type Template struct {
 	ID          string
 	Version     uint64
+	BuiltIn     bool
 	Name        LocalizedText
 	Description LocalizedText
 	Preset      TemplatePreset
@@ -136,8 +173,10 @@ type ApplicationTemplateSnapshot struct {
 }
 
 type TemplateCatalog interface {
-	ListTemplates(context.Context) ([]Template, error)
-	GetTemplate(context.Context, string) (Template, error)
+	ListTemplates(context.Context, string) ([]Template, error)
+	GetTemplate(context.Context, string, string) (Template, error)
+	CreateTemplate(context.Context, string, Template, string, time.Time) (Template, error)
+	UpdateTemplate(context.Context, string, Template, uint64, string, time.Time) (Template, error)
 }
 
 type Release struct {
@@ -402,12 +441,6 @@ func NewProject(id, organizationID, name, createdBy string, now time.Time) (Proj
 		ID: id, OrganizationID: organizationID, Name: name,
 		CreatedBy: createdBy, CreatedAt: now.UTC(),
 	}, nil
-}
-
-func NewApplication(id, projectID, name, createdBy string, now time.Time) (Application, error) {
-	return NewApplicationFromTemplate(
-		id, projectID, name, createdBy, now, nil,
-	)
 }
 
 func NewApplicationFromTemplate(

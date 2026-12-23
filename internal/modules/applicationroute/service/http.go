@@ -123,7 +123,7 @@ func (s *HTTP) collection(w http.ResponseWriter, r *http.Request, principal secu
 		httpx.JSON(w, http.StatusOK, map[string]any{"items": responses})
 	case http.MethodPost:
 		var request routeRequest
-		if !decodeRequest(w, r, &request) {
+		if !httpx.DecodeRequest(w, r, &request) {
 			return
 		}
 		if request.ExpectedVersion != 0 {
@@ -151,7 +151,7 @@ func (s *HTTP) item(w http.ResponseWriter, r *http.Request, principal security.P
 		httpx.JSON(w, http.StatusOK, responseFromDomain(item))
 	case http.MethodPatch:
 		var request routeRequest
-		if !decodeRequest(w, r, &request) {
+		if !httpx.DecodeRequest(w, r, &request) {
 			return
 		}
 		item, err := s.useCase.Update(r.Context(), principal, projectID, routeID,
@@ -176,17 +176,6 @@ func (s *HTTP) item(w http.ResponseWriter, r *http.Request, principal security.P
 	default:
 		httpx.ErrorRequest(w, r, http.StatusMethodNotAllowed, "method_not_allowed")
 	}
-}
-
-func decodeRequest(w http.ResponseWriter, r *http.Request, target any) bool {
-	if err := httpx.DecodeJSON(w, r, target); errors.Is(err, httpx.ErrUnsupportedMediaType) {
-		httpx.ErrorRequest(w, r, http.StatusUnsupportedMediaType, "unsupported_media_type")
-		return false
-	} else if err != nil {
-		httpx.ErrorRequest(w, r, http.StatusBadRequest, "invalid_json")
-		return false
-	}
-	return true
 }
 
 func writeError(w http.ResponseWriter, r *http.Request, err error) bool {

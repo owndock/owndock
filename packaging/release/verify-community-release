@@ -6,12 +6,43 @@ fail() {
     exit 1
 }
 
+valid_bare_version() {
+    printf '%s\n' "$1" | awk '
+    function number(value) { return value ~ /^(0|[1-9][0-9]*)$/ }
+    function identifiers(value, reject_zero, parts, count, i) {
+        if (value == "") return 0
+        count = split(value, parts, /\./)
+        for (i = 1; i <= count; i++) {
+            if (parts[i] == "" || parts[i] !~ /^[0-9A-Za-z-]+$/) return 0
+            if (reject_zero && parts[i] ~ /^[0-9]+$/ && length(parts[i]) > 1 && substr(parts[i], 1, 1) == "0") return 0
+        }
+        return 1
+    }
+    {
+        if (NR != 1 || length($0) > 64) exit 1
+        value = $0
+        plus = index(value, "+")
+        if (plus) {
+            if (index(substr(value, plus + 1), "+") || !identifiers(substr(value, plus + 1), 0)) exit 1
+            value = substr(value, 1, plus - 1)
+        }
+        dash = index(value, "-")
+        if (dash) {
+            if (!identifiers(substr(value, dash + 1), 1)) exit 1
+            value = substr(value, 1, dash - 1)
+        }
+        count = split(value, core, /\./)
+        if (count != 3 || !number(core[1]) || !number(core[2]) || !number(core[3])) exit 1
+        valid = 1
+    }
+    END { if (NR != 1 || !valid) exit 1 }
+    ' >/dev/null
+}
+
 [ "$#" -eq 2 ] || fail "usage: verify-community-release VERSION ARTIFACT_DIRECTORY"
 version=$1
 directory=$2
-printf '%s\n' "$version" |
-    grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$' ||
-    fail "version must be SemVer without a v prefix"
+valid_bare_version "$version" || fail "version must be SemVer without a v prefix"
 [ -d "$directory" ] && [ ! -L "$directory" ] || fail "artifact directory is unsafe"
 
 archive="owndock-community_${version}.tar.gz"
@@ -23,6 +54,13 @@ CONTAINER_IMAGES.txt
 CONTAINER_IMAGES.sigstore.json
 COMMUNITY_COMPATIBILITY_amd64.txt
 COMMUNITY_COMPATIBILITY_arm64.txt
+generate-container-manifest
+generate-community-package
+generate-production-attachment-manifest
+generate-production-evidence
+generate-production-report
+generate-release-checksums
+verify-production-evidence
 verify-community-release
 "
 for name in $required_files; do
@@ -53,6 +91,13 @@ BEGIN {
     allowed["CONTAINER_IMAGES.txt"] = 1
     allowed["COMMUNITY_COMPATIBILITY_amd64.txt"] = 1
     allowed["COMMUNITY_COMPATIBILITY_arm64.txt"] = 1
+    allowed["generate-container-manifest"] = 1
+    allowed["generate-community-package"] = 1
+    allowed["generate-production-attachment-manifest"] = 1
+    allowed["generate-production-evidence"] = 1
+    allowed["generate-production-report"] = 1
+    allowed["generate-release-checksums"] = 1
+    allowed["verify-production-evidence"] = 1
     allowed["verify-community-release"] = 1
 }
 {
@@ -60,7 +105,7 @@ BEGIN {
         !($2 in allowed) || seen[$2]++) exit 1
 }
 END {
-    if (NR != 5) exit 1
+    if (NR != 12) exit 1
     for (name in allowed) if (!seen[name]) exit 1
 }
 ' "$directory/COMMUNITY_SHA256SUMS" ||
@@ -137,6 +182,10 @@ for architecture in amd64 arm64; do
         }
     }
     ' "$report" || fail "$architecture compatibility report is invalid"
+    previous_version=$(awk -F= '$1 == "previous_version" { print substr($0, index($0, "=") + 1) }' "$report")
+    if [ -n "$previous_version" ]; then
+        valid_bare_version "$previous_version" || fail "$architecture compatibility report previous version is invalid"
+    fi
 done
 
 printf '%s\n' "OwnDock community release v${version} verified"

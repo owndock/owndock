@@ -49,18 +49,46 @@ func (s *MongoStore) Record(ctx context.Context, event sharedaudit.Event) error 
 	return nil
 }
 
-func (s *MongoStore) List(ctx context.Context, organizationID, projectID string, limit int64) ([]sharedaudit.Event, error) {
-	if limit <= 0 || limit > 100 {
-		limit = 100
+func (s *MongoStore) List(ctx context.Context, organizationID string, query sharedaudit.Filter) ([]sharedaudit.Event, error) {
+	if query.Limit <= 0 || query.Limit > 1001 {
+		query.Limit = 101
 	}
 	filter := bson.D{{Key: "organization_id", Value: organizationID}}
-	if projectID != "" {
-		filter = append(filter, bson.E{Key: "project_id", Value: projectID})
+	for _, item := range []struct {
+		key   string
+		value string
+	}{
+		{key: "project_id", value: query.ProjectID},
+		{key: "actor_id", value: query.ActorID},
+		{key: "action", value: query.Action},
+		{key: "resource_type", value: query.ResourceType},
+		{key: "resource_id", value: query.ResourceID},
+		{key: "request_id", value: query.RequestID},
+	} {
+		if item.value != "" {
+			filter = append(filter, bson.E{Key: item.key, Value: item.value})
+		}
+	}
+	if query.From != nil || query.To != nil {
+		rangeFilter := bson.D{}
+		if query.From != nil {
+			rangeFilter = append(rangeFilter, bson.E{Key: "$gte", Value: query.From.UTC()})
+		}
+		if query.To != nil {
+			rangeFilter = append(rangeFilter, bson.E{Key: "$lt", Value: query.To.UTC()})
+		}
+		filter = append(filter, bson.E{Key: "created_at", Value: rangeFilter})
+	}
+	if query.Before != nil {
+		filter = append(filter, bson.E{Key: "$or", Value: bson.A{
+			bson.D{{Key: "created_at", Value: bson.D{{Key: "$lt", Value: query.Before.CreatedAt.UTC()}}}},
+			bson.D{{Key: "created_at", Value: query.Before.CreatedAt.UTC()}, {Key: "_id", Value: bson.D{{Key: "$lt", Value: query.Before.ID}}}},
+		}})
 	}
 	cursor, err := s.collection.Find(
 		ctx,
 		filter,
-		options.Find().SetSort(bson.D{{Key: "created_at", Value: -1}, {Key: "_id", Value: -1}}).SetLimit(limit),
+		options.Find().SetSort(bson.D{{Key: "created_at", Value: -1}, {Key: "_id", Value: -1}}).SetLimit(query.Limit),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("find audit events: %w", err)

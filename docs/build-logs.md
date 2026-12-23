@@ -49,8 +49,9 @@ sequenceDiagram
 }
 ```
 
-- `stage` 是 `system`、`checkout`、`build`、`push` 或 `release`；
-- `complete=true` 表示 Build 已进入终态，正常情况下不会再追加日志；
+- `stage` 可取 `system`、`checkout`、`check`、`build`、`push` 或 `release`。
+- 查询时添加 `check=test` 可只读 test 检查的输出和重试记录。切换检查项时清空游标。
+- `complete=true` 表示构建已结束且当前查询已读完。整页填满时继续用返回的游标读取，最后一页可能为空。
 - `truncated=true` 表示达到容量上限，后面的输出已被丢弃，已有内容仍可读取；
 - `expires_at` 是近似清理时间。MongoDB TTL 异步执行，因此不能把它理解为精确到秒的删除承诺。
 

@@ -5,6 +5,18 @@ server:
     shutdown_timeout: 15s
     cors_allowed_origins: []
 
+observability:
+  traces:
+    enabled: false
+    endpoint: http://tempo:3200
+    query_timeout: 10s
+    retention: 720h
+  logs:
+    enabled: false
+    endpoint: http://loki:3100
+    query_timeout: 10s
+    retention: 720h
+
 product:
   enabled: true
   vulnerability_rescan_enabled: false

@@ -3,6 +3,8 @@ package service
 import (
 	"encoding/base64"
 	"errors"
+	"github.com/owndock/owndock/internal/shared/rollout"
+	"github.com/owndock/owndock/internal/shared/runtimeidentity"
 	"io"
 	"mime"
 	"net/http"
@@ -86,6 +88,8 @@ func (s *HTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.revokeBuildHook(w, r, principal, projectID, segments[5], segments[7], strings.TrimSuffix(segments[9], ":revoke"))
 	case len(segments) == 5 && segments[4] == "builds":
 		s.builds(w, r, principal, projectID)
+	case len(segments) == 6 && segments[4] == "builds" && strings.HasSuffix(segments[5], ":approve"):
+		s.approveBuild(w, r, principal, projectID, strings.TrimSuffix(segments[5], ":approve"))
 	case len(segments) == 6 && segments[4] == "builds" && strings.HasSuffix(segments[5], ":cancel"):
 		s.cancelBuild(w, r, principal, projectID, strings.TrimSuffix(segments[5], ":cancel"))
 	case len(segments) == 6 && segments[4] == "builds" && strings.HasSuffix(segments[5], ":retry"):
@@ -113,7 +117,7 @@ func (s *HTTP) buildLogs(w http.ResponseWriter, r *http.Request, principal secur
 	}
 	values := r.URL.Query()
 	for name, entries := range values {
-		if (name != "cursor" && name != "limit") || len(entries) != 1 {
+		if (name != "cursor" && name != "limit" && name != "check") || len(entries) != 1 {
 			httpx.ErrorRequest(w, r, http.StatusBadRequest, "invalid_build_log_query")
 			return
 		}
@@ -132,7 +136,7 @@ func (s *HTTP) buildLogs(w http.ResponseWriter, r *http.Request, principal secur
 		}
 	}
 	page, err := s.useCase.ReadBuildLogs(r.Context(), principal, projectID, buildID,
-		biz.BuildLogQuery{AfterSequence: after, Limit: limit})
+		biz.BuildLogQuery{Check: values.Get("check"), AfterSequence: after, Limit: limit})
 	if writeError(w, r, err) {
 		return
 	}
@@ -154,7 +158,7 @@ func (s *HTTP) artifacts(w http.ResponseWriter, r *http.Request, principal secur
 		httpx.JSON(w, http.StatusOK, map[string]any{"items": responses})
 	case http.MethodPost:
 		var request registerExternalArtifactRequest
-		if !decodeRequest(w, r, &request) {
+		if !httpx.DecodeRequest(w, r, &request) {
 			return
 		}
 		item, err := s.useCase.RegisterExternalArtifact(r.Context(), principal, projectID,
@@ -191,7 +195,7 @@ func (s *HTTP) createArtifactRelease(w http.ResponseWriter, r *http.Request, pri
 		return
 	}
 	var request createArtifactReleaseRequest
-	if !decodeRequest(w, r, &request) {
+	if !httpx.DecodeRequest(w, r, &request) {
 		return
 	}
 	item, err := s.useCase.CreateReleaseFromArtifact(
@@ -202,6 +206,18 @@ func (s *HTTP) createArtifactRelease(w http.ResponseWriter, r *http.Request, pri
 		return
 	}
 	httpx.JSON(w, http.StatusCreated, artifactResponseFromDomain(item))
+}
+
+func (s *HTTP) approveBuild(w http.ResponseWriter, r *http.Request, principal security.Principal, projectID, buildID string) {
+	if r.Method != http.MethodPost {
+		httpx.ErrorRequest(w, r, http.StatusMethodNotAllowed, "method_not_allowed")
+		return
+	}
+	item, err := s.useCase.ApproveBuild(r.Context(), principal, projectID, buildID, httpx.RequestIDFromContext(r.Context()))
+	if writeError(w, r, err) {
+		return
+	}
+	httpx.JSON(w, http.StatusAccepted, buildResponseFromDomain(item))
 }
 
 func (s *HTTP) cancelBuild(w http.ResponseWriter, r *http.Request, principal security.Principal, projectID, buildID string) {
@@ -222,7 +238,7 @@ func (s *HTTP) retryBuild(w http.ResponseWriter, r *http.Request, principal secu
 		return
 	}
 	var request retryBuildRequest
-	if !decodeRequest(w, r, &request) {
+	if !httpx.DecodeRequest(w, r, &request) {
 		return
 	}
 	item, err := s.useCase.RetryBuild(r.Context(), principal, projectID, buildID, request.IdempotencyKey, httpx.RequestIDFromContext(r.Context()))
@@ -293,7 +309,7 @@ func (s *HTTP) buildHooks(w http.ResponseWriter, r *http.Request, principal secu
 		httpx.JSON(w, http.StatusOK, map[string]any{"items": responses})
 	case http.MethodPost:
 		var request createBuildHookRequest
-		if !decodeRequest(w, r, &request) {
+		if !httpx.DecodeRequest(w, r, &request) {
 			return
 		}
 		item, err := s.useCase.CreateBuildHook(r.Context(), principal, projectID, applicationID, configurationID,
@@ -332,7 +348,7 @@ func (s *HTTP) externalBuildTrigger(w http.ResponseWriter, r *http.Request, trig
 		return
 	}
 	var request externalBuildTriggerRequest
-	if !decodeRequest(w, r, &request) {
+	if !httpx.DecodeRequest(w, r, &request) {
 		return
 	}
 	item, err := s.useCase.TriggerExternalBuild(r.Context(), triggerID, strings.TrimSpace(parts[1]),
@@ -359,7 +375,7 @@ func (s *HTTP) buildTriggers(w http.ResponseWriter, r *http.Request, principal s
 		httpx.JSON(w, http.StatusOK, map[string]any{"items": responses})
 	case http.MethodPost:
 		var request createBuildTriggerRequest
-		if !decodeRequest(w, r, &request) {
+		if !httpx.DecodeRequest(w, r, &request) {
 			return
 		}
 		credential, err := s.useCase.CreateBuildTrigger(r.Context(), principal, projectID, applicationID,
@@ -410,7 +426,7 @@ func (s *HTTP) builds(
 		httpx.JSON(w, http.StatusOK, map[string]any{"items": responses})
 	case http.MethodPost:
 		var request triggerManualBuildRequest
-		if !decodeRequest(w, r, &request) {
+		if !httpx.DecodeRequest(w, r, &request) {
 			return
 		}
 		item, err := s.useCase.TriggerManualBuild(
@@ -466,7 +482,7 @@ func (s *HTTP) buildConfigurations(
 		httpx.JSON(w, http.StatusOK, map[string]any{"items": responses})
 	case http.MethodPost:
 		var request createBuildConfigurationRequest
-		if !decodeRequest(w, r, &request) {
+		if !httpx.DecodeRequest(w, r, &request) {
 			return
 		}
 		item, err := s.useCase.CreateBuildConfigurationWithDeliverySpec(
@@ -477,7 +493,7 @@ func (s *HTTP) buildConfigurations(
 			request.TargetPlatform, request.Resources.domain(),
 			request.TimeoutSeconds, request.MaxConcurrency,
 			request.autoCreateRelease(), request.ReleaseRuntimeSpec.domain(),
-			automaticDeploymentPayloadsDomain(request.AutomaticDeployments),
+			automaticDeploymentPayloadsDomain(request.AutomaticDeployments), *request.Pipeline.domain(),
 			httpx.RequestIDFromContext(r.Context()),
 		)
 		if writeError(w, r, err) {
@@ -503,10 +519,14 @@ func (s *HTTP) buildConfiguration(
 		if writeError(w, r, err) {
 			return
 		}
-		httpx.JSON(w, http.StatusOK, buildConfigurationResponseFromDomain(item))
+		response := buildConfigurationResponseFromDomain(item)
+		for _, v := range item.History {
+			response.History = append(response.History, buildConfigurationResponseFromDomain(v))
+		}
+		httpx.JSON(w, http.StatusOK, response)
 	case http.MethodPatch:
 		var request patchBuildConfigurationRequest
-		if !decodeRequest(w, r, &request) {
+		if !httpx.DecodeRequest(w, r, &request) {
 			return
 		}
 		item, err := s.useCase.UpdateBuildConfiguration(
@@ -568,7 +588,7 @@ func (s *HTTP) credentials(
 			SecretRef            string             `json:"secret_ref"`
 			PublicKeyFingerprint string             `json:"public_key_fingerprint"`
 		}
-		if !decodeRequest(w, r, &request) {
+		if !httpx.DecodeRequest(w, r, &request) {
 			return
 		}
 		item, err := s.useCase.CreateCredential(
@@ -610,7 +630,7 @@ func (s *HTTP) sources(
 			CredentialID          string `json:"credential_id"`
 			SSHHostKeyFingerprint string `json:"ssh_host_key_fingerprint"`
 		}
-		if !decodeRequest(w, r, &request) {
+		if !httpx.DecodeRequest(w, r, &request) {
 			return
 		}
 		item, err := s.useCase.CreateSource(
@@ -643,17 +663,6 @@ func (s *HTTP) source(
 		return
 	}
 	httpx.JSON(w, http.StatusOK, sourceResponseFromDomain(item))
-}
-
-func decodeRequest(w http.ResponseWriter, r *http.Request, target any) bool {
-	if err := httpx.DecodeJSON(w, r, target); errors.Is(err, httpx.ErrUnsupportedMediaType) {
-		httpx.ErrorRequest(w, r, http.StatusUnsupportedMediaType, "unsupported_media_type")
-		return false
-	} else if err != nil {
-		httpx.ErrorRequest(w, r, http.StatusBadRequest, "invalid_json")
-		return false
-	}
-	return true
 }
 
 func writeError(w http.ResponseWriter, r *http.Request, err error) bool {
@@ -931,6 +940,7 @@ type buildConfigurationSnapshotResponse struct {
 	ConfigurationID      string                       `json:"configuration_id"`
 	ConfigurationVersion uint64                       `json:"configuration_version"`
 	SourceRepositoryID   string                       `json:"source_repository_id"`
+	Pipeline             pipelinePayload              `json:"pipeline"`
 	DockerfilePath       string                       `json:"dockerfile_path"`
 	ContextPath          string                       `json:"context_path"`
 	AllowedRefs          []string                     `json:"allowed_refs"`
@@ -1016,6 +1026,7 @@ type buildResponse struct {
 	Status               biz.BuildStatus                    `json:"status"`
 	FailureCategory      biz.BuildFailureCategory           `json:"failure_category,omitempty"`
 	Version              uint64                             `json:"version"`
+	ApprovedBy           string                             `json:"approved_by,omitempty"`
 	TriggeredBy          string                             `json:"triggered_by"`
 	SourceBuildID        string                             `json:"source_build_id,omitempty"`
 	ArtifactID           string                             `json:"artifact_id,omitempty"`
@@ -1037,6 +1048,7 @@ func buildResponseFromDomain(item biz.Build) buildResponse {
 			ConfigurationID:      item.Configuration.ConfigurationID,
 			ConfigurationVersion: item.Configuration.ConfigurationVersion,
 			SourceRepositoryID:   item.Configuration.SourceRepositoryID,
+			Pipeline:             pipelineResponse(item.Configuration.Pipeline.Clone()),
 			DockerfilePath:       item.Configuration.DockerfilePath,
 			ContextPath:          item.Configuration.ContextPath,
 			AllowedRefs:          append([]string(nil), item.Configuration.AllowedRefs...),
@@ -1056,7 +1068,7 @@ func buildResponseFromDomain(item biz.Build) buildResponse {
 		},
 		TriggerSource: item.TriggerSource, TriggerID: item.TriggerID, IdempotencyKey: item.IdempotencyKey,
 		Status: item.Status, FailureCategory: item.FailureCategory, Version: item.Version,
-		TriggeredBy: item.TriggeredBy, SourceBuildID: item.SourceBuildID, ArtifactID: item.ArtifactID,
+		ApprovedBy: item.ApprovedBy, TriggeredBy: item.TriggeredBy, SourceBuildID: item.SourceBuildID, ArtifactID: item.ArtifactID,
 		CreatedAt: item.CreatedAt, UpdatedAt: item.UpdatedAt,
 	}
 	if !item.StartedAt.IsZero() {
@@ -1127,13 +1139,16 @@ type buildResourcesRequest struct {
 }
 
 type automaticDeploymentPayload struct {
-	EnvironmentID   string `json:"environment_id"`
-	RuntimeTargetID string `json:"runtime_target_id"`
+	Bindings        runtimeidentity.Bindings `json:"bindings,omitzero"`
+	EnvironmentID   string                   `json:"environment_id"`
+	RuntimeTargetID string                   `json:"runtime_target_id"`
+	Strategy        string                   `json:"strategy,omitempty"`
+	Rollout         rollout.Policy           `json:"rollout,omitzero"`
 }
 
 func (p automaticDeploymentPayload) domain() biz.AutomaticDeploymentRule {
 	return biz.AutomaticDeploymentRule{
-		EnvironmentID: p.EnvironmentID, RuntimeTargetID: p.RuntimeTargetID,
+		EnvironmentID: p.EnvironmentID, RuntimeTargetID: p.RuntimeTargetID, Strategy: p.Strategy, Rollout: p.Rollout, Bindings: p.Bindings.Clone(),
 	}
 }
 
@@ -1149,7 +1164,7 @@ func automaticDeploymentPayloadsFromDomain(values []biz.AutomaticDeploymentRule)
 	result := make([]automaticDeploymentPayload, len(values))
 	for index, value := range values {
 		result[index] = automaticDeploymentPayload{
-			EnvironmentID: value.EnvironmentID, RuntimeTargetID: value.RuntimeTargetID,
+			EnvironmentID: value.EnvironmentID, RuntimeTargetID: value.RuntimeTargetID, Strategy: value.Strategy, Rollout: value.Rollout, Bindings: value.Bindings.Clone(),
 		}
 	}
 	return result
@@ -1164,6 +1179,7 @@ func (r buildResourcesRequest) domain() biz.BuildResources {
 type createBuildConfigurationRequest struct {
 	Name                 string                       `json:"name"`
 	SourceRepositoryID   string                       `json:"source_repository_id"`
+	Pipeline             pipelinePayload              `json:"pipeline"`
 	DockerfilePath       string                       `json:"dockerfile_path"`
 	ContextPath          string                       `json:"context_path"`
 	AllowedRefs          []string                     `json:"allowed_refs"`
@@ -1185,10 +1201,18 @@ func (r createBuildConfigurationRequest) autoCreateRelease() bool {
 	return *r.AutoCreateRelease
 }
 
+type schedulePayload struct {
+	Ref     string `json:"ref"`
+	Minutes int    `json:"minutes"`
+	Cron    string `json:"cron,omitempty"`
+}
 type patchBuildConfigurationRequest struct {
+	Schedule             *schedulePayload              `json:"schedule"`
+	RestoreVersion       uint64                        `json:"restore_version"`
 	ExpectedVersion      uint64                        `json:"expected_version"`
 	Name                 *string                       `json:"name"`
 	SourceRepositoryID   *string                       `json:"source_repository_id"`
+	Pipeline             *pipelinePayload              `json:"pipeline"`
 	DockerfilePath       *string                       `json:"dockerfile_path"`
 	ContextPath          *string                       `json:"context_path"`
 	AllowedRefs          *[]string                     `json:"allowed_refs"`
@@ -1204,8 +1228,9 @@ type patchBuildConfigurationRequest struct {
 }
 
 func (r patchBuildConfigurationRequest) domain() biz.BuildConfigurationPatch {
-	patch := biz.BuildConfigurationPatch{
+	patch := biz.BuildConfigurationPatch{Schedule: (*biz.Schedule)(r.Schedule), RestoreVersion: r.RestoreVersion,
 		Name: r.Name, SourceRepositoryID: r.SourceRepositoryID,
+		Pipeline:       r.Pipeline.domain(),
 		DockerfilePath: r.DockerfilePath, ContextPath: r.ContextPath,
 		AllowedRefs: r.AllowedRefs, RegistryCredentialID: r.RegistryCredentialID,
 		ImageRepository: r.ImageRepository, TargetPlatform: r.TargetPlatform,
@@ -1234,11 +1259,15 @@ type buildResourcesResponse struct {
 }
 
 type buildConfigurationResponse struct {
+	Schedule             schedulePayload              `json:"schedule,omitzero"`
+	NextBuild            time.Time                    `json:"next_build,omitzero"`
+	History              []buildConfigurationResponse `json:"history,omitempty"`
 	ID                   string                       `json:"id"`
 	ProjectID            string                       `json:"project_id"`
 	ApplicationID        string                       `json:"application_id"`
 	Name                 string                       `json:"name"`
 	SourceRepositoryID   string                       `json:"source_repository_id"`
+	Pipeline             pipelinePayload              `json:"pipeline"`
 	DockerfilePath       string                       `json:"dockerfile_path"`
 	ContextPath          string                       `json:"context_path"`
 	AllowedRefs          []string                     `json:"allowed_refs"`
@@ -1259,9 +1288,10 @@ type buildConfigurationResponse struct {
 }
 
 func buildConfigurationResponseFromDomain(item biz.BuildConfiguration) buildConfigurationResponse {
-	return buildConfigurationResponse{
+	return buildConfigurationResponse{Schedule: schedulePayload(item.Schedule), NextBuild: item.NextBuild,
 		ID: item.ID, ProjectID: item.ProjectID, ApplicationID: item.ApplicationID,
 		Name: item.Name, SourceRepositoryID: item.SourceRepositoryID,
+		Pipeline:       pipelineResponse(item.Pipeline.Clone()),
 		DockerfilePath: item.DockerfilePath, ContextPath: item.ContextPath,
 		AllowedRefs:          append([]string(nil), item.AllowedRefs...),
 		RegistryCredentialID: item.RegistryCredentialID,
@@ -1332,4 +1362,46 @@ func sourceResponseFromDomain(item biz.SourceRepository) sourceResponse {
 		response.LastProbedAt = &lastProbedAt
 	}
 	return response
+}
+
+type pipelinePayload struct {
+	Limit    int                    `json:"limit,omitempty"`
+	Approval bool                   `json:"approval,omitempty"`
+	Rules    map[string]rulePayload `json:"rules,omitempty"`
+	Checks   []string               `json:"checks"`
+	Target   string                 `json:"target"`
+	Args     map[string]string      `json:"args"`
+}
+
+type rulePayload struct {
+	Include  string `json:"include,omitempty"`
+	Exclude  string `json:"exclude,omitempty"`
+	Sources  string `json:"sources,omitempty"`
+	Parallel bool   `json:"parallel,omitempty"`
+	When     string `json:"when,omitempty"`
+	Retries  int    `json:"retries,omitempty"`
+}
+
+func (p *pipelinePayload) domain() *biz.Pipeline {
+	if p == nil {
+		return nil
+	}
+	out := &biz.Pipeline{Limit: p.Limit, Checks: p.Checks, Approval: p.Approval, Args: p.Args, Target: p.Target}
+	if len(p.Rules) > 0 {
+		out.Rules = make(map[string]biz.CheckRule, len(p.Rules))
+		for k, v := range p.Rules {
+			out.Rules[k] = biz.CheckRule(v)
+		}
+	}
+	return out
+}
+func pipelineResponse(p biz.Pipeline) pipelinePayload {
+	out := pipelinePayload{Limit: p.Limit, Checks: p.Checks, Approval: p.Approval, Args: p.Args, Target: p.Target}
+	if len(p.Rules) > 0 {
+		out.Rules = make(map[string]rulePayload, len(p.Rules))
+		for k, v := range p.Rules {
+			out.Rules[k] = rulePayload(v)
+		}
+	}
+	return out
 }

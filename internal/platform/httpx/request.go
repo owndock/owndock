@@ -35,3 +35,15 @@ func DecodeJSON(w http.ResponseWriter, r *http.Request, target any) error {
 	}
 	return nil
 }
+
+// DecodeRequest writes the standard API error and returns false on invalid input.
+func DecodeRequest(w http.ResponseWriter, r *http.Request, target any) bool {
+	if err := DecodeJSON(w, r, target); errors.Is(err, ErrUnsupportedMediaType) {
+		ErrorRequest(w, r, http.StatusUnsupportedMediaType, "unsupported_media_type")
+		return false
+	} else if err != nil {
+		ErrorRequest(w, r, http.StatusBadRequest, "invalid_json")
+		return false
+	}
+	return true
+}

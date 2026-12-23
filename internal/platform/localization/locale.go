@@ -23,12 +23,6 @@ var (
 
 type localeKey struct{}
 
-// Supported returns a copy of the canonical locale identifiers supported by
-// the current product release.
-func Supported() []Locale {
-	return append([]Locale(nil), supportedLocales...)
-}
-
 // Match resolves an HTTP Accept-Language value. Invalid, empty, and
 // unsupported values safely fall back to en-US.
 func Match(value string) Locale {

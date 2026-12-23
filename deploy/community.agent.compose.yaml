@@ -1,0 +1,33 @@
+services:
+  agent-init:
+    image: mongo:8.3.13-noble@sha256:8b4c6e2dc240ee37161808e3fedd0de3f128b38ec7d371a572a83d0bde0983ab
+    network_mode: none
+    entrypoint: ["/bin/sh","-ec"]
+    command:
+      - |
+        umask 077
+        for name in CA_CERT CA_KEY SERVER_CERT SERVER_KEY; do
+          file=OWNDOCK_AGENT_$${name}_PEM
+          cp "/src/$$file" "/pki/$$file.next"
+          chmod 400 "/pki/$$file.next"
+          chown 65532:65532 "/pki/$$file.next"
+          mv "/pki/$$file.next" "/pki/$$file"
+        done
+    volumes: ["${OWNDOCK_AGENT_PKI_DIR}:/src:ro","agent-pki:/pki"]
+  server:
+    depends_on:
+      agent-init: {condition: service_completed_successfully}
+    ports: ["127.0.0.1:8443:8443"]
+    environment: {OWNDOCK_AGENT_PKI_DIR: /pki}
+    volumes: ["agent-pki:/pki:ro"]
+  agent-bootstrap:
+    image: caddy@sha256:6aeddd44c3078b0f9a35206472a11420648a79c184603ef95957d0a20044cb2b
+    restart: unless-stopped
+    networks: [ingress]
+    ports: ["127.0.0.1:9443:8443"]
+    volumes:
+      - ./community.agent.Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${OWNDOCK_AGENT_PKI_DIR}/OWNDOCK_AGENT_SERVER_CERT_PEM:/cert/server.crt:ro
+      - ${OWNDOCK_AGENT_PKI_DIR}/OWNDOCK_AGENT_SERVER_KEY_PEM:/cert/server.key:ro
+volumes:
+  agent-pki:

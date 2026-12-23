@@ -12,6 +12,24 @@ import (
 	"github.com/owndock/owndock/internal/shared/transaction"
 )
 
+func TestUserDisplayNameValidationAndFallback(t *testing.T) {
+	now := time.Unix(100, 0)
+	user, err := NewOwnerWithDisplayName(
+		"user-1", "organization-1", "  王小明  ", "owner@example.com", "hash", now,
+	)
+	if err != nil || user.DisplayName != "王小明" || EffectiveDisplayName(user) != "王小明" {
+		t.Fatalf("named owner = %+v, %v", user, err)
+	}
+	if _, err := NewOwnerWithDisplayName(
+		"user-1", "organization-1", "A", "owner@example.com", "hash", now,
+	); !errors.Is(err, ErrInvalidDisplayName) {
+		t.Fatalf("short display name error = %v", err)
+	}
+	if EffectiveDisplayName(User{Email: "legacy@example.com"}) != "legacy@example.com" {
+		t.Fatal("legacy user did not fall back to email")
+	}
+}
+
 func TestBootstrapLoginAuthenticateAndLogout(t *testing.T) {
 	repository := &fakeRepository{}
 	audits := &fakeAudit{}
@@ -48,6 +66,22 @@ func TestBootstrapLoginAuthenticateAndLogout(t *testing.T) {
 	if principal.UserID != credentials.User.ID || principal.OrganizationID != credentials.Organization.ID {
 		t.Fatalf("principal = %+v", principal)
 	}
+	settings, err := useCase.GetOrganization(context.Background(), principal)
+	if err != nil || settings.Name != "Example Company" || settings.Version != 1 {
+		t.Fatalf("GetOrganization() = %+v, %v", settings, err)
+	}
+	settings, err = useCase.UpdateOrganization(context.Background(), principal, "Platform Team", settings.Version, "request-settings")
+	if err != nil || settings.Name != "Platform Team" || settings.Version != 2 || settings.UpdatedBy != principal.UserID {
+		t.Fatalf("UpdateOrganization() = %+v, %v", settings, err)
+	}
+	if _, err := useCase.UpdateOrganization(context.Background(), principal, "Stale Team", 1, "request-stale"); !errors.Is(err, ErrOrganizationConflict) {
+		t.Fatalf("stale UpdateOrganization() error = %v", err)
+	}
+	viewer := principal
+	viewer.Role = security.RoleViewer
+	if _, err := useCase.UpdateOrganization(context.Background(), viewer, "Denied Team", settings.Version, "request-denied"); !errors.Is(err, security.ErrForbidden) {
+		t.Fatalf("viewer UpdateOrganization() error = %v", err)
+	}
 	if _, err := useCase.Bootstrap(context.Background(), "Other", "other@example.com", "long-enough-password", "request-2"); !errors.Is(err, ErrAlreadyBootstrapped) {
 		t.Fatalf("second Bootstrap() error = %v", err)
 	}
@@ -68,8 +102,8 @@ func TestBootstrapLoginAuthenticateAndLogout(t *testing.T) {
 	if _, err := useCase.Authenticate(context.Background(), login.AccessToken); err == nil {
 		t.Fatal("logged-out token was accepted")
 	}
-	if len(audits.events) != 3 {
-		t.Fatalf("audit event count = %d, want 3", len(audits.events))
+	if len(audits.events) != 4 {
+		t.Fatalf("audit event count = %d, want 4", len(audits.events))
 	}
 }
 
@@ -113,6 +147,35 @@ func TestChangePasswordKeepsCurrentSessionAndRevokesOthers(t *testing.T) {
 		t.Context(), principal, "replacement-password", "replacement-password", "request-3",
 	); !errors.Is(err, ErrPasswordUnchanged) {
 		t.Fatalf("unchanged password error = %v", err)
+	}
+}
+
+func TestUpdateProfilePersistsAndAudits(t *testing.T) {
+	now := time.Unix(100, 0).UTC()
+	repository := &fakeRepository{user: User{
+		ID: "user-1", OrganizationID: "organization-1", Email: "owner@example.com",
+		EmailNormalized: "owner@example.com", DisplayName: "Old Name", Role: security.RoleOwner,
+	}}
+	audits := &fakeAudit{}
+	useCase := NewUseCase(
+		repository, transaction.Passthrough{}, audits, fakePasswords{}, fakeTokens{},
+		func() (string, error) { return "audit-1", nil }, func() time.Time { return now }, time.Hour,
+	)
+	principal := security.Principal{
+		UserID: "user-1", OrganizationID: "organization-1", DisplayName: "Old Name",
+		Role: security.RoleOwner, SessionID: "session-1",
+	}
+	user, err := useCase.UpdateProfile(t.Context(), principal, "  New Name  ", "zh-CN", "request-1")
+	if err != nil || user.DisplayName != "New Name" || user.Locale != "zh-CN" ||
+		repository.user.DisplayName != "New Name" || repository.user.Locale != "zh-CN" {
+		t.Fatalf("UpdateProfile() = %+v, %v", user, err)
+	}
+	if len(audits.events) != 1 || audits.events[0].Action != "identity.profile_update" ||
+		audits.events[0].ResourceID != "user-1" {
+		t.Fatalf("profile audit = %+v", audits.events)
+	}
+	if _, err := useCase.UpdateProfile(t.Context(), principal, "New Name", "fr-FR", "request-2"); !errors.Is(err, ErrInvalidLocale) {
+		t.Fatalf("invalid locale error = %v", err)
 	}
 }
 
@@ -381,12 +444,127 @@ func TestInvitationCanBeRevokedAndExpiredInvitationFailsClosed(t *testing.T) {
 	}
 }
 
+func TestPasswordResetIsOneTimeAndRevokesEverySession(t *testing.T) {
+	now := time.Unix(100, 0).UTC()
+	member := User{ID: "member", OrganizationID: "organization", Email: "member@example.com",
+		EmailNormalized: "member@example.com", PasswordHash: "hash:old-password-long", Role: security.RoleViewer}
+	repository := &fakeRepository{
+		user: member, users: map[string]User{member.EmailNormalized: member},
+		resets: make(map[string]PasswordReset), sessions: map[string]Session{
+			"one": {ID: "session-one", UserID: member.ID, TokenHash: "one", ExpiresAt: now.Add(time.Hour)},
+			"two": {ID: "session-two", UserID: member.ID, TokenHash: "two", ExpiresAt: now.Add(time.Hour)},
+		},
+	}
+	audits := &fakeAudit{}
+	sequence := 0
+	useCase := NewUseCase(repository, transaction.Passthrough{}, audits, fakePasswords{}, fakeTokens{},
+		func() (string, error) { sequence++; return fmt.Sprintf("id-%d", sequence), nil },
+		func() time.Time { return now }, time.Hour).
+		WithAdministrativeSessions(repository).
+		WithPasswordResetPolicy(repository, 30*time.Minute)
+	owner := security.Principal{UserID: "owner", OrganizationID: "organization",
+		SessionID: "owner-session", Role: security.RoleOwner}
+	credential, err := useCase.CreatePasswordReset(t.Context(), owner, member.ID, "create")
+	if err != nil || credential.Token == "" || credential.Reset.TokenHash != "" ||
+		credential.Reset.ExpiresAt != now.Add(30*time.Minute) {
+		t.Fatalf("CreatePasswordReset() = %+v/%v", credential, err)
+	}
+	revoked, err := useCase.CompletePasswordReset(t.Context(), credential.Token,
+		"new-password-long", "complete")
+	if err != nil || revoked != 2 || repository.user.PasswordHash != "hash:new-password-long" ||
+		len(repository.sessions) != 0 {
+		t.Fatalf("CompletePasswordReset() = %d/%v; user=%+v sessions=%+v", revoked, err, repository.user, repository.sessions)
+	}
+	if _, err := useCase.CompletePasswordReset(t.Context(), credential.Token,
+		"another-password-long", "replay"); !errors.Is(err, ErrInvalidPasswordReset) {
+		t.Fatalf("replayed reset error = %v", err)
+	}
+	if len(audits.events) != 2 || audits.events[0].Action != "identity.password_reset_create" ||
+		audits.events[1].Action != "identity.password_reset_complete" {
+		t.Fatalf("password reset audits = %+v", audits.events)
+	}
+}
+
+func TestOperatorPasswordResetOnlyTargetsOwnerAndUsesDistinctAuditActor(t *testing.T) {
+	now := time.Unix(100, 0).UTC()
+	owner := User{ID: "owner", OrganizationID: "organization", Email: "owner@example.com",
+		EmailNormalized: "owner@example.com", PasswordHash: "hash:old-password-long", Role: security.RoleOwner}
+	member := User{ID: "member", OrganizationID: "organization", Email: "member@example.com",
+		EmailNormalized: "member@example.com", PasswordHash: "hash:member-password", Role: security.RoleViewer}
+	repository := &fakeRepository{user: owner, users: map[string]User{
+		owner.EmailNormalized: owner, member.EmailNormalized: member,
+	}, resets: make(map[string]PasswordReset)}
+	audits := &fakeAudit{}
+	sequence := 0
+	useCase := NewUseCase(repository, transaction.Passthrough{}, audits, fakePasswords{}, fakeTokens{},
+		func() (string, error) { sequence++; return fmt.Sprintf("id-%d", sequence), nil },
+		func() time.Time { return now }, time.Hour).
+		WithPasswordResetPolicy(repository, 30*time.Minute)
+
+	credential, err := useCase.CreateOperatorPasswordReset(
+		t.Context(), " OWNER@example.com ", "operator-request",
+	)
+	if err != nil || credential.Token == "" || credential.Reset.UserID != owner.ID ||
+		credential.Reset.CreatedBy != "system:operator-recovery" || credential.Reset.TokenHash != "" {
+		t.Fatalf("CreateOperatorPasswordReset() = %+v/%v", credential, err)
+	}
+	if len(audits.events) != 1 ||
+		audits.events[0].Action != "identity.password_reset_operator_create" ||
+		audits.events[0].ActorID != "system:operator-recovery" ||
+		audits.events[0].ResourceID != owner.ID {
+		t.Fatalf("operator reset audit = %+v", audits.events)
+	}
+	if _, err := useCase.CreateOperatorPasswordReset(
+		t.Context(), member.Email, "member-request",
+	); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("non-owner operator reset error = %v", err)
+	}
+}
+
 type fakeRepository struct {
 	organization Organization
 	user         User
 	users        map[string]User
 	invitations  map[string]Invitation
+	resets       map[string]PasswordReset
 	sessions     map[string]Session
+}
+
+func (r *fakeRepository) CreatePasswordReset(_ context.Context, item PasswordReset) (PasswordReset, error) {
+	if r.resets == nil {
+		r.resets = make(map[string]PasswordReset)
+	}
+	for id, current := range r.resets {
+		if current.UserID == item.UserID && current.Status == PasswordResetStatusActive {
+			current.Status, current.TokenHash = PasswordResetStatusRevoked, ""
+			r.resets[id] = current
+		}
+	}
+	r.resets[item.ID] = item
+	return item, nil
+}
+
+func (r *fakeRepository) FindPasswordResetByTokenHash(_ context.Context, tokenHash string,
+	now time.Time) (PasswordReset, error) {
+	for _, item := range r.resets {
+		if item.TokenHash == tokenHash && item.Status == PasswordResetStatusActive && item.ExpiresAt.After(now) {
+			return item, nil
+		}
+	}
+	return PasswordReset{}, ErrInvalidPasswordReset
+}
+
+func (r *fakeRepository) ConsumePasswordReset(_ context.Context, consumed PasswordReset,
+	expectedVersion uint64, expectedPasswordHash, newPasswordHash string) (int64, error) {
+	current, ok := r.resets[consumed.ID]
+	if !ok || current.Status != PasswordResetStatusActive || current.Version != expectedVersion ||
+		r.user.PasswordHash != expectedPasswordHash {
+		return 0, ErrInvalidPasswordReset
+	}
+	r.resets[consumed.ID] = consumed
+	r.user.PasswordHash = newPasswordHash
+	r.users[r.user.EmailNormalized] = r.user
+	return r.DeleteUserSessions(context.Background(), consumed.UserID)
 }
 
 func (r *fakeRepository) HasUsers(context.Context) (bool, error) {
@@ -398,6 +576,21 @@ func (r *fakeRepository) CreateBootstrap(_ context.Context, organization Organiz
 	r.user = user
 	r.sessions = map[string]Session{session.TokenHash: session}
 	return nil
+}
+
+func (r *fakeRepository) GetOrganization(_ context.Context, organizationID string) (Organization, error) {
+	if r.organization.ID != organizationID {
+		return Organization{}, ErrNotFound
+	}
+	return r.organization, nil
+}
+
+func (r *fakeRepository) UpdateOrganization(_ context.Context, item Organization, expectedVersion uint64) (Organization, error) {
+	if r.organization.ID != item.ID || r.organization.Version != expectedVersion {
+		return Organization{}, ErrOrganizationConflict
+	}
+	r.organization = item
+	return item, nil
 }
 
 func (r *fakeRepository) FindUserByEmail(_ context.Context, email string) (User, error) {
@@ -507,6 +700,9 @@ func (r *fakeRepository) CreateSession(
 	_ time.Time,
 	_ int,
 ) error {
+	if r.user.Disabled {
+		return ErrInvalidCredentials
+	}
 	r.sessions[session.TokenHash] = session
 	return nil
 }
@@ -516,6 +712,31 @@ func (r *fakeRepository) GetUserCredential(
 ) (User, error) {
 	if r.user.ID != userID || r.user.OrganizationID != organizationID {
 		return User{}, ErrNotFound
+	}
+	return r.user, nil
+}
+
+func (r *fakeRepository) GetOIDCUser(_ context.Context, userID string) (User, error) {
+	if r.user.ID == userID {
+		return r.user, nil
+	}
+	for _, user := range r.users {
+		if user.ID == userID {
+			return user, nil
+		}
+	}
+	return User{}, ErrNotFound
+}
+
+func (r *fakeRepository) UpdateUserProfile(
+	_ context.Context, organizationID, userID, displayName, locale string,
+) (User, error) {
+	if r.user.ID != userID || r.user.OrganizationID != organizationID {
+		return User{}, ErrNotFound
+	}
+	r.user.DisplayName = displayName
+	if locale != "" {
+		r.user.Locale = locale
 	}
 	return r.user, nil
 }
@@ -580,6 +801,48 @@ func (r *fakeRepository) DeleteUserSessions(_ context.Context, userID string) (i
 		}
 	}
 	return deleted, nil
+}
+
+func (r *fakeRepository) SetUserDisabled(_ context.Context, organizationID, userID,
+	actorID string, now time.Time, disabled bool) (User, int64, error) {
+	var item User
+	if r.user.ID == userID && r.user.OrganizationID == organizationID {
+		item = r.user
+	} else {
+		for _, candidate := range r.users {
+			if candidate.ID == userID && candidate.OrganizationID == organizationID {
+				item = candidate
+				break
+			}
+		}
+	}
+	if item.ID == "" || item.Role == security.RoleOwner || item.Disabled == disabled {
+		return User{}, 0, ErrUserStatusConflict
+	}
+	item.Disabled = disabled
+	if disabled {
+		item.DisabledBy, item.DisabledAt = actorID, now.UTC()
+	} else {
+		item.DisabledBy, item.DisabledAt = "", time.Time{}
+	}
+	if r.user.ID == item.ID {
+		r.user = item
+	}
+	if r.users == nil {
+		r.users = make(map[string]User)
+	}
+	r.users[item.EmailNormalized] = item
+	if !disabled {
+		return item, 0, nil
+	}
+	for id, reset := range r.resets {
+		if reset.UserID == userID && reset.Status == PasswordResetStatusActive {
+			reset.Status, reset.TokenHash = PasswordResetStatusRevoked, ""
+			r.resets[id] = reset
+		}
+	}
+	revoked, err := r.DeleteUserSessions(context.Background(), userID)
+	return item, revoked, err
 }
 
 func TestAdministrativeSessionGovernance(t *testing.T) {
@@ -653,6 +916,60 @@ func TestAdministrativeSessionGovernance(t *testing.T) {
 		SessionID: "viewer-session", Role: security.RoleViewer}
 	if _, err := useCase.ListUserSessions(t.Context(), viewer, "member"); !errors.Is(err, security.ErrForbidden) {
 		t.Fatalf("viewer ListUserSessions() error = %v", err)
+	}
+}
+
+func TestOwnerCanDisableAndEnableMember(t *testing.T) {
+	now := time.Unix(100, 0).UTC()
+	member := User{ID: "member", OrganizationID: "organization", Email: "member@example.com",
+		EmailNormalized: "member@example.com", PasswordHash: "hash:member-password", Role: security.RoleViewer}
+	repository := &fakeRepository{user: member, users: map[string]User{member.EmailNormalized: member},
+		resets: map[string]PasswordReset{"reset": {ID: "reset", OrganizationID: "organization", UserID: member.ID,
+			TokenHash: "reset-hash", Status: PasswordResetStatusActive, Version: 1,
+			CreatedBy: "owner", CreatedAt: now, ExpiresAt: now.Add(time.Hour)}}, sessions: map[string]Session{
+			"one": {ID: "session-one", UserID: member.ID, TokenHash: "one", ExpiresAt: now.Add(time.Hour)},
+			"two": {ID: "session-two", UserID: member.ID, TokenHash: "two", ExpiresAt: now.Add(time.Hour)},
+		}}
+	audits := &fakeAudit{}
+	sequence := 0
+	useCase := NewUseCase(repository, transaction.Passthrough{}, audits, fakePasswords{}, fakeTokens{},
+		func() (string, error) { sequence++; return fmt.Sprintf("audit-%d", sequence), nil },
+		func() time.Time { return now }, time.Hour).
+		WithLoginProtection(&fakeLoginGuard{allowed: true}, 5, time.Minute).
+		WithSessionPolicy(10).
+		WithAdministrativeSessions(repository).
+		WithPasswordResetPolicy(repository, 30*time.Minute)
+	owner := security.Principal{UserID: "owner", OrganizationID: "organization",
+		SessionID: "owner-session", Role: security.RoleOwner}
+
+	disabled, revoked, err := useCase.DisableUser(t.Context(), owner, member.ID, "disable")
+	if err != nil || !disabled.Disabled || disabled.DisabledBy != owner.UserID ||
+		disabled.DisabledAt != now || revoked != 2 || len(repository.sessions) != 0 {
+		t.Fatalf("DisableUser() = %+v/%d/%v; sessions=%+v", disabled, revoked, err, repository.sessions)
+	}
+	if reset := repository.resets["reset"]; reset.Status != PasswordResetStatusRevoked || reset.TokenHash != "" {
+		t.Fatalf("disabled user reset = %+v", reset)
+	}
+	if _, err := useCase.Login(t.Context(), member.Email, "member-password", "login"); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("disabled member Login() error = %v", err)
+	}
+	if _, err := useCase.CreatePasswordReset(t.Context(), owner, member.ID, "reset"); !errors.Is(err, ErrUserStatusConflict) {
+		t.Fatalf("disabled member password reset error = %v", err)
+	}
+	enabled, err := useCase.EnableUser(t.Context(), owner, member.ID, "enable")
+	if err != nil || enabled.Disabled || enabled.DisabledBy != "" || !enabled.DisabledAt.IsZero() {
+		t.Fatalf("EnableUser() = %+v/%v", enabled, err)
+	}
+	if len(audits.events) != 2 || audits.events[0].Action != "identity.user_disable" ||
+		audits.events[1].Action != "identity.user_enable" {
+		t.Fatalf("user lifecycle audits = %+v", audits.events)
+	}
+	ownerUser := member
+	ownerUser.ID, ownerUser.Role = owner.UserID, security.RoleOwner
+	repository.user = ownerUser
+	repository.users[ownerUser.EmailNormalized] = ownerUser
+	if _, _, err := useCase.DisableUser(t.Context(), owner, owner.UserID, "self"); !errors.Is(err, ErrCannotDisableOwner) {
+		t.Fatalf("owner DisableUser() error = %v", err)
 	}
 }
 

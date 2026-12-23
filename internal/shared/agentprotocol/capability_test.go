@@ -19,6 +19,7 @@ func TestEveryCommandKindHasAnAdvertisedCapability(t *testing.T) {
 		AgentCommandIngressPrepare,
 		AgentCommandIngressCommit,
 		AgentCommandIngressAbort,
+		AgentCommandDiagnosticRoute,
 	}
 	advertised := make(map[string]struct{})
 	for _, capability := range SupportedCapabilities() {

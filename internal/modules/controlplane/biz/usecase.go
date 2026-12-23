@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"sort"
 	"strings"
 	"time"
 
@@ -36,6 +37,7 @@ type ManagedHostLookup interface {
 
 type UseCase struct {
 	projects             ProjectRepository
+	search               SearchRepository
 	members              ProjectMemberRepository
 	applications         ApplicationRepository
 	releases             ReleaseRepository
@@ -96,6 +98,11 @@ func (u *UseCase) WithRuntimeTargetRetirement(
 
 func (u *UseCase) WithProjectMembers(repository ProjectMemberRepository) *UseCase {
 	u.members = repository
+	return u
+}
+
+func (u *UseCase) WithSearch(repository SearchRepository) *UseCase {
+	u.search = repository
 	return u
 }
 
@@ -205,6 +212,96 @@ func (u *UseCase) ListProjects(ctx context.Context, principal security.Principal
 		}
 	}
 	return result, nil
+}
+
+func (u *UseCase) SearchResources(
+	ctx context.Context,
+	principal security.Principal,
+	query string,
+	types []SearchResourceType,
+	limit int,
+) ([]SearchResource, bool, error) {
+	if err := principal.Require(security.PermissionProjectRead); err != nil {
+		return nil, false, err
+	}
+	query = strings.ToLower(strings.TrimSpace(query))
+	if length := len([]rune(query)); length < 2 || length > 80 || limit < 1 || limit > 50 || u.search == nil {
+		return nil, false, ErrInvalidSearch
+	}
+	requested := make(map[SearchResourceType]struct{}, len(types))
+	if len(types) == 0 {
+		types = []SearchResourceType{
+			SearchResourceProject, SearchResourceApplication,
+			SearchResourceEnvironment, SearchResourceRuntimeTarget,
+		}
+	}
+	for _, resourceType := range types {
+		if !resourceType.Valid() {
+			return nil, false, ErrInvalidSearch
+		}
+		requested[resourceType] = struct{}{}
+	}
+	projects, err := u.ListProjects(ctx, principal)
+	if err != nil {
+		return nil, false, err
+	}
+	projectNames := make(map[string]string, len(projects))
+	projectIDs := make([]string, 0, len(projects))
+	items := make([]SearchResource, 0, limit+1)
+	for _, project := range projects {
+		projectNames[project.ID] = project.Name
+		projectIDs = append(projectIDs, project.ID)
+		if _, ok := requested[SearchResourceProject]; ok && strings.Contains(strings.ToLower(project.Name), query) {
+			items = append(items, SearchResource{Type: SearchResourceProject, ID: project.ID, Name: project.Name,
+				ProjectID: project.ID, ProjectName: project.Name})
+		}
+	}
+	resourceTypes := make([]SearchResourceType, 0, len(requested))
+	for resourceType := range requested {
+		if resourceType != SearchResourceProject {
+			resourceTypes = append(resourceTypes, resourceType)
+		}
+	}
+	if len(projectIDs) > 0 && len(resourceTypes) > 0 {
+		resources, searchErr := u.search.SearchProjectResources(
+			ctx, projectIDs, query, resourceTypes, int64(limit+1),
+		)
+		if searchErr != nil {
+			return nil, false, searchErr
+		}
+		for _, item := range resources {
+			projectName, ok := projectNames[item.ProjectID]
+			if !ok {
+				continue
+			}
+			item.ProjectName = projectName
+			items = append(items, item)
+		}
+	}
+	typeOrder := map[SearchResourceType]int{
+		SearchResourceProject: 0, SearchResourceApplication: 1,
+		SearchResourceEnvironment: 2, SearchResourceRuntimeTarget: 3,
+	}
+	sort.SliceStable(items, func(left, right int) bool {
+		leftPrefix := strings.HasPrefix(strings.ToLower(items[left].Name), query)
+		rightPrefix := strings.HasPrefix(strings.ToLower(items[right].Name), query)
+		if leftPrefix != rightPrefix {
+			return leftPrefix
+		}
+		if typeOrder[items[left].Type] != typeOrder[items[right].Type] {
+			return typeOrder[items[left].Type] < typeOrder[items[right].Type]
+		}
+		leftName, rightName := strings.ToLower(items[left].Name), strings.ToLower(items[right].Name)
+		if leftName != rightName {
+			return leftName < rightName
+		}
+		return items[left].ID < items[right].ID
+	})
+	truncated := len(items) > limit
+	if truncated {
+		items = items[:limit]
+	}
+	return items, truncated, nil
 }
 
 func (u *UseCase) ListProjectMembers(
@@ -397,7 +494,7 @@ func (u *UseCase) ListTemplates(
 	if u.templates == nil {
 		return nil, ErrInvalidTemplate
 	}
-	return u.templates.ListTemplates(ctx)
+	return u.templates.ListTemplates(ctx, principal.OrganizationID)
 }
 
 func (u *UseCase) GetTemplate(
@@ -411,7 +508,89 @@ func (u *UseCase) GetTemplate(
 	if u.templates == nil {
 		return Template{}, ErrInvalidTemplate
 	}
-	return u.templates.GetTemplate(ctx, strings.TrimSpace(templateID))
+	return u.templates.GetTemplate(ctx, principal.OrganizationID, strings.TrimSpace(templateID))
+}
+
+func (u *UseCase) CreateTemplate(
+	ctx context.Context, principal security.Principal, item Template, requestID string,
+) (Template, error) {
+	if err := principal.Require(security.PermissionOrganizationManage); err != nil {
+		return Template{}, err
+	}
+	if u.templates == nil {
+		return Template{}, ErrInvalidTemplate
+	}
+	item.Version = 1
+	item.BuiltIn = false
+	item, err := NormalizeTemplate(item)
+	if err != nil {
+		return Template{}, err
+	}
+	if _, err := u.templates.GetTemplate(ctx, principal.OrganizationID, item.ID); err == nil {
+		return Template{}, ErrTemplateConflict
+	} else if !errors.Is(err, ErrNotFound) {
+		return Template{}, err
+	}
+	auditID, err := u.newID()
+	if err != nil {
+		return Template{}, err
+	}
+	now := u.now().UTC()
+	err = u.transaction.WithinTransaction(ctx, func(transactionContext context.Context) error {
+		created, createErr := u.templates.CreateTemplate(
+			transactionContext, principal.OrganizationID, item, principal.UserID, now,
+		)
+		if createErr != nil {
+			return createErr
+		}
+		item = created
+		return u.record(transactionContext, principal, auditID, "template.create", "template", item.ID, "", requestID, now)
+	})
+	return item, err
+}
+
+func (u *UseCase) UpdateTemplate(
+	ctx context.Context, principal security.Principal, templateID string,
+	item Template, expectedVersion uint64, requestID string,
+) (Template, error) {
+	if err := principal.Require(security.PermissionOrganizationManage); err != nil {
+		return Template{}, err
+	}
+	if u.templates == nil || expectedVersion == 0 {
+		return Template{}, ErrInvalidTemplate
+	}
+	templateID = strings.TrimSpace(templateID)
+	current, err := u.templates.GetTemplate(ctx, principal.OrganizationID, templateID)
+	if err != nil {
+		return Template{}, err
+	}
+	if current.BuiltIn || current.Version != expectedVersion {
+		return Template{}, ErrTemplateConflict
+	}
+	item.ID = templateID
+	item.Version = expectedVersion + 1
+	item.BuiltIn = false
+	item, err = NormalizeTemplate(item)
+	if err != nil {
+		return Template{}, err
+	}
+	auditID, err := u.newID()
+	if err != nil {
+		return Template{}, err
+	}
+	now := u.now().UTC()
+	err = u.transaction.WithinTransaction(ctx, func(transactionContext context.Context) error {
+		updated, updateErr := u.templates.UpdateTemplate(
+			transactionContext, principal.OrganizationID, item, expectedVersion,
+			principal.UserID, now,
+		)
+		if updateErr != nil {
+			return updateErr
+		}
+		item = updated
+		return u.record(transactionContext, principal, auditID, "template.update", "template", item.ID, "", requestID, now)
+	})
+	return item, err
 }
 
 func (u *UseCase) CreateApplicationFromTemplate(
@@ -435,7 +614,7 @@ func (u *UseCase) CreateApplicationFromTemplate(
 		if u.templates == nil {
 			return Application{}, ErrInvalidTemplate
 		}
-		template, templateErr := u.templates.GetTemplate(ctx, templateID)
+		template, templateErr := u.templates.GetTemplate(ctx, principal.OrganizationID, templateID)
 		if templateErr != nil {
 			return Application{}, templateErr
 		}
@@ -1070,18 +1249,41 @@ func (u *UseCase) CreateEnvironmentWithVariables(
 func (u *UseCase) ListAuditEvents(
 	ctx context.Context,
 	principal security.Principal,
-	projectID string,
-	limit int64,
+	query sharedaudit.Filter,
 ) ([]sharedaudit.Event, error) {
 	if err := principal.Require(security.PermissionAuditRead); err != nil {
 		return nil, err
 	}
-	if projectID != "" {
-		if err := u.requireProject(ctx, principal, projectID); err != nil {
+	if query.ProjectID != "" {
+		if err := u.requireProject(ctx, principal, query.ProjectID); err != nil {
 			return nil, err
 		}
 	}
-	return u.auditReader.List(ctx, principal.OrganizationID, projectID, limit)
+	return u.auditReader.List(ctx, principal.OrganizationID, query)
+}
+
+func (u *UseCase) ExportAuditEvents(
+	ctx context.Context,
+	principal security.Principal,
+	query sharedaudit.Filter,
+	requestID string,
+) ([]sharedaudit.Event, error) {
+	query.Limit = 1001
+	items, err := u.ListAuditEvents(ctx, principal, query)
+	if err != nil {
+		return nil, err
+	}
+	if len(items) > 1000 {
+		return nil, ErrAuditExportTooLarge
+	}
+	auditID, err := u.newID()
+	if err != nil {
+		return nil, err
+	}
+	if err := u.record(ctx, principal, auditID, "audit.export", "audit_events", principal.OrganizationID, query.ProjectID, requestID, u.now().UTC()); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 func (u *UseCase) requireProject(ctx context.Context, principal security.Principal, projectID string) error {

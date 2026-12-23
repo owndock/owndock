@@ -25,6 +25,12 @@ type ErrorDetail struct {
 }
 
 func ErrorRequestWithDetails(w http.ResponseWriter, r *http.Request, status int, code string, details any) {
+	// The peer has disconnected. Record the cancellation for access logs
+	// without serializing an error that can no longer be delivered.
+	if r.Context().Err() == context.Canceled {
+		w.WriteHeader(499) // Client Closed Request
+		return
+	}
 	requestID := RequestIDFromContext(r.Context())
 	locale, message := localization.APIError(r.Context(), code)
 	w.Header().Set("Content-Language", string(locale))
@@ -42,13 +48,7 @@ func JSON(w http.ResponseWriter, status int, value any) {
 
 // ErrorRequest writes an API error using request-scoped metadata.
 func ErrorRequest(w http.ResponseWriter, r *http.Request, status int, code string) {
-	requestID := RequestIDFromContext(r.Context())
-	locale, message := localization.APIError(r.Context(), code)
-	w.Header().Set("Content-Language", string(locale))
-	w.Header().Add("Vary", "Accept-Language")
-	JSON(w, status, ErrorResponse{Error: ErrorDetail{
-		Code: code, Message: message, RequestID: requestID,
-	}})
+	ErrorRequestWithDetails(w, r, status, code, nil)
 }
 
 func RequestID(newID func() (string, error)) func(http.Handler) http.Handler {

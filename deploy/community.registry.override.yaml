@@ -1,0 +1,9 @@
+services:
+  registry-edge:
+    environment:
+      OWNDOCK_REGISTRY_API_UPSTREAM: server:8000
+
+  server:
+    volumes:
+      - ./community.registry.config.yaml:/etc/owndock/config.yaml:ro
+      - ${OWNDOCK_REGISTRY_SIGNING_DIRECTORY:-./registry/secrets}:/run/owndock-registry:ro

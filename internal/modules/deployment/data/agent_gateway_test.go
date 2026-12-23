@@ -13,6 +13,7 @@ import (
 	"github.com/owndock/owndock/internal/shared/agentprotocol"
 	"github.com/owndock/owndock/internal/shared/runtimeaccess"
 	"github.com/owndock/owndock/internal/shared/runtimespec"
+	"github.com/owndock/owndock/internal/shared/telemetryidentity"
 )
 
 type agentCommandDispatcherStub struct {
@@ -165,8 +166,27 @@ func TestAgentDockerGatewayStagesFencesThenActivates(t *testing.T) {
 	if stage.Deployment == nil ||
 		stage.Deployment.ProjectID != plan.ProjectID ||
 		stage.Deployment.Environment[0] != "MODE=production" ||
+		len(stage.Deployment.Environment) != 2 ||
+		len(stage.Deployment.RuntimeSpec.EnvironmentKeys) != 2 ||
+		stage.Deployment.RuntimeSpec.EnvironmentKeys[1] != telemetryidentity.EnvironmentVariable ||
 		len(stage.Deployment.RegistryAuthorization) != 0 {
 		t.Fatalf("stage = %+v", stage)
+	}
+	proof := strings.TrimPrefix(stage.Deployment.Environment[1], telemetryidentity.EnvironmentVariable+"=")
+	if proof == stage.Deployment.Environment[1] || !telemetryidentity.Verify(
+		[]byte("01234567890123456789012345678901"),
+		telemetryidentity.Identity{
+			OrganizationID: plan.OrganizationID, ProjectID: plan.ProjectID,
+			ApplicationID: plan.ApplicationID, EnvironmentID: plan.EnvironmentID,
+			ReleaseID: plan.ReleaseID, DeploymentID: plan.DeploymentID,
+			RuntimeTargetID: plan.RuntimeTargetID, ManagedHostID: plan.ManagedHostID,
+		},
+		proof,
+	) {
+		t.Fatalf("invalid deployment telemetry proof: %q", proof)
+	}
+	if len(plan.RuntimeSpec.EnvironmentKeys) != 1 {
+		t.Fatal("gateway mutated the durable execution plan")
 	}
 	if activate.Deployment == nil ||
 		activate.Deployment.ProjectID != "" ||
@@ -346,6 +366,7 @@ func TestAgentDockerGatewayMapsCutoverCommandIDFailure(t *testing.T) {
 		func() (string, error) { return "", errors.New("ID unavailable") },
 		time.Now,
 		time.Minute,
+		[]byte("01234567890123456789012345678901"),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -358,6 +379,19 @@ func TestAgentDockerGatewayMapsCutoverCommandIDFailure(t *testing.T) {
 	if !errors.As(err, &executionError) ||
 		executionError.Category != biz.FailureRuntime {
 		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestAgentDockerGatewayRejectsManagedHostIdentityDrift(t *testing.T) {
+	dispatcher := &agentCommandDispatcherStub{}
+	gateway := newAgentGateway(t, dispatcher, &agentFenceStub{})
+	plan := testAgentExecutionPlan(t)
+	plan.ManagedHostID = "host-2"
+	err := gateway.Stage(t.Context(), plan, biz.RuntimeCredential{})
+	var executionError *biz.ExecutionError
+	if !errors.As(err, &executionError) || executionError.Category != biz.FailureConfiguration ||
+		len(dispatcher.commands) != 0 {
+		t.Fatalf("error=%v commands=%d", err, len(dispatcher.commands))
 	}
 }
 
@@ -377,6 +411,7 @@ func newAgentGateway(
 		},
 		time.Now,
 		time.Minute,
+		[]byte("01234567890123456789012345678901"),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -395,7 +430,9 @@ func testAgentExecutionPlan(t *testing.T) biz.ExecutionPlan {
 		WorkerID:        "worker-1",
 		FencingToken:    2,
 		CutoverSequence: 1,
+		OrganizationID:  "organization-1",
 		ProjectID:       "project-1",
+		ReleaseID:       "release-1",
 		ApplicationID:   "application-1",
 		EnvironmentID:   "environment-1",
 		RuntimeTargetID: "target-1",
@@ -411,5 +448,6 @@ func testAgentExecutionPlan(t *testing.T) biz.ExecutionPlan {
 		},
 		Environment:   []string{"MODE=production"},
 		ContainerName: "owndock-runtime",
+		ManagedHostID: "host-1",
 	}
 }

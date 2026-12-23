@@ -3,6 +3,7 @@ package agentprotocol
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"github.com/owndock/owndock/internal/shared/rollout"
 	"net"
 	"regexp"
 	"sort"
@@ -21,6 +22,9 @@ const (
 )
 
 type IngressCommand struct {
+	Stage         int
+	Strategy      string
+	Rollout       rollout.Policy
 	HostRevision  uint64
 	ConfigDigest  string
 	Routes        []IngressRoute
@@ -51,7 +55,7 @@ var (
 )
 
 func validIngressCommand(command IngressCommand) bool {
-	if command.HostRevision == 0 || len(command.Routes) > MaxIngressRoutes ||
+	if !command.ValidStage() || command.HostRevision == 0 || len(command.Routes) > MaxIngressRoutes ||
 		!ingressDigest.MatchString(command.ConfigDigest) {
 		return false
 	}
@@ -82,7 +86,7 @@ func validIngressCommand(command IngressCommand) bool {
 		}
 		previousID = routeID
 	}
-	digest, err := IngressConfigDigest(command.HostRevision, command.Routes)
+	digest, err := command.DesiredDigest()
 	return err == nil && digest == command.ConfigDigest
 }
 

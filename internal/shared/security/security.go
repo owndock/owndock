@@ -47,6 +47,7 @@ const (
 	PermissionRuntimeTargetWrite         Permission = "runtime_target.write"
 	PermissionRegistryRead               Permission = "registry.read"
 	PermissionRegistryWrite              Permission = "registry.write"
+	PermissionInternalRegistryPush       Permission = "internal_registry.push"
 	PermissionEnvironmentRead            Permission = "environment.read"
 	PermissionEnvironmentWrite           Permission = "environment.write"
 	PermissionDeploymentRead             Permission = "deployment.read"
@@ -71,6 +72,18 @@ const (
 	PermissionVulnerabilityWaiverWrite   Permission = "vulnerability_waiver.write"
 	PermissionDeploymentPolicyRead       Permission = "deployment_policy.read"
 	PermissionDeploymentPolicyWrite      Permission = "deployment_policy.write"
+	PermissionMonitoringRead             Permission = "monitoring.read"
+	PermissionSLORead                    Permission = "slo.read"
+	PermissionSLOManage                  Permission = "slo.manage"
+	PermissionTraceRead                  Permission = "trace.read"
+	PermissionLogRead                    Permission = "log.read"
+	PermissionLogExport                  Permission = "log.export"
+	PermissionAlertRead                  Permission = "alert.read"
+	PermissionAlertRuleManage            Permission = "alert_rule.manage"
+	PermissionAlertIncidentManage        Permission = "alert_incident.manage"
+	PermissionAlertNotificationManage    Permission = "alert_notification.manage"
+	PermissionDiagnosticRead             Permission = "diagnostic.read"
+	PermissionDiagnosticRun              Permission = "diagnostic.run"
 	PermissionBuildTrigger               Permission = "build.trigger"
 	PermissionBuildTriggerManage         Permission = "build_trigger.manage"
 	PermissionAutomaticDeploymentManage  Permission = "automatic_deployment.manage"
@@ -86,6 +99,8 @@ type Principal struct {
 	UserID         string
 	OrganizationID string
 	Email          string
+	DisplayName    string
+	Locale         string
 	Role           Role
 	SessionID      string
 }
@@ -116,12 +131,17 @@ func allowed(role Role, permission Permission) bool {
 		PermissionRuntimeInventoryRead, PermissionSourceRepositoryRead,
 		PermissionBuildConfigurationRead, PermissionBuildRead, PermissionArtifactEvidenceRead,
 		PermissionSignatureTrustPolicyRead, PermissionVulnerabilityWaiverRead,
-		PermissionDeploymentPolicyRead:
+		PermissionDeploymentPolicyRead, PermissionMonitoringRead, PermissionSLORead, PermissionTraceRead, PermissionLogRead,
+		PermissionAlertRead:
 		return role == RoleMaintainer || role == RoleDeveloper || role == RoleViewer
+	case PermissionDiagnosticRead:
+		return role == RoleMaintainer || role == RoleDeveloper || role == RoleViewer
+	case PermissionLogExport:
+		return role == RoleMaintainer
 	case PermissionManagedHostRead, PermissionHostInventoryRead:
 		return role == RoleMaintainer
 	case PermissionApplicationWrite, PermissionReleaseCreate, PermissionArtifactCreate,
-		PermissionDeploymentCreate, PermissionDeploymentCancel:
+		PermissionDeploymentCreate, PermissionDeploymentCancel, PermissionInternalRegistryPush:
 		return role == RoleMaintainer || role == RoleDeveloper
 	case PermissionRuntimeTargetWrite, PermissionRegistryWrite, PermissionEnvironmentWrite, PermissionDeploymentRollback, PermissionAuditRead:
 		return role == RoleMaintainer
@@ -135,6 +155,16 @@ func allowed(role Role, permission Permission) bool {
 		return role == RoleMaintainer
 	case PermissionAutomaticDeploymentManage:
 		return role == RoleMaintainer
+	case PermissionAlertRuleManage:
+		return role == RoleMaintainer
+	case PermissionSLOManage:
+		return role == RoleMaintainer
+	case PermissionAlertNotificationManage:
+		return role == RoleMaintainer
+	case PermissionAlertIncidentManage:
+		return role == RoleMaintainer || role == RoleDeveloper
+	case PermissionDiagnosticRun:
+		return role == RoleMaintainer || role == RoleDeveloper
 	case PermissionSignatureTrustPolicyWrite:
 		return role == RoleMaintainer
 	case PermissionVulnerabilityWaiverWrite:

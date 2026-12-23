@@ -100,7 +100,7 @@ sequenceDiagram
 
 Owner 还可以使用 `/api/v1/auth/users/{user_id}/sessions` 查看和紧急撤销同一 Organization 成员的会话；列表同样不含 Token/hash，撤销和管理员审计在同一事务中提交。完整时序见[本地用户邀请与会话治理](users-and-invitations.md)。
 
-已登录用户通过 `PUT /api/v1/auth/password` 提交当前密码和新密码。服务端重新校验当前密码，并在一个 MongoDB 事务中以旧 password hash 作为并发条件写入新 Argon2id hash、递增用户的 Session revision、删除除当前 Session 外的所有 Session，并记录 `identity.password_changed` 审计。当前 Session 保留，避免成功响应丢失时将操作者锁在系统外；其他浏览器和自动化客户端的下一次请求立即失效。登录创建 Session 时也以读取到的 password hash 为条件锁定用户，因此与密码修改并发的旧密码登录不能在轮换提交后补写新 Session。当前版本不提供邮件找回或管理员重置，忘记密码恢复属于需要单独安全设计的后续能力。
+已登录用户通过 `PUT /api/v1/auth/password` 提交当前密码和新密码。服务端重新校验当前密码，并在一个 MongoDB 事务中以旧 password hash 作为并发条件写入新 Argon2id hash、递增用户的 Session revision、删除除当前 Session 外的所有 Session，并记录 `identity.password_changed` 审计。当前 Session 保留，避免成功响应丢失时将操作者锁在系统外；其他浏览器和自动化客户端的下一次请求立即失效。登录创建 Session 时也以读取到的 password hash 为条件锁定用户，因此与密码修改并发的旧密码登录不能在轮换提交后补写新 Session。忘记密码时，Owner 可为同 Organization 用户签发短效一次性重置链接；服务端只保存 Token 哈希，新签发会撤销旧链接。完成重置时原子消费 Token、写入新 Argon2id hash、撤销该用户全部 Session，并分别记录签发与完成审计。当前版本不提供邮件自助找回。
 
 ```mermaid
 sequenceDiagram

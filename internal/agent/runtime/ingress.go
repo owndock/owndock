@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"time"
 
 	"github.com/owndock/owndock/internal/shared/agentprotocol"
 )
@@ -41,20 +42,47 @@ func (e *IngressExecutor) Prepare(ctx context.Context, command agentprotocol.Ing
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	state, err := e.store.Begin(command)
+	if command.RequiresStage() && command.Stage == 0 {
+		return agentprotocol.IngressResult{}, ErrIngressConfiguration
+	}
+	durable := command
+	durable.Stage = 0
+	state, err := e.store.Begin(durable)
 	if err != nil {
 		return agentprotocol.IngressResult{}, err
 	}
-	digest, err := e.gateway.Apply(ctx, command)
-	if err == nil && digest != command.ConfigDigest {
-		err = ErrIngressConfiguration
+	progressive := command.Strategy != "" && state != IngressPrepareCommitted
+	gateway, ok := e.gateway.(progressiveGateway)
+	if progressive {
+		old, exists := e.store.Committed()
+		if !exists || !ok {
+			_ = e.store.Abort(command)
+			return agentprotocol.IngressResult{}, ErrIngressConfiguration
+		}
+		err = gateway.StageTraffic(ctx, old, command)
+		if err == nil && command.Stage > 0 && command.Stage < 100 {
+			return agentprotocol.IngressResult{HostRevision: command.HostRevision, ConfigDigest: command.ConfigDigest}, nil
+		}
 	}
 	if err == nil {
-		err = e.gateway.Probe(ctx, command)
+		var digest string
+		digest, err = e.gateway.Apply(ctx, command)
+		if err == nil && digest != command.ConfigDigest {
+			err = ErrIngressConfiguration
+		}
+	}
+	if err == nil {
+		if progressive {
+			err = gateway.ObserveCandidate(ctx, command)
+		} else {
+			err = e.gateway.Probe(ctx, command)
+		}
 	}
 	if err != nil {
 		if state != IngressPrepareCommitted {
-			if restoreErr := e.restoreCommitted(ctx); restoreErr == nil {
+			restoreCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer cancel()
+			if restoreErr := e.restoreCommitted(restoreCtx); restoreErr == nil {
 				_ = e.store.Abort(command)
 			}
 		}

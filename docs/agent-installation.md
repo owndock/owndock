@@ -41,7 +41,7 @@ sudo ./owndock-agentctl preflight
 
 成功时只输出操作系统版本、CPU、Docker Engine/API 和布尔能力的 JSON，不输出主机名、Socket 内容、身份或凭据路径。不满足精确首发矩阵时安装会在创建账号或写入系统目录前失败；已安装版本的回滚不受预检阻断，以免在环境漂移时失去恢复路径。正式支持与认证状态见[支持与认证矩阵](support-matrix.md)。
 
-构建默认嵌入完整 Git SHA 和该 commit 的稳定时间；打包器固定文件顺序、时间、所有者和权限。相同 commit、版本和目标架构会生成相同 archive；包内还保存 Agent 二进制自己的 SHA-256。外层 checksum 用于发现下载损坏，包内 checksum 在切换版本前再次验证二进制。
+构建默认嵌入完整 Git SHA 和该 commit 的稳定时间；打包器固定文件顺序、时间、所有者和权限。每个输入都经固定描述符有界双读和路径/身份/元数据复核，archive 摘要直接在压缩字节流写入时计算，避免检查后重新按路径打开；输出目录拒绝符号链接并在原子替换后同步。相同 commit、版本和目标架构会生成相同 archive；包内还保存 Agent 二进制自己的 SHA-256。外层 checksum 用于发现下载损坏，包内 checksum 在切换版本前再次验证二进制。
 
 SHA-256 只能验证文件与发布清单一致，不能单独证明发布者身份。正式 Tag 工作流会使用 GitHub OIDC 的 Sigstore keyless 身份签名统一清单，并精确绑定仓库、工作流和版本；客户必须先验签，再信任 checksum。完整步骤见[Agent 正式发布与制品验签](release-security.md)。本地 `make package-agent` 生成的 checksum 不等于正式发布签名。
 
@@ -95,6 +95,41 @@ sudo owndock-agentctl enroll --recover
 
 恢复流程不再读取或重用 token，只验证本地 pending 中的证书链、私钥配对、有效期和固定 SPIFFE Organization/Host/Identity/instance，然后完成落盘。安装器随后通过 Agent 二进制读取并验证新配置，只取不含身份、端点或凭据路径的 `managed_ingress` 布尔状态：原 enrollment 选择了 `--enable-ingress` 时会恢复并启动 Gateway；未选择时则不会因恢复命令缺少原参数而改变授权。最后才启动 Agent。损坏、过期、权限过宽或符号链接形式的 token、pending、identity 或配置都会失败关闭。完整身份模型见[首次安全接入](agent-enrollment.md)。
 
+## 启动主机可观测性 Collector
+
+Agent 运行后会创建 `/run/owndock-agent/telemetry-docker.sock`。版本包同时提供固定 digest 的 Collector Compose 与配置；先创建权限为 `0600` 的非秘密环境文件（ID 仍应按内部标识管理，不要公开）：
+
+```bash
+sudo install -o root -g root -m 0600 /dev/null /etc/owndock/collector.env
+sudoedit /etc/owndock/collector.env
+```
+
+内容必须使用当前 enrollment 的 Organization/Managed Host，并指向 Server 的 Agent mTLS listener：
+
+```dotenv
+OWNDOCK_AGENT_METRICS_ENDPOINT=https://control.example.com:8443/api/v1/agent/metrics
+OWNDOCK_AGENT_TRACES_ENDPOINT=https://control.example.com:8443/api/v1/agent/traces
+OWNDOCK_ORGANIZATION_ID=<enrolled-organization-id>
+OWNDOCK_MANAGED_HOST_ID=<enrolled-managed-host-id>
+```
+
+验证最终 Compose 后启动：
+
+```bash
+sudo docker compose --project-name owndock-collector \
+  --env-file /etc/owndock/collector.env \
+  -f /opt/owndock-agent/current/owndock-collector.compose.yaml \
+  config --quiet
+sudo docker compose --project-name owndock-collector \
+  --env-file /etc/owndock/collector.env \
+  -f /opt/owndock-agent/current/owndock-collector.compose.yaml \
+  up --detach --remove-orphans
+```
+
+Collector 不挂载 Docker Engine Socket，也不挂载宿主 `/var/lib/docker/containers`。它只能通过 Agent 的按租户过滤只读代理获取受管容器的单次资源统计。容器日志由 Agent 直接按 Organization/Managed Host 过滤并复核完整 Runtime Label，进行 64 KiB 单行上限和预存储脱敏后，以 Agent mTLS 身份发送到 `/api/v1/agent/logs`；Collector 不再具有读取同机非受管容器日志的文件权限。
+
+受管入口 Deployment 会在未显式配置时注入 `OTEL_EXPORTER_OTLP_ENDPOINT=http://owndock-collector:4318` 和 `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf`，并始终重建带部署签名的 `OTEL_RESOURCE_ATTRIBUTES`。应用启用 OpenTelemetry HTTP Server Metrics 后，Collector 会把累计 `http.server.request.duration` Histogram 送往同一个 Agent mTLS 指标入口。为保证精确延迟 SLO，Histogram 必须包含 `0.1`、`0.25`、`0.5`、`1`、`2.5`、`5` 秒边界和整数 `http.response.status_code`；Server 仅保留固定 HTTP method 与状态码，丢弃 route、exemplar 和其他高基数属性。没有受管路由时，OwnDock 才用这组应用指标计算可用性和延迟 SLO；存在路由时继续以 Caddy 为准，避免重复计数。
+
 ## 文件布局
 
 | 路径 | 所有者与权限 | 用途 |
@@ -105,7 +140,8 @@ sudo owndock-agentctl enroll --recover
 | `/etc/owndock/agent-ca.pem` | `root:owndock-agent`, `0640` | 只读 Agent CA 信任根 |
 | `/var/lib/owndock-agent/identity/agent-identity.pem` | `owndock-agent`, `0600` | 可由证书轮换原子替换的机器身份 bundle |
 | `/var/lib/owndock-agent/instance-id` | `owndock-agent`, `0600` | 安装实例的稳定随机身份；重试时不重新生成 |
-| `/var/lib/owndock-agent` | `owndock-agent`, `0700` | 命令结果、部署水位、终端撤销记录和轮换状态 |
+| `/var/lib/owndock-agent` | `owndock-agent`, `0700` | 命令结果、部署水位、终端撤销记录、日志游标和轮换状态 |
+| `/run/owndock-agent/telemetry-docker.sock` | `owndock-agent:owndock-agent`, `0660` | Collector 使用的默认拒绝、只读 Docker 遥测代理；不暴露 Engine Socket |
 | `/etc/systemd/system/owndock-agent.service` | root 管理的 symlink | 跟随 `current` 的版本化安全加固服务单元 |
 | `/var/lib/owndock-ingress/data` | `owndock-ingress:owndock-agent`, `0700` | ACME 账号和证书持久状态；不能随普通升级删除 |
 | `/var/lib/owndock-ingress/config` | `owndock-ingress:owndock-agent`, `0700` | Caddy 最后成功 autosave，用于 Gateway 重启 resume |
@@ -133,7 +169,7 @@ sudo ./owndock-agentctl install
 
 安装器不会只相信 `systemctl restart` 的瞬时返回值。每次启动、升级或回滚后都会等待 3 秒稳定观察窗并再次确认 unit 仍为 active；新进程在启动后立即退出时，会恢复旧 `current` 并验证旧版本确实重新运行。如果新旧版本都无法稳定启动，安装器明确失败并保留现场，不会输出误导性的成功结果。
 
-Linux CI 使用真实 systemd 覆盖首次启动、相邻测试版本升级、启动即崩溃版本的自动恢复、显式回滚和状态文件保留；普通离线安装测试和真实 systemd fixture 都会显式保留 `terminal-executions.json`，防止升级或回滚丢失仍需回收的 Docker exec。fixture 还会确认服务进程不是 root、`ProtectSystem=strict` 阻止写 `/etc`，同时 `/var/lib/owndock-agent` 保持可写。独立的真实 enrollment 进程门禁覆盖 HTTPS 响应丢失后的同 CSR 重试、符号链接拒绝后的无 token 本地恢复，以及 token 不落入状态和日志。两项系统门禁都会先拒绝 runner 上任何既有 OwnDock 路径，再只清理本次创建的固定路径；它们仍不替代真实 Agent 与 Server、Docker Engine 和两台客户等价主机的灰度验收。
+Linux CI 使用真实 systemd 覆盖首次启动、相邻测试版本升级、启动即崩溃版本的自动恢复、显式回滚和状态文件保留；普通离线安装测试和真实 systemd fixture 都会显式保留 `terminal-executions.json`，防止升级或回滚丢失仍需回收的 Docker exec。fixture 还会确认服务进程不是 root、`ProtectSystem=strict` 阻止写 `/etc`，同时 `/var/lib/owndock-agent` 保持可写。独立的真实 enrollment 进程门禁覆盖 HTTPS 响应丢失后的同 CSR 重试、符号链接拒绝后的无 token 本地恢复，以及 token 不落入状态和日志；其私有材料和请求证据使用固定描述符稳定读取以及目录句柄绑定、不可覆盖并同步文件/目录的 `0600` 写入。两项系统门禁都会先拒绝 runner 上任何既有 OwnDock 路径，再只清理本次创建的固定路径；它们仍不替代真实 Agent 与 Server、Docker Engine 和两台客户等价主机的灰度验收。
 
 升级不会覆盖 `/etc/owndock/agent.yaml`、CA、identity bundle、结果缓存、部署 cutover 水位、Ingress fence、Caddy autosave/证书数据或终端撤销记录。managed ingress 已运行时，安装器会先用新 release 的固定 Compose/boot config 重启并等待 Unix Socket；失败则恢复旧 `current` 并重启旧 Gateway，随后才重启 Agent。协议兼容仍由 Server 的版本协商失败关闭；该路径还需要客户等价 Linux 主机真实执行后才能关闭验收项。
 
@@ -180,7 +216,7 @@ sudo owndock-agentctl rollback --version 0.1.0
 
 ## systemd 安全边界
 
-Agent unit 使用 `NoNewPrivileges`、只读系统文件、私有临时目录/设备、空 capability set、namespace/kernel/control-group 防护、地址族白名单、进程数与文件描述符上限。唯一声明的可写路径是 `/var/lib/owndock-agent`。
+Agent unit 使用 `NoNewPrivileges`、只读系统文件、私有临时目录/设备、空 capability set、namespace/kernel/control-group 防护、地址族白名单、进程数与文件描述符上限。声明的可写路径只有持久状态 `/var/lib/owndock-agent` 和 systemd 管理的易失运行目录 `/run/owndock-agent`；后者只承载受限遥测 Socket。
 
 Ingress unit 以独立 non-login 账号运行固定 Compose 文件，只写 `/run/owndock-ingress` 和 `/var/lib/owndock-ingress`。Caddy 容器本身为 non-root、只读根、无 Docker Socket，先移除全部 Linux capabilities，再仅加入 `NET_BIND_SERVICE`。这是让带同名文件 capability 的固定上游二进制在 `no-new-privileges` 下可执行所需的最小例外；Caddy 实际仍只监听容器 8080/8443，Docker 仅做精确的宿主 80/443 端口映射。Agent 与 Gateway 共享的只有 Unix Socket group，不共享证书目录。
 

@@ -55,6 +55,9 @@ func TestGitCheckoutHTTPSKeepsSecretOutOfArgumentsAndEnvironment(t *testing.T) {
 			t.Fatal("credential appeared in Git arguments or environment")
 		}
 		if containsArgument(arguments, "fetch") {
+			if !containsArgument(arguments, "--no-auto-maintenance") {
+				t.Error("fetch must not leave detached maintenance jobs in the workspace")
+			}
 			tokenFile := environmentNamed(environment, "OWNDOCK_GIT_TOKEN_FILE")
 			value, err := os.ReadFile(tokenFile)
 			if err != nil || string(value) != "customer-token-do-not-leak" {
@@ -725,4 +728,19 @@ func mustReadTestFile(t *testing.T, path string) []byte {
 		t.Fatal(err)
 	}
 	return value
+}
+
+func TestFetchSampleEnforcesRootAndLimits(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "pack"), []byte("123"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, fetching := range []bool{true, false} {
+		if checkWorkspace(root, 3, 2, fetching) != nil ||
+			checkWorkspace(root, 2, 2, fetching) != biz.ErrCheckoutResourceLimit ||
+			checkWorkspace(root, 3, 1, fetching) != biz.ErrCheckoutResourceLimit ||
+			checkWorkspace(filepath.Join(root, "missing"), 3, 2, fetching) != biz.ErrCheckoutResourceLimit {
+			t.Fatalf("incorrect workspace limits while fetching=%v", fetching)
+		}
+	}
 }

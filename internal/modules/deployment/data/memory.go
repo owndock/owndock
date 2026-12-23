@@ -121,6 +121,9 @@ func (r *MemoryRepository) Create(ctx context.Context, item biz.Deployment) (biz
 		item.Version = 1
 	}
 	scope := item.CutoverScope()
+	if item.ExpectedSequence != 0 && r.cutoverSequences[scope] != item.ExpectedSequence {
+		return biz.Deployment{}, biz.ErrStaleExecution
+	}
 	r.cutoverSequences[scope]++
 	item.CutoverSequence = r.cutoverSequences[scope]
 	r.items = append(r.items, item)

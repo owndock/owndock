@@ -28,6 +28,7 @@ const (
 	defaultCheckoutMaxBytes = int64(5 * 1024 * 1024 * 1024)
 	defaultCheckoutMaxFiles = int64(250000)
 	defaultCheckoutMaxDepth = 64
+	gitVersionProbeTimeout  = 10 * time.Second
 	maximumGitCommandOutput = 64 * 1024
 	maximumGitTreeRecord    = 64 * 1024
 )
@@ -114,7 +115,7 @@ func NewGitCheckoutGateway(resolver RepositorySecretResolver, options GitCheckou
 		return inspectGitTree(ctx, resolved, directory, environment, arguments,
 			maximumBytes, maximumFiles, maximumDepth)
 	}
-	versionContext, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	versionContext, cancel := context.WithTimeout(context.Background(), gitVersionProbeTimeout)
 	defer cancel()
 	output, err := gateway.run(versionContext, "", gateway.baseEnvironment(""), "--version")
 	if err != nil || strings.TrimSpace(string(output)) != "git version "+expected {
@@ -162,7 +163,9 @@ func (g *GitCheckoutGateway) Checkout(ctx context.Context, request biz.CheckoutR
 		}
 	}
 	if err := g.runBounded(ctx, checkoutContext, request.Destination, environment,
-		g.gitArguments("-C", request.Destination, "fetch", "--quiet", "--force", "--no-tags", "--no-recurse-submodules", "--depth=1", "origin", request.Revision.Ref)...); err != nil {
+		// A disposable clone needs no background maintenance. Detached Git
+		// jobs otherwise race the strict workspace check after fetch returns.
+		g.gitArguments("-C", request.Destination, "fetch", "--no-auto-maintenance", "--quiet", "--force", "--no-tags", "--no-recurse-submodules", "--depth=1", "origin", request.Revision.Ref)...); err != nil {
 		return err
 	}
 	resolved, err := g.run(checkoutContext, request.Destination, environment,
@@ -303,7 +306,7 @@ func (g *GitCheckoutGateway) runBounded(parentContext, operationContext context.
 			}
 			return nil
 		case <-ticker.C:
-			if err := enforceWorkspaceLimit(destination, g.maxBytes, g.maxFiles); err != nil {
+			if err := checkWorkspace(destination, g.maxBytes, g.maxFiles, true); err != nil {
 				cancel()
 				<-result
 				return err
@@ -378,21 +381,15 @@ func writeHTTPSCheckoutAuth(directory, username string, token []byte, environmen
 		username = "git"
 	}
 	tokenFile := filepath.Join(directory, "token")
-	askPass := filepath.Join(directory, "askpass")
+
 	if err := os.WriteFile(tokenFile, token, 0o600); err != nil {
 		return nil, biz.ErrCheckoutResourceLimit
 	}
-	const script = `#!/bin/sh
-case "$1" in
-  *Username*) printf '%s\n' "$OWNDOCK_GIT_USERNAME" ;;
-  *) exec /bin/cat "$OWNDOCK_GIT_TOKEN_FILE" ;;
-esac
-`
-	if err := os.WriteFile(askPass, []byte(script), 0o700); err != nil {
-		return nil, biz.ErrCheckoutResourceLimit
-	}
+	// Git invokes its credential helper through the shell. Keep the token
+	// out of argv and preserve noexec on the temporary filesystem.
 	return append(environment,
-		"GIT_ASKPASS="+askPass,
+		"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=credential.helper",
+		`GIT_CONFIG_VALUE_0=!f() { if test "$1" = get; then printf 'username=%s\npassword=' "$OWNDOCK_GIT_USERNAME"; /bin/cat "$OWNDOCK_GIT_TOKEN_FILE"; printf '\n'; fi; }; f`,
 		"OWNDOCK_GIT_USERNAME="+username,
 		"OWNDOCK_GIT_TOKEN_FILE="+tokenFile,
 	), nil
@@ -418,7 +415,7 @@ func (g *GitCheckoutGateway) writeSSHCheckoutAuth(ctx context.Context, directory
 	}
 	keyFile := filepath.Join(directory, "deploy-key")
 	knownHostsFile := filepath.Join(directory, "known-hosts")
-	wrapper := filepath.Join(directory, "ssh-wrapper")
+
 	if err := os.WriteFile(keyFile, privateKey, 0o600); err != nil {
 		return nil, biz.ErrCheckoutResourceLimit
 	}
@@ -430,15 +427,12 @@ func (g *GitCheckoutGateway) writeSSHCheckoutAuth(ctx context.Context, directory
 	if err != nil {
 		return nil, biz.ErrCheckoutUnreachable
 	}
-	script := "#!/bin/sh\nexec " + shellQuote(sshExecutable) +
+	command := shellQuote(sshExecutable) +
 		" -F /dev/null -i " + shellQuote(keyFile) +
 		" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes" +
 		" -o UserKnownHostsFile=" + shellQuote(knownHostsFile) +
-		" -o GlobalKnownHostsFile=/dev/null \"$@\"\n"
-	if err := os.WriteFile(wrapper, []byte(script), 0o700); err != nil {
-		return nil, biz.ErrCheckoutResourceLimit
-	}
-	return append(environment, "GIT_SSH="+wrapper, "GIT_SSH_VARIANT=ssh"), nil
+		" -o GlobalKnownHostsFile=/dev/null"
+	return append(environment, "GIT_SSH_COMMAND="+command, "GIT_SSH_VARIANT=ssh"), nil
 }
 
 func capturePinnedSSHHostKey(ctx context.Context, host, port, fingerprint string) (ssh.PublicKey, error) {
@@ -490,8 +484,18 @@ func parseSSHCheckoutURL(value string) (host, port, username string, err error) 
 }
 
 func enforceWorkspaceLimit(root string, maximumBytes, maximumFiles int64) error {
+	return checkWorkspace(root, maximumBytes, maximumFiles, false)
+}
+
+// While fetch is running Git atomically renames lock files and temporary
+// packs. Ignore vanished children only in the periodic sample. The final
+// walk after the process exits must still succeed in full.
+func checkWorkspace(root string, maximumBytes, maximumFiles int64, fetching bool) error {
 	var bytesUsed, files int64
-	err := filepath.WalkDir(root, func(_ string, entry fs.DirEntry, err error) error {
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if fetching && path != root && errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
 		if err != nil {
 			return err
 		}
@@ -501,6 +505,9 @@ func enforceWorkspaceLimit(root string, maximumBytes, maximumFiles int64) error 
 		}
 		if entry.Type().IsRegular() {
 			info, infoErr := entry.Info()
+			if fetching && path != root && errors.Is(infoErr, fs.ErrNotExist) {
+				return nil
+			}
 			if infoErr != nil {
 				return infoErr
 			}

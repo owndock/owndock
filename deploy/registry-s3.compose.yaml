@@ -1,0 +1,22 @@
+# Production-oriented shared storage override. Apply after
+# registry.compose.yaml only for a fresh Registry namespace or after a
+# separately verified offline migration. The S3 bucket must already exist and
+# have versioning enabled. Workload identity is the default credential source.
+services:
+  registry:
+    environment:
+      AWS_EC2_METADATA_DISABLED: ${OWNDOCK_AWS_EC2_METADATA_DISABLED:-false}
+      REGISTRY_STORAGE_S3_REGION: ${OWNDOCK_REGISTRY_S3_REGION:?set the Registry S3 signing region}
+      REGISTRY_STORAGE_S3_BUCKET: ${OWNDOCK_REGISTRY_S3_BUCKET:?set the dedicated Registry S3 bucket}
+      REGISTRY_STORAGE_S3_ROOTDIRECTORY: ${OWNDOCK_REGISTRY_S3_ROOTDIRECTORY:-/owndock-registry}
+      REGISTRY_STORAGE_S3_ENCRYPT: "true"
+      REGISTRY_STORAGE_S3_SECURE: "true"
+      REGISTRY_STORAGE_S3_SKIPVERIFY: "false"
+      REGISTRY_STORAGE_S3_V4AUTH: "true"
+      REGISTRY_STORAGE_S3_FORCEPATHSTYLE: ${OWNDOCK_REGISTRY_S3_FORCE_PATH_STYLE:-false}
+      REGISTRY_STORAGE_S3_CHUNKSIZE: ${OWNDOCK_REGISTRY_S3_CHUNK_SIZE:-10485760}
+      REGISTRY_STORAGE_S3_OBJECTACL: private
+      REGISTRY_STORAGE_S3_REGIONENDPOINT: ${OWNDOCK_REGISTRY_S3_ENDPOINT:-}
+      REGISTRY_STORAGE_S3_KEYID: ${OWNDOCK_REGISTRY_S3_KMS_KEY_ID:-}
+    volumes:
+      - ./registry/config-s3.yaml:/etc/distribution/config.yml:ro

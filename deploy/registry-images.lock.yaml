@@ -1,0 +1,11 @@
+schema: owndock-registry-image-lock-v1
+reviewed_at: "2026-10-03"
+images:
+  distribution:
+    version: 3.0.0
+    reference: docker.io/library/registry:3.0.0@sha256:6c5666b861f3505b116bb9aa9b25175e71210414bd010d92035ff64018f9457e
+    platforms: [linux/amd64, linux/arm64]
+  edge:
+    version: 2.11.4-alpine
+    reference: docker.io/library/caddy:2.11.4-alpine@sha256:6aeddd44c3078b0f9a35206472a11420648a79c184603ef95957d0a20044cb2b
+    platforms: [linux/amd64, linux/arm64]

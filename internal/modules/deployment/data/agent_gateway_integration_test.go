@@ -88,6 +88,7 @@ func TestAgentDockerGatewayRoutesTwoHostsWithoutCrossingTargets(
 		},
 		time.Now,
 		time.Minute,
+		[]byte("01234567890123456789012345678901"),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -254,6 +255,7 @@ func TestAgentDockerGatewayKeepsExpiredFenceOnSelectedHost(
 		},
 		time.Now,
 		time.Minute,
+		[]byte("01234567890123456789012345678901"),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -345,6 +347,7 @@ func multiHostExecutionPlan(
 		t.Fatal(err)
 	}
 	plan.TargetConnection = connection
+	plan.ManagedHostID = hostID
 	plan.RuntimeTargetID = targetID
 	plan.DeploymentID = deploymentID
 	plan.ContainerName = "owndock-" + targetID

@@ -2,6 +2,7 @@ package service
 
 import (
 	"errors"
+	"github.com/owndock/owndock/internal/shared/agentprotocol"
 	"net/http"
 	"strconv"
 	"strings"
@@ -21,38 +22,54 @@ func NewHTTP(useCase *biz.ViewUseCase) *HTTP {
 }
 
 type statePageResponse struct {
-	Items      []stateResponse `json:"items"`
-	NextCursor string          `json:"next_cursor,omitempty"`
+	Items      []stateResponse                 `json:"items"`
+	NextCursor string                          `json:"next_cursor,omitempty"`
+	Summary    *containerHealthSummaryResponse `json:"summary,omitempty"`
+}
+
+type containerHealthSummaryResponse struct {
+	Total         int64 `json:"total"`
+	Present       int64 `json:"present"`
+	Absent        int64 `json:"absent"`
+	Running       int64 `json:"running"`
+	Restarting    int64 `json:"restarting"`
+	Exited        int64 `json:"exited"`
+	Healthy       int64 `json:"healthy"`
+	Unhealthy     int64 `json:"unhealthy"`
+	Starting      int64 `json:"starting"`
+	NoHealthcheck int64 `json:"no_healthcheck"`
 }
 
 // stateResponse is intentionally separate from both the Mongo document and
 // domain Resource. Internal labels and attributes never cross the public API.
 type stateResponse struct {
-	ObservationID   string                      `json:"observation_id"`
-	OrganizationID  string                      `json:"organization_id"`
-	ManagedHostID   string                      `json:"managed_host_id"`
-	RuntimeTargetID string                      `json:"runtime_target_id"`
-	Kind            biz.Kind                    `json:"kind"`
-	RuntimeID       string                      `json:"runtime_id"`
-	Name            string                      `json:"name"`
-	Managed         bool                        `json:"managed"`
-	ProjectID       string                      `json:"project_id,omitempty"`
-	DeploymentID    string                      `json:"deployment_id,omitempty"`
-	Container       *containerResponse          `json:"container,omitempty"`
-	Image           *imageResponse              `json:"image,omitempty"`
-	Network         *networkResponse            `json:"network,omitempty"`
-	Volume          *volumeResponse             `json:"volume,omitempty"`
-	Ports           []portResponse              `json:"ports"`
-	Mounts          []mountResponse             `json:"mounts"`
-	Networks        []networkAttachmentResponse `json:"networks"`
-	ObservedAt      time.Time                   `json:"observed_at"`
-	SchemaVersion   int                         `json:"schema_version"`
-	Presence        biz.Presence                `json:"presence"`
-	FirstSeenAt     time.Time                   `json:"first_seen_at"`
-	LastSeenAt      time.Time                   `json:"last_seen_at"`
-	AbsentAt        *time.Time                  `json:"absent_at,omitempty"`
-	ReconciledAt    time.Time                   `json:"reconciled_at"`
-	Generation      uint64                      `json:"generation"`
+	Controllable      bool                        `json:"controllable,omitempty"`
+	ObservationID     string                      `json:"observation_id"`
+	OrganizationID    string                      `json:"organization_id"`
+	ManagedHostID     string                      `json:"managed_host_id"`
+	RuntimeTargetID   string                      `json:"runtime_target_id"`
+	RuntimeTargetName string                      `json:"runtime_target_name,omitempty"`
+	Kind              biz.Kind                    `json:"kind"`
+	RuntimeID         string                      `json:"runtime_id"`
+	Name              string                      `json:"name"`
+	Managed           bool                        `json:"managed"`
+	ProjectID         string                      `json:"project_id,omitempty"`
+	DeploymentID      string                      `json:"deployment_id,omitempty"`
+	Container         *containerResponse          `json:"container,omitempty"`
+	Image             *imageResponse              `json:"image,omitempty"`
+	Network           *networkResponse            `json:"network,omitempty"`
+	Volume            *volumeResponse             `json:"volume,omitempty"`
+	Ports             []portResponse              `json:"ports"`
+	Mounts            []mountResponse             `json:"mounts"`
+	Networks          []networkAttachmentResponse `json:"networks"`
+	ObservedAt        time.Time                   `json:"observed_at"`
+	SchemaVersion     int                         `json:"schema_version"`
+	Presence          biz.Presence                `json:"presence"`
+	FirstSeenAt       time.Time                   `json:"first_seen_at"`
+	LastSeenAt        time.Time                   `json:"last_seen_at"`
+	AbsentAt          *time.Time                  `json:"absent_at,omitempty"`
+	ReconciledAt      time.Time                   `json:"reconciled_at"`
+	Generation        uint64                      `json:"generation"`
 }
 
 type containerResponse struct {
@@ -137,6 +154,35 @@ func (s *HTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		httpx.ErrorRequest(w, r, http.StatusNotFound, "not_found")
 		return
 	}
+	if r.Method == http.MethodPost && segments[2] == "projects" {
+		var body struct {
+			Task   *agentprotocol.ContainerTask `json:"task"`
+			Target string                       `json:"runtime_target_id"`
+			ID     string                       `json:"runtime_id"`
+			Action string                       `json:"action"`
+			Name   string                       `json:"name"`
+		}
+		if httpx.DecodeJSON(w, r, &body) != nil {
+			writeError(w, r, biz.ErrInvalidViewQuery)
+			return
+		}
+		if body.Task != nil {
+			if body.Name != "" {
+				writeError(w, r, biz.ErrInvalidViewQuery)
+				return
+			}
+			result, err := s.useCase.Workspace(r.Context(), principal, segments[3], body.Target, body.ID, body.Action, httpx.RequestIDFromContext(r.Context()), *body.Task)
+			if !writeError(w, r, err) {
+				w.Header().Set("Cache-Control", "no-store")
+				httpx.JSON(w, 200, result)
+			}
+			return
+		}
+		if !writeError(w, r, s.useCase.ChangeResource(r.Context(), principal, segments[3], body.Target, body.ID, body.Action, body.Name, httpx.RequestIDFromContext(r.Context()))) {
+			w.WriteHeader(http.StatusNoContent)
+		}
+		return
+	}
 	if r.Method != http.MethodGet {
 		httpx.ErrorRequest(w, r, http.StatusMethodNotAllowed, "method_not_allowed")
 		return
@@ -147,7 +193,7 @@ func (s *HTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if segments[2] == "projects" && query.Kind != "" &&
-		query.Kind != biz.KindContainer {
+		query.Kind != biz.KindContainer && ((query.Kind != biz.KindNetwork && query.Kind != biz.KindVolume) || query.RuntimeTargetID == "") {
 		httpx.ErrorRequest(w, r, http.StatusUnprocessableEntity, "invalid_runtime_inventory_query")
 		return
 	}
@@ -169,8 +215,18 @@ func (s *HTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	response := statePageResponse{
 		Items: make([]stateResponse, len(page.Items)), NextCursor: page.NextCursor,
 	}
+	if page.Summary != nil {
+		response.Summary = &containerHealthSummaryResponse{
+			Total: page.Summary.Total, Present: page.Summary.Present,
+			Absent: page.Summary.Absent, Running: page.Summary.Running,
+			Restarting: page.Summary.Restarting, Exited: page.Summary.Exited,
+			Healthy: page.Summary.Healthy, Unhealthy: page.Summary.Unhealthy,
+			Starting: page.Summary.Starting, NoHealthcheck: page.Summary.NoHealthcheck,
+		}
+	}
 	for index := range page.Items {
 		response.Items[index] = toStateResponse(page.Items[index])
+		response.Items[index].Controllable = segments[2] == "projects" && principal.Require(security.PermissionRuntimeTargetWrite) == nil && page.Items[index].Presence == biz.PresencePresent && s.useCase.CanControl(page.Items[index].Resource)
 	}
 	httpx.JSON(w, http.StatusOK, response)
 }
@@ -180,6 +236,8 @@ func parseViewQuery(r *http.Request) (biz.ViewQuery, error) {
 	allowed := map[string]bool{
 		"runtime_target_id": true,
 		"kind":              true,
+		"state":             true,
+		"health":            true,
 		"include_absent":    true,
 		"limit":             true,
 		"cursor":            true,
@@ -192,6 +250,8 @@ func parseViewQuery(r *http.Request) (biz.ViewQuery, error) {
 	query := biz.ViewQuery{
 		RuntimeTargetID: values.Get("runtime_target_id"),
 		Kind:            biz.Kind(values.Get("kind")),
+		State:           values.Get("state"),
+		Health:          values.Get("health"),
 		Cursor:          values.Get("cursor"),
 	}
 	if value := values.Get("include_absent"); value != "" {
@@ -215,7 +275,8 @@ func toStateResponse(state biz.State) stateResponse {
 	response := stateResponse{
 		ObservationID: state.ObservationID, OrganizationID: state.OrganizationID,
 		ManagedHostID: state.ManagedHostID, RuntimeTargetID: state.RuntimeTargetID,
-		Kind: state.Kind, RuntimeID: state.RuntimeID, Name: state.Name,
+		RuntimeTargetName: state.RuntimeTargetName,
+		Kind:              state.Kind, RuntimeID: state.RuntimeID, Name: state.Name,
 		Managed: state.Managed, ProjectID: state.ProjectID,
 		DeploymentID: state.DeploymentID,
 		Ports:        make([]portResponse, len(state.Ports)),
@@ -323,6 +384,8 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) bool {
 		httpx.ErrorRequest(w, r, http.StatusUnauthorized, "unauthenticated")
 	case errors.Is(err, security.ErrForbidden):
 		httpx.ErrorRequest(w, r, http.StatusForbidden, "forbidden")
+	case errors.Is(err, biz.ErrViewUnavailable):
+		httpx.ErrorRequest(w, r, http.StatusConflict, "runtime_resource_unavailable")
 	case errors.Is(err, biz.ErrInvalidViewQuery):
 		httpx.ErrorRequest(w, r, http.StatusUnprocessableEntity, "invalid_runtime_inventory_query")
 	case errors.Is(err, biz.ErrNotFound):

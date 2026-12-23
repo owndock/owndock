@@ -10,6 +10,7 @@ import (
 	"time"
 
 	sharedaudit "github.com/owndock/owndock/internal/shared/audit"
+	"github.com/owndock/owndock/internal/shared/runtimeidentity"
 	"github.com/owndock/owndock/internal/shared/runtimespec"
 	"github.com/owndock/owndock/internal/shared/security"
 	"github.com/owndock/owndock/internal/shared/transaction"
@@ -744,13 +745,13 @@ func TestUseCaseRestrictsAutomaticDeploymentRulesToMaintainerAndDevelopment(t *t
 		).WithConfigurationReferences(references, references).
 			WithAutomaticDeploymentReferences(automaticDeploymentReferencesStub{err: automaticErr})
 	}
-	rules := []AutomaticDeploymentRule{{EnvironmentID: "development-1", RuntimeTargetID: "target-1"}}
+	rules := []AutomaticDeploymentRule{{EnvironmentID: "development-1", RuntimeTargetID: "target-1", Bindings: runtimeidentity.Bindings{Networks: []string{"one", "two"}}}}
 	create := func(useCase *UseCase, role security.Role) (BuildConfiguration, error) {
 		return useCase.CreateBuildConfigurationWithDeliverySpec(
 			context.Background(), testPrincipal(role), "project-1", "application-1",
 			"API build", source.ID, "", "", nil, "registry-1",
 			"registry.example.com/team/api", "", BuildResources{}, 0, 0, true,
-			runtimespec.Spec{}, rules, "request-create",
+			runtimespec.Spec{}, rules, Pipeline{}, "request-create",
 		)
 	}
 	if _, err := create(newUseCase(nil), security.RoleDeveloper); !errors.Is(err, security.ErrForbidden) {
@@ -762,6 +763,10 @@ func TestUseCaseRestrictsAutomaticDeploymentRulesToMaintainerAndDevelopment(t *t
 	created, err := create(newUseCase(nil), security.RoleMaintainer)
 	if err != nil || !reflect.DeepEqual(created.AutomaticDeployments, rules) {
 		t.Fatalf("Maintainer automatic deployment create = %+v/%v", created, err)
+	}
+	sourceChange := "another-source"
+	if _, err := newUseCase(nil).UpdateBuildConfiguration(context.Background(), testPrincipal(security.RoleDeveloper), "project-1", "application-1", created.ID, created.Version, BuildConfigurationPatch{SourceRepositoryID: &sourceChange}, "request-update"); !errors.Is(err, security.ErrForbidden) {
+		t.Fatalf("protected pipeline update: %v", err)
 	}
 	emptyRules := []AutomaticDeploymentRule{}
 	if _, err := newUseCase(nil).UpdateBuildConfiguration(
@@ -953,6 +958,17 @@ func TestUseCaseReadsProjectScopedBuildLogs(t *testing.T) {
 	)
 	if err != nil || len(page.Entries) != 1 || !page.Complete {
 		t.Fatalf("ReadBuildLogs() = %+v, %v", page, err)
+	}
+	full, err := useCase.ReadBuildLogs(context.Background(), testPrincipal(security.RoleViewer), "project-1", "build-1", BuildLogQuery{Limit: 1})
+	if err != nil || full.Complete || full.NextSequence != 1 {
+		t.Fatal(full, err)
+	}
+	last, err := useCase.ReadBuildLogs(context.Background(), testPrincipal(security.RoleViewer), "project-1", "build-1", BuildLogQuery{Limit: 1, AfterSequence: full.NextSequence})
+	if err != nil || !last.Complete || len(last.Entries) != 0 {
+		t.Fatal(last, err)
+	}
+	if _, err = useCase.ReadBuildLogs(context.Background(), testPrincipal(security.RoleViewer), "project-1", "build-1", BuildLogQuery{Check: "unknown"}); !errors.Is(err, ErrInvalidBuildLogQuery) {
+		t.Fatal(err)
 	}
 	if _, err := useCase.ReadBuildLogs(
 		context.Background(), security.Principal{}, "project-1", "build-1", BuildLogQuery{},
@@ -1262,5 +1278,36 @@ func TestBuildCreationFailsWhenApplicationAdmissionFenceCloses(t *testing.T) {
 		"retry-build-2", "request-2",
 	); !errors.Is(err, fenceFailure) {
 		t.Fatalf("fence failure = %v", err)
+	}
+}
+
+func TestPipelineApprovalGate(t *testing.T) {
+	repo := newRepositoryStub()
+	now := time.Unix(300, 0)
+	b := Build{ID: "gate", ProjectID: "project-1", OrganizationID: "organization-1", Status: BuildStatusQueued, Version: 1}
+	b.Configuration.Pipeline.Approval = true
+	if b.Transition(BuildStatusCheckingOut, now) == nil {
+		t.Fatal("unapproved checkout")
+	}
+	repo.builds[b.ID] = b
+	audit := &auditStub{}
+	uc := NewUseCase(projectLookupStub{exists: true}, repo, transaction.Passthrough{}, audit, func() (string, error) { return "event", nil }, func() time.Time { return now })
+	approve := func(role security.Role) (Build, error) {
+		return uc.ApproveBuild(context.Background(), testPrincipal(role), b.ProjectID, b.ID, "request")
+	}
+	if _, err := approve(security.RoleDeveloper); !errors.Is(err, security.ErrForbidden) {
+		t.Fatal(err)
+	}
+	a, err := approve(security.RoleMaintainer)
+	if err != nil || a.ApprovedBy == "" || len(audit.events) != 1 {
+		t.Fatal(a, err)
+	}
+	if _, err = approve(security.RoleMaintainer); !errors.Is(err, ErrInvalidBuildTransition) {
+		t.Fatal(err)
+	}
+	a.Status = BuildStatusFailed
+	retry, err := a.Retry("retry", "idem", "user", now)
+	if err != nil || retry.ApprovedBy != "" || !retry.Configuration.Pipeline.Approval {
+		t.Fatal(retry, err)
 	}
 }

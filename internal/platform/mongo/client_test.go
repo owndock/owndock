@@ -19,6 +19,8 @@ import (
 	"testing"
 	"time"
 
+	alertingbiz "github.com/owndock/owndock/internal/modules/alerting/biz"
+	alertingdata "github.com/owndock/owndock/internal/modules/alerting/data"
 	applicationroutebiz "github.com/owndock/owndock/internal/modules/applicationroute/biz"
 	applicationroutedata "github.com/owndock/owndock/internal/modules/applicationroute/data"
 	buildbiz "github.com/owndock/owndock/internal/modules/build/biz"
@@ -34,6 +36,8 @@ import (
 	identitybiz "github.com/owndock/owndock/internal/modules/identity/biz"
 	identitydata "github.com/owndock/owndock/internal/modules/identity/data"
 	identityservice "github.com/owndock/owndock/internal/modules/identity/service"
+	logsbiz "github.com/owndock/owndock/internal/modules/logs/biz"
+	logsdata "github.com/owndock/owndock/internal/modules/logs/data"
 	managedhostbiz "github.com/owndock/owndock/internal/modules/managedhost/biz"
 	managedhostdata "github.com/owndock/owndock/internal/modules/managedhost/data"
 	runtimeinventorybiz "github.com/owndock/owndock/internal/modules/runtimeinventory/biz"
@@ -62,7 +66,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
-const integrationImage = "mongo:8.3.7-noble@sha256:8444a416f2fc991f15064df9f6ea31ee02877607a70fd352ea998e6dbb5714b3"
+const integrationImage = "mongo:8.3.13-noble@sha256:8b4c6e2dc240ee37161808e3fedd0de3f128b38ec7d371a572a83d0bde0983ab"
 
 type readyRuntimeTargetProber struct{}
 
@@ -323,8 +327,8 @@ func TestMongoReplicaSetIntegration(t *testing.T) {
 	).Decode(&recorded); err != nil || recorded.Name != "initial_owndock_schema" {
 		t.Fatalf("initial schema migration record = %+v/%v", recorded, err)
 	}
-	if count, err := client.Database().Collection("schema_migrations").CountDocuments(ctx, bson.D{}); err != nil || count != 1 {
-		t.Fatalf("initial schema migration count = %d/%v", count, err)
+	if count, err := client.Database().Collection("schema_migrations").CountDocuments(ctx, bson.D{}); err != nil || count != int64(len(migration.Default())) {
+		t.Fatalf("schema migration count = %d/%v, want %d", count, err, len(migration.Default()))
 	}
 	assertMongoBSONStorageContract(t, ctx, client.Database())
 
@@ -354,6 +358,7 @@ func TestMongoReplicaSetIntegration(t *testing.T) {
 	assertBuildRetirementIndex(t, ctx, client.Database())
 	assertAutomaticDeploymentIndex(t, ctx, client.Database())
 	assertUserInvitationIndexes(t, ctx, client.Database())
+	assertPasswordResetIndexes(t, ctx, client.Database())
 	assertProjectMemberIndexes(t, ctx, client.Database())
 	assertIngressRateLimitIndex(t, ctx, client.Database())
 	assertTerminalIndexes(t, ctx, client.Database())
@@ -382,6 +387,11 @@ func TestMongoReplicaSetIntegration(t *testing.T) {
 	verifyRuntimeInventoryIntegration(t, ctx, client.Database())
 	verifyRuntimeInventoryViewsIntegration(t, ctx, client.Database())
 	verifyRuntimeInventoryScheduleIntegration(t, ctx, client.Database())
+	verifyAlertNotificationLeaseFenceIntegration(t, ctx, client.Database(), nil)
+	verifyLogExportLeaseFenceIntegration(t, ctx, client.Database())
+	verifyObservabilityWorkerProcessTakeover(t, ctx, uri, client.Database())
+	// This fixture leaves pending events. Run it after tests that claim the next item globally.
+	verifyAlertIncidentTransitionIntegration(t, ctx, client.Database())
 	auditStore := platformaudit.NewMongoStore(client.Database())
 	passwords, err := identitydata.NewPasswordHasher()
 	if err != nil {
@@ -1058,6 +1068,7 @@ func TestMongoReplicaSetIntegration(t *testing.T) {
 	}
 	storedDeployment, err := deploymentStore.Get(ctx, project.ID, deployment.ID)
 	if err != nil || storedDeployment.Admission.EvaluationDigest != deployment.Admission.EvaluationDigest ||
+		storedDeployment.ReleaseImageDigest != release.ImageDigest ||
 		storedDeployment.Admission.Validate() != nil {
 		t.Fatalf("stored deployment admission = %+v, err = %v", storedDeployment.Admission, err)
 	}
@@ -1082,6 +1093,26 @@ func TestMongoReplicaSetIntegration(t *testing.T) {
 	if _, err := deploymentStore.Create(ctx, duplicateKey); !errors.Is(err, deploymentbiz.ErrDuplicateIdempotency) {
 		t.Fatalf("duplicate deployment idempotency error = %v", err)
 	}
+	reviewer := memberPrincipal
+	reviewer.Role, err = controlPlaneStore.ResolveProjectRole(ctx, principal.OrganizationID, project.ID, reviewer.UserID)
+	if err != nil || reviewer.Role != security.RoleMaintainer {
+		t.Fatalf("resolve independent reviewer: %v", err)
+	}
+	approve := func(item deploymentbiz.Deployment) {
+		t.Helper()
+		if item.Status != deploymentbiz.StatusPendingApproval {
+			t.Fatalf("production status = %s", item.Status)
+		}
+		approved, e := deploymentUseCase.ReviewFormal(ctx, reviewer, project.ID, item.ID, true, "review-"+item.ID)
+		if e != nil || approved.Status != deploymentbiz.StatusQueued || approved.ReviewedBy != reviewer.UserID {
+			t.Fatalf("approve deployment: %s %v", approved.Status, e)
+		}
+	}
+	beforeReview := time.Now().UTC()
+	if _, claimed, e := deploymentStore.ClaimNext(ctx, deploymentbiz.Claim{WorkerID: "pre-review", Now: beforeReview, ExpiresAt: beforeReview.Add(time.Minute)}); e != nil || claimed {
+		t.Fatalf("claim before approval: %t %v", claimed, e)
+	}
+	approve(deployment)
 	claimNow := time.Now().UTC()
 	claimed, ok, err := deploymentStore.ClaimNext(ctx, deploymentbiz.Claim{
 		WorkerID: "integration-worker", Now: claimNow, ExpiresAt: claimNow.Add(time.Minute),
@@ -1140,6 +1171,7 @@ func TestMongoReplicaSetIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create cancel candidate: %v", err)
 	}
+	approve(cancelCandidate)
 	cancelCandidate, err = deploymentUseCase.CancelFormal(
 		ctx, principal, project.ID, cancelCandidate.ID, "cancel-request",
 	)
@@ -1176,6 +1208,7 @@ func TestMongoReplicaSetIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create failed source: %v", err)
 	}
+	approve(failedSource)
 	failureNow := time.Now().UTC()
 	failedSource, ok, err = deploymentStore.ClaimNext(ctx, deploymentbiz.Claim{
 		WorkerID: "failure-worker", Now: failureNow, ExpiresAt: failureNow.Add(time.Minute),
@@ -1220,7 +1253,7 @@ func TestMongoReplicaSetIntegration(t *testing.T) {
 		t.Fatalf("retry replay = %+v, err = %v", retriedReplay, err)
 	}
 	storedRetry, err := deploymentStore.Get(ctx, project.ID, retried.ID)
-	if err != nil || storedRetry.Operation != deploymentbiz.OperationRetry ||
+	if err != nil || storedRetry.Status != deploymentbiz.StatusPendingApproval || storedRetry.Operation != deploymentbiz.OperationRetry ||
 		storedRetry.SourceDeploymentID != failedSource.ID {
 		t.Fatalf("stored retry = %+v, err = %v", storedRetry, err)
 	}
@@ -1233,12 +1266,12 @@ func TestMongoReplicaSetIntegration(t *testing.T) {
 		t.Fatalf("rollback deployment: %v", err)
 	}
 	storedRollback, err := deploymentStore.Get(ctx, project.ID, rolledBack.ID)
-	if err != nil || storedRollback.Operation != deploymentbiz.OperationRollback ||
+	if err != nil || storedRollback.Status != deploymentbiz.StatusPendingApproval || storedRollback.Operation != deploymentbiz.OperationRollback ||
 		storedRollback.SourceDeploymentID != failedSource.ID || storedRollback.ReleaseID != release.ID {
 		t.Fatalf("stored rollback = %+v, err = %v", storedRollback, err)
 	}
 
-	events, err := controlPlaneUseCase.ListAuditEvents(ctx, principal, "", 100)
+	events, err := controlPlaneUseCase.ListAuditEvents(ctx, principal, sharedaudit.Filter{Limit: 100})
 	if err != nil {
 		t.Fatalf("list audit events: %v", err)
 	}
@@ -1606,6 +1639,257 @@ func TestMongoReplicaSetIntegration(t *testing.T) {
 	}
 }
 
+func verifyAlertIncidentTransitionIntegration(t *testing.T, ctx context.Context, database *drivermongo.Database) {
+	t.Helper()
+	now := time.Date(2026, 10, 5, 9, 0, 0, 0, time.UTC)
+	repository := alertingdata.NewMongoRepository(database)
+	projectID := "project-alert-transition"
+	applicationID := "app-alert-transition"
+	environmentID := "env-alert-transition"
+	releaseID := "release-alert-transition"
+	runtimeTargetID := "target-alert-transition"
+	releaseImage := "registry.example.test/payments/api@sha256:" + strings.Repeat("a", 64)
+	for collection, document := range map[string]bson.D{
+		"product_applications": {{Key: "_id", Value: applicationID}, {Key: "project_id", Value: projectID}, {Key: "name", Value: "Payments API"}},
+		"environments":         {{Key: "_id", Value: environmentID}, {Key: "project_id", Value: projectID}, {Key: "name", Value: "Production"}},
+		"releases":             {{Key: "_id", Value: releaseID}, {Key: "project_id", Value: projectID}, {Key: "application_id", Value: applicationID}, {Key: "image_digest", Value: releaseImage}},
+		"runtime_targets":      {{Key: "_id", Value: runtimeTargetID}, {Key: "project_id", Value: projectID}, {Key: "name", Value: "Primary target"}},
+	} {
+		if _, err := database.Collection(collection).InsertOne(ctx, document); err != nil {
+			t.Fatalf("seed alert scope %s: %v", collection, err)
+		}
+	}
+	missing := alertingbiz.Incident{
+		ID: "incident-transition-missing", OrganizationID: "org-alert-transition", ProjectID: projectID,
+		RuleID: "rule-alert-transition", RuleName: "CPU visibility", Severity: alertingbiz.SeverityCritical,
+		Status: alertingbiz.IncidentOpen, Scope: alertingbiz.Scope{ApplicationID: applicationID, EnvironmentID: environmentID,
+			ReleaseID: releaseID, RuntimeTargetID: runtimeTargetID},
+		Evidence: alertingbiz.Evidence{CapturedAt: now, WindowFrom: now.Add(-5 * time.Minute), WindowTo: now,
+			Metric: alertingbiz.MetricCPUUsage, Threshold: 80, DataStatus: alertingbiz.EvidenceUnavailable,
+			Points: []alertingbiz.EvidencePoint{}},
+		Version: 1, OpenedAt: now, UpdatedAt: now,
+		Timeline: []alertingbiz.TimelineEntry{{ID: "timeline-transition-missing-opened", Action: "opened",
+			ActorID: "system:alert-evaluator", Note: "unavailable", CreatedAt: now}},
+	}
+	if _, err := repository.CreateIncident(ctx, missing, sharedaudit.Event{
+		ID: "audit-transition-missing-opened", OrganizationID: missing.OrganizationID, ProjectID: missing.ProjectID,
+		ActorID: "system:alert-evaluator", Action: "alert_incident.opened", ResourceType: "alert_incident",
+		ResourceID: missing.ID, CreatedAt: now,
+	}); err != nil {
+		t.Fatalf("create missing-telemetry incident: %v", err)
+	}
+
+	recoveredAt := now.Add(time.Minute)
+	recovered := missing
+	recovered.Status, recovered.Version, recovered.UpdatedAt = alertingbiz.IncidentResolved, 2, recoveredAt
+	recovered.ResolvedAt = &recoveredAt
+	recovered.Timeline = append(recovered.Timeline, alertingbiz.TimelineEntry{
+		ID: "timeline-transition-missing-recovered", Action: "recovered", ActorID: "system:alert-evaluator", CreatedAt: recoveredAt,
+	})
+	replacement := alertingbiz.Incident{
+		ID: "incident-transition-threshold", OrganizationID: missing.OrganizationID, ProjectID: missing.ProjectID,
+		RuleID: missing.RuleID, RuleName: missing.RuleName, Severity: missing.Severity, Status: alertingbiz.IncidentOpen,
+		Scope: alertingbiz.Scope{ApplicationID: "app-alert-transition", InstanceID: "container-alert-transition"},
+		Evidence: alertingbiz.Evidence{CapturedAt: recoveredAt, WindowFrom: recoveredAt.Add(-5 * time.Minute),
+			WindowTo: recoveredAt, Metric: alertingbiz.MetricCPUUsage, Observed: 95, Threshold: 80,
+			Points: []alertingbiz.EvidencePoint{{Timestamp: recoveredAt, Value: 95}}},
+		Version: 1, OpenedAt: recoveredAt, UpdatedAt: recoveredAt,
+		Timeline: []alertingbiz.TimelineEntry{{ID: "timeline-transition-threshold-opened", Action: "opened",
+			ActorID: "system:alert-evaluator", CreatedAt: recoveredAt}},
+	}
+	recoveredEvent := sharedaudit.Event{
+		ID: "audit-transition-missing-recovered", OrganizationID: missing.OrganizationID, ProjectID: missing.ProjectID,
+		ActorID: "system:alert-evaluator", Action: "alert_incident.recovered", ResourceType: "alert_incident",
+		ResourceID: missing.ID, CreatedAt: recoveredAt,
+	}
+	openedEvent := sharedaudit.Event{
+		ID: "audit-transition-threshold-opened", OrganizationID: missing.OrganizationID, ProjectID: missing.ProjectID,
+		ActorID: "system:alert-evaluator", Action: "alert_incident.opened", ResourceType: "alert_incident",
+		ResourceID: replacement.ID, CreatedAt: recoveredAt,
+	}
+	storedReplacement, err := repository.TransitionIncident(ctx, recovered, 1, recoveredEvent, replacement, openedEvent)
+	if err != nil || storedReplacement.ID != replacement.ID {
+		t.Fatalf("transition missing telemetry to threshold = %+v/%v", storedReplacement, err)
+	}
+	storedMissing, err := repository.GetIncident(ctx, missing.OrganizationID, missing.ID)
+	if err != nil || storedMissing.Status != alertingbiz.IncidentResolved || storedMissing.Version != 2 || storedMissing.ResolvedAt == nil {
+		t.Fatalf("stored recovered missing incident = %+v/%v", storedMissing, err)
+	}
+	if storedMissing.Presentation.ApplicationName != "Payments API" || storedMissing.Presentation.EnvironmentName != "Production" ||
+		storedMissing.Presentation.ReleaseImageDigest != releaseImage || storedMissing.Presentation.RuntimeTargetName != "Primary target" {
+		t.Fatalf("stored alert scope presentation = %+v", storedMissing.Presentation)
+	}
+	active, err := repository.GetActiveIncident(ctx, missing.OrganizationID, missing.RuleID)
+	if err != nil || active.ID != replacement.ID || active.Evidence.DataStatus.Valid() || active.Evidence.Observed != 95 {
+		t.Fatalf("stored replacement threshold incident = %+v/%v", active, err)
+	}
+	for _, eventID := range []string{recoveredEvent.ID, openedEvent.ID} {
+		if count, countErr := database.Collection("audit_events").CountDocuments(ctx, bson.D{{Key: "_id", Value: eventID}}); countErr != nil || count != 1 {
+			t.Fatalf("transition audit %s count = %d/%v", eventID, count, countErr)
+		}
+		if count, countErr := database.Collection("alert_notification_events").CountDocuments(ctx, bson.D{{Key: "_id", Value: eventID}}); countErr != nil || count != 1 {
+			t.Fatalf("transition notification %s count = %d/%v", eventID, count, countErr)
+		}
+	}
+
+	rollbackCurrent := missing
+	rollbackCurrent.ID, rollbackCurrent.RuleID = "incident-transition-rollback-current", "rule-alert-transition-rollback"
+	rollbackCurrent.Timeline[0].ID = "timeline-transition-rollback-current"
+	rollbackCurrent.ResolvedAt = nil
+	if _, err := repository.CreateIncident(ctx, rollbackCurrent, sharedaudit.Event{
+		ID: "audit-transition-rollback-current", OrganizationID: rollbackCurrent.OrganizationID,
+		ProjectID: rollbackCurrent.ProjectID, ActorID: "system:alert-evaluator", Action: "alert_incident.opened",
+		ResourceType: "alert_incident", ResourceID: rollbackCurrent.ID, CreatedAt: now,
+	}); err != nil {
+		t.Fatalf("create rollback current incident: %v", err)
+	}
+	duplicate := replacement
+	duplicate.ID, duplicate.RuleID, duplicate.Status = "incident-transition-rollback-duplicate", "rule-alert-transition-dummy", alertingbiz.IncidentResolved
+	duplicate.ResolvedAt = &recoveredAt
+	if _, err := repository.CreateIncident(ctx, duplicate, sharedaudit.Event{
+		ID: "audit-transition-rollback-duplicate", OrganizationID: duplicate.OrganizationID, ProjectID: duplicate.ProjectID,
+		ActorID: "system:alert-evaluator", Action: "alert_incident.opened", ResourceType: "alert_incident",
+		ResourceID: duplicate.ID, CreatedAt: now,
+	}); err != nil {
+		t.Fatalf("create duplicate replacement sentinel: %v", err)
+	}
+	rollbackRecovered := rollbackCurrent
+	rollbackRecovered.Status, rollbackRecovered.Version, rollbackRecovered.UpdatedAt = alertingbiz.IncidentResolved, 2, recoveredAt
+	rollbackRecovered.ResolvedAt = &recoveredAt
+	rollbackReplacement := replacement
+	rollbackReplacement.ID, rollbackReplacement.RuleID = duplicate.ID, rollbackCurrent.RuleID
+	rollbackRecoveredEvent := sharedaudit.Event{ID: "audit-transition-rollback-recovered", OrganizationID: rollbackCurrent.OrganizationID,
+		ProjectID: rollbackCurrent.ProjectID, ActorID: "system:alert-evaluator", Action: "alert_incident.recovered",
+		ResourceType: "alert_incident", ResourceID: rollbackCurrent.ID, CreatedAt: recoveredAt}
+	rollbackOpenedEvent := sharedaudit.Event{ID: "audit-transition-rollback-opened", OrganizationID: rollbackCurrent.OrganizationID,
+		ProjectID: rollbackCurrent.ProjectID, ActorID: "system:alert-evaluator", Action: "alert_incident.opened",
+		ResourceType: "alert_incident", ResourceID: rollbackReplacement.ID, CreatedAt: recoveredAt}
+	if _, err := repository.TransitionIncident(ctx, rollbackRecovered, 1, rollbackRecoveredEvent,
+		rollbackReplacement, rollbackOpenedEvent); !errors.Is(err, alertingbiz.ErrConflict) {
+		t.Fatalf("duplicate replacement transition error = %v", err)
+	}
+	active, err = repository.GetActiveIncident(ctx, rollbackCurrent.OrganizationID, rollbackCurrent.RuleID)
+	if err != nil || active.ID != rollbackCurrent.ID || active.Status != alertingbiz.IncidentOpen || active.Version != 1 {
+		t.Fatalf("failed transition did not roll back current incident = %+v/%v", active, err)
+	}
+	for _, eventID := range []string{rollbackRecoveredEvent.ID, rollbackOpenedEvent.ID} {
+		if count, countErr := database.Collection("audit_events").CountDocuments(ctx, bson.D{{Key: "_id", Value: eventID}}); countErr != nil || count != 0 {
+			t.Fatalf("rolled-back audit %s count = %d/%v", eventID, count, countErr)
+		}
+		if count, countErr := database.Collection("alert_notification_events").CountDocuments(ctx, bson.D{{Key: "_id", Value: eventID}}); countErr != nil || count != 0 {
+			t.Fatalf("rolled-back notification %s count = %d/%v", eventID, count, countErr)
+		}
+	}
+}
+
+func verifyAlertNotificationLeaseFenceIntegration(t *testing.T, ctx context.Context, database *drivermongo.Database, interrupt func()) {
+	t.Helper()
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	eventID := "alert-notification-fence-event"
+	collection := database.Collection("alert_notification_events")
+	if _, err := collection.InsertOne(ctx, bson.D{
+		{Key: "_id", Value: eventID}, {Key: "organization_id", Value: "org-alert-fence"},
+		{Key: "project_id", Value: "project-alert-fence"}, {Key: "incident_id", Value: "incident-alert-fence"},
+		{Key: "event", Value: string(alertingbiz.NotificationEventOpened)}, {Key: "status", Value: "pending"},
+		{Key: "attempts", Value: 0}, {Key: "next_attempt_at", Value: now}, {Key: "created_at", Value: now},
+		{Key: "updated_at", Value: now}, {Key: "expires_at", Value: now.Add(90 * 24 * time.Hour)},
+	}); err != nil {
+		t.Fatalf("seed alert notification event: %v", err)
+	}
+
+	repository := alertingdata.NewMongoRepository(database)
+	first, claimed, err := repository.ClaimNotificationEvent(ctx, "notifier-old", now, 30*time.Second)
+	if err != nil || !claimed || first.Attempts != 1 || first.LeaseOwner != "notifier-old" {
+		t.Fatalf("first notification claim = %+v/%t/%v", first, claimed, err)
+	}
+	if _, claimed, err := repository.ClaimNotificationEvent(ctx, "notifier-early", now.Add(29*time.Second), 30*time.Second); err != nil || claimed {
+		t.Fatalf("active notification lease was reclaimed = %t/%v", claimed, err)
+	}
+	if interrupt != nil {
+		interrupt()
+	}
+	delivery := alertingbiz.NotificationDelivery{
+		ID: eventID + ":channel-alert-fence", OrganizationID: "org-alert-fence", ProjectID: "project-alert-fence",
+		IncidentID: "incident-alert-fence", EventID: eventID, Event: alertingbiz.NotificationEventOpened,
+		ChannelID: "channel-alert-fence", ChannelName: "Fence", Status: alertingbiz.DeliveryDelivered,
+		Attempts: 1, HTTPStatus: http.StatusNoContent, CreatedAt: now, UpdatedAt: now.Add(31 * time.Second),
+	}
+	if err := repository.SaveNotificationDelivery(ctx, delivery, "notifier-old", now.Add(31*time.Second)); !errors.Is(err, alertingbiz.ErrConflict) {
+		t.Fatalf("expired notification lease saved delivery: %v", err)
+	}
+	takeoverAt := now.Add(31 * time.Second)
+	takenOver, claimed, err := repository.ClaimNotificationEvent(ctx, "notifier-new", takeoverAt, 30*time.Second)
+	if err != nil || !claimed || takenOver.Attempts != 1 || takenOver.LeaseOwner != "notifier-new" {
+		t.Fatalf("notification takeover = %+v/%t/%v", takenOver, claimed, err)
+	}
+	if err := repository.SaveNotificationDelivery(ctx, delivery, "notifier-old", takeoverAt); !errors.Is(err, alertingbiz.ErrConflict) {
+		t.Fatalf("stale notification owner saved delivery: %v", err)
+	}
+	if err := repository.SaveNotificationDelivery(ctx, delivery, "notifier-new", takeoverAt); err != nil {
+		t.Fatalf("current notification owner saved delivery: %v", err)
+	}
+	if err := repository.FinishNotificationEvent(ctx, eventID, "notifier-old", takeoverAt, false); !errors.Is(err, alertingbiz.ErrConflict) {
+		t.Fatalf("stale notification owner finished event: %v", err)
+	}
+	if err := repository.FinishNotificationEvent(ctx, eventID, "notifier-new", takeoverAt, false); err != nil {
+		t.Fatalf("current notification owner finished event: %v", err)
+	}
+	stored, err := repository.GetNotificationDelivery(ctx, eventID, "channel-alert-fence")
+	if err != nil || stored.Status != alertingbiz.DeliveryDelivered || stored.Attempts != 1 {
+		t.Fatalf("stored notification delivery = %+v/%v", stored, err)
+	}
+}
+
+func verifyLogExportLeaseFenceIntegration(t *testing.T, ctx context.Context, database *drivermongo.Database) {
+	t.Helper()
+	now := time.Date(2026, 10, 3, 6, 30, 0, 0, time.UTC)
+	exportID := "log-export-fence"
+	if _, err := database.Collection("log_export_jobs").InsertOne(ctx, bson.D{
+		{Key: "_id", Value: exportID}, {Key: "organization_id", Value: "org-log-fence"},
+		{Key: "project_id", Value: "project-log-fence"}, {Key: "query", Value: logsbiz.Query{ProjectID: "project-log-fence", From: now.Add(-time.Hour), To: now}},
+		{Key: "status", Value: logsbiz.ExportQueued}, {Key: "created_by", Value: "user-log-fence"},
+		{Key: "created_at", Value: now}, {Key: "expires_at", Value: now.Add(24 * time.Hour)},
+		{Key: "attempts", Value: 0}, {Key: "next_attempt_at", Value: now},
+	}); err != nil {
+		t.Fatalf("seed log export: %v", err)
+	}
+
+	repository := logsdata.NewMongoExportRepository(database)
+	first, claimed, err := repository.ClaimExport(ctx, "exporter-old", now, time.Minute)
+	if err != nil || !claimed || first.Attempts != 1 {
+		t.Fatalf("first log export claim = %+v/%t/%v", first, claimed, err)
+	}
+	if _, claimed, err := repository.ClaimExport(ctx, "exporter-early", now.Add(59*time.Second), time.Minute); err != nil || claimed {
+		t.Fatalf("active log export lease was reclaimed = %t/%v", claimed, err)
+	}
+	content := []byte("fenced export payload")
+	completedAt := now.Add(61 * time.Second)
+	first.RecordCount, first.UncompressedSize, first.CompressedSize = 1, int64(len(content)), int64(len(content))
+	first.SHA256, first.CompletedAt = strings.Repeat("a", 64), &completedAt
+	if err := repository.CompleteExport(ctx, first, "exporter-old", completedAt, content); !errors.Is(err, logsbiz.ErrExportNotFound) {
+		t.Fatalf("expired log export lease wrote content: %v", err)
+	}
+	if count, err := database.Collection("log_export_chunks").CountDocuments(ctx, bson.D{{Key: "export_id", Value: exportID}}); err != nil || count != 0 {
+		t.Fatalf("expired exporter left chunks = %d/%v", count, err)
+	}
+	takenOver, claimed, err := repository.ClaimExport(ctx, "exporter-new", completedAt, time.Minute)
+	if err != nil || !claimed || takenOver.Attempts != 1 {
+		t.Fatalf("log export takeover = %+v/%t/%v", takenOver, claimed, err)
+	}
+	takenOver.RecordCount, takenOver.UncompressedSize, takenOver.CompressedSize = 1, int64(len(content)), int64(len(content))
+	takenOver.SHA256, takenOver.CompletedAt = strings.Repeat("a", 64), &completedAt
+	if err := repository.CompleteExport(ctx, takenOver, "exporter-old", completedAt, content); !errors.Is(err, logsbiz.ErrExportNotFound) {
+		t.Fatalf("stale log exporter wrote content: %v", err)
+	}
+	if err := repository.CompleteExport(ctx, takenOver, "exporter-new", completedAt, content); err != nil {
+		t.Fatalf("current log exporter completed export: %v", err)
+	}
+	stored, err := repository.ReadExportContent(ctx, "org-log-fence", exportID)
+	if err != nil || !bytes.Equal(stored, content) {
+		t.Fatalf("stored log export content = %q/%v", stored, err)
+	}
+}
+
 func assertMongoFeatureCompatibilityVersion(
 	t *testing.T,
 	ctx context.Context,
@@ -1664,6 +1948,244 @@ func TestBuildWorkerSIGKILLHelper(t *testing.T) {
 		t.Fatal(err)
 	}
 	select {}
+}
+
+func TestObservabilityWorkerLeaseProcessHelper(t *testing.T) {
+	mode := os.Getenv("OWNDOCK_OBSERVABILITY_LEASE_HELPER")
+	if mode == "" {
+		t.Skip("helper process only")
+	}
+	now, err := time.Parse(time.RFC3339Nano, os.Getenv("OWNDOCK_OBSERVABILITY_LEASE_NOW"))
+	if err != nil {
+		t.Fatalf("parse helper clock: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	client, err := Open(ctx, config.Mongo{
+		Enabled: true, URIEnv: "OWNDOCK_OBSERVABILITY_LEASE_MONGODB_URI", Database: "owndock_integration",
+		ConnectTimeout: "10s", OperationTimeout: "5s", MaxIdleTime: "1m", MaxPoolSize: 4,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = client.Close(context.Background()) }()
+
+	switch mode {
+	case "alert-claim-hold":
+		repository := alertingdata.NewMongoRepository(client.Database())
+		item, claimed, claimErr := repository.ClaimNotificationEvent(ctx, "notifier-process-old", now, 30*time.Second)
+		if claimErr != nil || !claimed || item.ID != "alert-notification-process-event" || item.Attempts != 1 {
+			t.Fatalf("claim alert event = %+v/%t/%v", item, claimed, claimErr)
+		}
+		select {}
+	case "alert-takeover":
+		repository := alertingdata.NewMongoRepository(client.Database())
+		item, claimed, claimErr := repository.ClaimNotificationEvent(ctx, "notifier-process-new", now, 30*time.Second)
+		if claimErr != nil || !claimed || item.ID != "alert-notification-process-event" || item.Attempts != 1 {
+			t.Fatalf("take over alert event = %+v/%t/%v", item, claimed, claimErr)
+		}
+		delivery := alertingbiz.NotificationDelivery{
+			ID: item.ID + ":channel-alert-process", OrganizationID: item.OrganizationID,
+			ProjectID: item.ProjectID, IncidentID: item.IncidentID, EventID: item.ID,
+			Event: item.Event, ChannelID: "channel-alert-process", ChannelName: "Process takeover",
+			Status: alertingbiz.DeliveryDelivered, Attempts: 1, HTTPStatus: http.StatusNoContent,
+			CreatedAt: now, UpdatedAt: now, DeliveredAt: &now, LastAttemptAt: &now,
+		}
+		if saveErr := repository.SaveNotificationDelivery(ctx, delivery, "notifier-process-new", now); saveErr != nil {
+			t.Fatalf("save alert takeover delivery: %v", saveErr)
+		}
+		if finishErr := repository.FinishNotificationEvent(ctx, item.ID, "notifier-process-new", now, false); finishErr != nil {
+			t.Fatalf("finish alert takeover: %v", finishErr)
+		}
+	case "logs-claim-hold":
+		repository := logsdata.NewMongoExportRepository(client.Database())
+		item, claimed, claimErr := repository.ClaimExport(ctx, "exporter-process-old", now, 3*time.Minute)
+		if claimErr != nil || !claimed || item.ID != "log-export-process" || item.Attempts != 1 {
+			t.Fatalf("claim log export = %+v/%t/%v", item, claimed, claimErr)
+		}
+		select {}
+	case "logs-takeover":
+		repository := logsdata.NewMongoExportRepository(client.Database())
+		item, claimed, claimErr := repository.ClaimExport(ctx, "exporter-process-new", now, 3*time.Minute)
+		if claimErr != nil || !claimed || item.ID != "log-export-process" || item.Attempts != 1 {
+			t.Fatalf("take over log export = %+v/%t/%v", item, claimed, claimErr)
+		}
+		content := []byte("process lease takeover export")
+		digest := sha256.Sum256(content)
+		item.RecordCount, item.UncompressedSize, item.CompressedSize = 1, int64(len(content)), int64(len(content))
+		item.SHA256, item.CompletedAt = hex.EncodeToString(digest[:]), &now
+		if completeErr := repository.CompleteExport(ctx, item, "exporter-process-new", now, content); completeErr != nil {
+			t.Fatalf("complete log export takeover: %v", completeErr)
+		}
+	case "evaluator-claim-hold":
+		lease := alertingdata.NewEvaluatorLease(client.Database())
+		acquired, acquireErr := lease.TryAcquire(ctx, "evaluator-process-old", now, 55*time.Second)
+		if acquireErr != nil || !acquired {
+			t.Fatalf("claim evaluator lease = %t/%v", acquired, acquireErr)
+		}
+		select {}
+	case "evaluator-rejected":
+		lease := alertingdata.NewEvaluatorLease(client.Database())
+		acquired, acquireErr := lease.TryAcquire(ctx, "evaluator-process-early", now, 55*time.Second)
+		if acquireErr != nil || acquired {
+			t.Fatalf("active evaluator lease acquisition = %t/%v", acquired, acquireErr)
+		}
+	case "evaluator-takeover":
+		lease := alertingdata.NewEvaluatorLease(client.Database())
+		acquired, acquireErr := lease.TryAcquire(ctx, "evaluator-process-new", now, 55*time.Second)
+		if acquireErr != nil || !acquired {
+			t.Fatalf("take over evaluator lease = %t/%v", acquired, acquireErr)
+		}
+	default:
+		t.Fatalf("unsupported helper mode %q", mode)
+	}
+}
+
+func verifyObservabilityWorkerProcessTakeover(
+	t *testing.T,
+	ctx context.Context,
+	uri string,
+	database *drivermongo.Database,
+) {
+	t.Helper()
+	now := time.Date(2026, 10, 3, 8, 30, 0, 0, time.UTC)
+	if _, err := database.Collection("alert_notification_events").InsertOne(ctx, bson.D{
+		{Key: "_id", Value: "alert-notification-process-event"},
+		{Key: "organization_id", Value: "org-alert-process"}, {Key: "project_id", Value: "project-alert-process"},
+		{Key: "incident_id", Value: "incident-alert-process"}, {Key: "event", Value: string(alertingbiz.NotificationEventOpened)},
+		{Key: "status", Value: "pending"}, {Key: "attempts", Value: 0}, {Key: "next_attempt_at", Value: now},
+		{Key: "created_at", Value: now}, {Key: "updated_at", Value: now},
+		{Key: "expires_at", Value: now.Add(90 * 24 * time.Hour)},
+	}); err != nil {
+		t.Fatalf("seed process alert event: %v", err)
+	}
+	if _, err := database.Collection("log_export_jobs").InsertOne(ctx, bson.D{
+		{Key: "_id", Value: "log-export-process"}, {Key: "organization_id", Value: "org-log-process"},
+		{Key: "project_id", Value: "project-log-process"},
+		{Key: "query", Value: logsbiz.Query{ProjectID: "project-log-process", From: now.Add(-time.Hour), To: now}},
+		{Key: "status", Value: logsbiz.ExportQueued}, {Key: "created_by", Value: "user-log-process"},
+		{Key: "created_at", Value: now}, {Key: "expires_at", Value: now.Add(24 * time.Hour)},
+		{Key: "attempts", Value: 0}, {Key: "next_attempt_at", Value: now},
+	}); err != nil {
+		t.Fatalf("seed process log export: %v", err)
+	}
+
+	runCrashTakeover := func(mode string, claimed bson.D, takeoverMode string, takeoverAt time.Time) {
+		t.Helper()
+		command, output := startObservabilityLeaseHelper(t, uri, mode, now)
+		deadline := time.Now().Add(15 * time.Second)
+		for time.Now().Before(deadline) {
+			collection := database.Collection("alert_notification_events")
+			if strings.HasPrefix(mode, "logs-") {
+				collection = database.Collection("log_export_jobs")
+			}
+			count, countErr := collection.CountDocuments(ctx, claimed)
+			if countErr == nil && count == 1 {
+				break
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		collection := database.Collection("alert_notification_events")
+		if strings.HasPrefix(mode, "logs-") {
+			collection = database.Collection("log_export_jobs")
+		}
+		if count, countErr := collection.CountDocuments(ctx, claimed); countErr != nil || count != 1 {
+			_ = command.Process.Kill()
+			_, _ = command.Process.Wait()
+			t.Fatalf("helper %s did not claim work (%d/%v): %s", mode, count, countErr, output.String())
+		}
+		if killErr := command.Process.Kill(); killErr != nil {
+			t.Fatalf("SIGKILL helper %s: %v", mode, killErr)
+		}
+		_, _ = command.Process.Wait()
+		runObservabilityLeaseHelper(t, uri, takeoverMode, takeoverAt)
+	}
+
+	runCrashTakeover(
+		"alert-claim-hold",
+		bson.D{{Key: "_id", Value: "alert-notification-process-event"}, {Key: "lease_owner", Value: "notifier-process-old"}},
+		"alert-takeover", now.Add(31*time.Second),
+	)
+	alertRepository := alertingdata.NewMongoRepository(database)
+	delivery, err := alertRepository.GetNotificationDelivery(ctx, "alert-notification-process-event", "channel-alert-process")
+	if err != nil || delivery.Status != alertingbiz.DeliveryDelivered || delivery.Attempts != 1 {
+		t.Fatalf("process alert delivery = %+v/%v", delivery, err)
+	}
+	var alertEvent bson.M
+	if err := database.Collection("alert_notification_events").FindOne(ctx,
+		bson.D{{Key: "_id", Value: "alert-notification-process-event"}}).Decode(&alertEvent); err != nil || alertEvent["status"] != "completed" {
+		t.Fatalf("process alert event = %+v/%v", alertEvent, err)
+	}
+
+	runCrashTakeover(
+		"logs-claim-hold",
+		bson.D{{Key: "_id", Value: "log-export-process"}, {Key: "lease.owner", Value: "exporter-process-old"}},
+		"logs-takeover", now.Add(3*time.Minute+time.Second),
+	)
+	logRepository := logsdata.NewMongoExportRepository(database)
+	job, err := logRepository.GetExport(ctx, "org-log-process", "log-export-process")
+	if err != nil || job.Status != logsbiz.ExportReady || job.Attempts != 1 {
+		t.Fatalf("process log export = %+v/%v", job, err)
+	}
+	content, err := logRepository.ReadExportContent(ctx, "org-log-process", "log-export-process")
+	if err != nil || string(content) != "process lease takeover export" {
+		t.Fatalf("process log export content = %q/%v", content, err)
+	}
+
+	evaluator, evaluatorOutput := startObservabilityLeaseHelper(t, uri, "evaluator-claim-hold", now)
+	evaluatorFilter := bson.D{{Key: "_id", Value: "alert-evaluator"}, {Key: "owner", Value: "evaluator-process-old"}}
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		count, countErr := database.Collection("alert_worker_leases").CountDocuments(ctx, evaluatorFilter)
+		if countErr == nil && count == 1 {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if count, countErr := database.Collection("alert_worker_leases").CountDocuments(ctx, evaluatorFilter); countErr != nil || count != 1 {
+		_ = evaluator.Process.Kill()
+		_, _ = evaluator.Process.Wait()
+		t.Fatalf("evaluator helper did not claim lease (%d/%v): %s", count, countErr, evaluatorOutput.String())
+	}
+	runObservabilityLeaseHelper(t, uri, "evaluator-rejected", now.Add(54*time.Second))
+	if killErr := evaluator.Process.Kill(); killErr != nil {
+		t.Fatalf("SIGKILL evaluator helper: %v", killErr)
+	}
+	_, _ = evaluator.Process.Wait()
+	runObservabilityLeaseHelper(t, uri, "evaluator-takeover", now.Add(56*time.Second))
+	if count, countErr := database.Collection("alert_worker_leases").CountDocuments(ctx,
+		bson.D{{Key: "_id", Value: "alert-evaluator"}, {Key: "owner", Value: "evaluator-process-new"}}); countErr != nil || count != 1 {
+		t.Fatalf("evaluator process takeover = %d/%v", count, countErr)
+	}
+}
+
+func startObservabilityLeaseHelper(
+	t *testing.T,
+	uri string,
+	mode string,
+	now time.Time,
+) (*exec.Cmd, *bytes.Buffer) {
+	t.Helper()
+	command := exec.Command(os.Args[0], "-test.run=^TestObservabilityWorkerLeaseProcessHelper$", "-test.v")
+	command.Env = append(os.Environ(),
+		"OWNDOCK_OBSERVABILITY_LEASE_HELPER="+mode,
+		"OWNDOCK_OBSERVABILITY_LEASE_MONGODB_URI="+uri,
+		"OWNDOCK_OBSERVABILITY_LEASE_NOW="+now.Format(time.RFC3339Nano),
+	)
+	var output bytes.Buffer
+	command.Stdout, command.Stderr = &output, &output
+	if err := command.Start(); err != nil {
+		t.Fatalf("start observability lease helper %s: %v", mode, err)
+	}
+	return command, &output
+}
+
+func runObservabilityLeaseHelper(t *testing.T, uri, mode string, now time.Time) {
+	t.Helper()
+	command, output := startObservabilityLeaseHelper(t, uri, mode, now)
+	if err := command.Wait(); err != nil {
+		t.Fatalf("observability lease helper %s: %v\n%s", mode, err, output.String())
+	}
 }
 
 func verifyBuildWorkerSIGKILLRecovery(t *testing.T, ctx context.Context, uri string, client *Client) {
@@ -1916,6 +2438,15 @@ func verifyRuntimeInventoryViewsIntegration(
 		len(projectPage.Items[0].Attributes) != 0 {
 		t.Fatalf("project inventory = %+v", projectPage)
 	}
+	organizationSummary, err := views.SummarizeProjects(ctx, organizationID, []string{projectID, projectID})
+	if err != nil || organizationSummary.Present != 1 || organizationSummary.Running != 1 ||
+		organizationSummary.NoHealthcheck != 1 || organizationSummary.Absent != 0 {
+		t.Fatalf("organization container summary = %+v/%v", organizationSummary, err)
+	}
+	crossOrganizationSummary, err := views.SummarizeProjects(ctx, "other-organization", []string{projectID})
+	if err != nil || crossOrganizationSummary != (runtimeinventorybiz.ContainerHealthSummary{}) {
+		t.Fatalf("cross-organization summary = %+v/%v", crossOrganizationSummary, err)
+	}
 	seen := make(map[string]struct{}, resourceCount)
 	cursor := ""
 	foundForged := false
@@ -1970,6 +2501,10 @@ func verifyRuntimeInventoryViewsIntegration(
 	present, err := views.ListHost(ctx, organizationID, hostID, runtimeinventorybiz.ViewQuery{Limit: 100})
 	if err != nil || len(present.Items) != 0 {
 		t.Fatalf("present host inventory after empty observation = %+v/%v", present, err)
+	}
+	emptySummary, err := views.SummarizeProjects(ctx, organizationID, []string{projectID})
+	if err != nil || emptySummary != (runtimeinventorybiz.ContainerHealthSummary{}) {
+		t.Fatalf("current container summary after empty observation = %+v/%v", emptySummary, err)
 	}
 	absentProject, err := views.ListProject(ctx, organizationID, projectID, runtimeinventorybiz.ViewQuery{
 		IncludeAbsent: true, Limit: 100,
@@ -3021,7 +3556,7 @@ func verifyApplicationRouteIntegration(t *testing.T, ctx context.Context, client
 		t.Fatalf("duplicate hostname error = %v", err)
 	}
 	second := newRoute("route-integration-second", "admin.integration.example.com")
-	if _, err := repository.Create(ctx, second); err != nil {
+	if err := client.WithinTransaction(ctx, func(tx context.Context) error { _, err := repository.Create(tx, second); return err }); err != nil {
 		t.Fatalf("allocate second route slot: %v", err)
 	}
 	items, err := repository.List(ctx, route.OrganizationID, route.ProjectID)
@@ -3492,7 +4027,7 @@ func verifyBuildSourceRepositoryIntegration(
 		buildbiz.BuildResources{}, 0, 0, true, runtimespec.Spec{},
 		[]buildbiz.AutomaticDeploymentRule{{
 			EnvironmentID: developmentID, RuntimeTargetID: runtimeTargetID,
-		}}, "build-request-4",
+		}}, buildbiz.Pipeline{Checks: []string{"lint", "test"}, Target: "runtime"}, "build-request-4",
 	)
 	if err != nil || configuration.Version != 1 ||
 		configuration.DockerfilePath != "Dockerfile" ||
@@ -3505,7 +4040,7 @@ func verifyBuildSourceRepositoryIntegration(
 		"", "", nil, registryID, "registry.example.com/team/staging", "",
 		buildbiz.BuildResources{}, 0, 0, true, runtimespec.Spec{},
 		[]buildbiz.AutomaticDeploymentRule{{EnvironmentID: stagingID, RuntimeTargetID: runtimeTargetID}},
-		"build-request-staging-auto",
+		buildbiz.Pipeline{}, "build-request-staging-auto",
 	); !errors.Is(err, buildbiz.ErrAutomaticDeploymentDenied) {
 		t.Fatalf("staging automatic deployment configuration error = %v", err)
 	}
@@ -5061,6 +5596,10 @@ func assertRuntimeInventoryViewIndexes(
 			"organization_id", "managed_host_id", "runtime_target_id", "kind",
 			"name", "runtime_id", "presence",
 		},
+		"idx_runtime_inventory_organization_summary": {
+			"organization_id", "project_id", "managed", "kind", "presence",
+			"container.state", "container.health",
+		},
 	}
 	for _, document := range documents {
 		want, relevant := expected[document.Name]
@@ -5325,6 +5864,45 @@ func assertUserInvitationIndexes(t *testing.T, ctx context.Context, database *dr
 	}
 	if len(expected) != 0 {
 		t.Fatalf("missing user invitation indexes: %v", expected)
+	}
+}
+
+func assertPasswordResetIndexes(t *testing.T, ctx context.Context, database *drivermongo.Database) {
+	t.Helper()
+	type indexDocument struct {
+		Name               string `bson:"name"`
+		Unique             bool   `bson:"unique,omitempty"`
+		ExpireAfterSeconds *int64 `bson:"expireAfterSeconds,omitempty"`
+	}
+	cursor, err := database.Collection("password_resets").Indexes().List(ctx)
+	if err != nil {
+		t.Fatalf("list password reset indexes: %v", err)
+	}
+	defer cursor.Close(ctx)
+	var documents []indexDocument
+	if err := cursor.All(ctx, &documents); err != nil {
+		t.Fatalf("decode password reset indexes: %v", err)
+	}
+	expected := map[string]string{
+		"uniq_password_reset_token_hash": "unique",
+		"idx_password_reset_user_status": "ordinary",
+		"ttl_password_reset":             "ttl",
+	}
+	for _, document := range documents {
+		kind, ok := expected[document.Name]
+		if !ok {
+			continue
+		}
+		if kind == "unique" && !document.Unique {
+			t.Fatalf("password reset token index is not unique")
+		}
+		if kind == "ttl" && (document.ExpireAfterSeconds == nil || *document.ExpireAfterSeconds != 0) {
+			t.Fatalf("password reset TTL index = %v, want 0", document.ExpireAfterSeconds)
+		}
+		delete(expected, document.Name)
+	}
+	if len(expected) != 0 {
+		t.Fatalf("missing password reset indexes: %v", expected)
 	}
 }
 

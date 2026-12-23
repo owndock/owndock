@@ -130,6 +130,7 @@ func TestManagedIngressDeploymentWorkerEngineAndGatewayIntegration(t *testing.T)
 	fence := &managedIngressIntegrationFence{}
 	runtimeGateway, err := deploymentdata.NewAgentDockerGateway(
 		dispatcher, fence, newCommandID, clock, 30*time.Second,
+		[]byte("01234567890123456789012345678901"),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -710,10 +711,12 @@ func managedIngressIntegrationPlan(
 	return deploymentbiz.ExecutionPlan{
 		DeploymentID: deploymentID, WorkerID: "worker-one",
 		FencingToken: sequence, CutoverSequence: sequence,
+		OrganizationID: "integration-organization", ReleaseID: "integration-release",
 		ProjectID: "integration-project", ApplicationID: "integration-application",
 		EnvironmentID: "integration-environment", RuntimeTargetID: "integration-target",
 		ImageDigest: agentDockerIntegrationImage, TargetConnection: connection,
 		ContainerName: containerName,
+		ManagedHostID: "managed-ingress-host",
 		RuntimeSpec: runtimespec.Spec{
 			Ports:     []runtimespec.Port{{Name: "http", ContainerPort: 80, Protocol: "tcp"}},
 			Resources: runtimespec.Resources{CPUMilli: 100, MemoryBytes: 64 * 1024 * 1024},

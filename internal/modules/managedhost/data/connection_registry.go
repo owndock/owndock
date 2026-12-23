@@ -247,6 +247,16 @@ func (r *ConnectionRegistry) Unregister(hostID, sessionID string) {
 	r.mu.Unlock()
 }
 
+func (r *ConnectionRegistry) SupportsContainerControl(host string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	c := r.connections[host]
+	if c == nil {
+		return false
+	}
+	_, ok := c.capabilities[string(agentprotocol.AgentCommandContainerControl)]
+	return ok
+}
 func (r *ConnectionRegistry) Dispatch(
 	ctx context.Context,
 	hostID string,
@@ -285,6 +295,16 @@ func (r *ConnectionRegistry) Dispatch(
 	if !exists {
 		r.mu.Unlock()
 		return biz.AgentCommandResult{}, biz.ErrAgentCommandInvalid
+	}
+	if (command.Control != nil && command.Control.Name != "") || (command.Deployment != nil && !command.Deployment.Bindings.Empty()) {
+		capability := "resources.v1"
+		if command.Deployment != nil && command.Deployment.Bindings.Multi() {
+			capability = "resources.multi"
+		}
+		if _, ok := connection.capabilities[capability]; !ok {
+			r.mu.Unlock()
+			return biz.AgentCommandResult{}, biz.ErrAgentCapabilityUnavailable
+		}
 	}
 	if _, supported := connection.capabilities[requiredCapability]; !supported {
 		r.mu.Unlock()

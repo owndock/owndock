@@ -239,8 +239,13 @@ func (r Resource) validateSummary() error {
 // caller smuggle arbitrary data under a trusted namespace.
 func AllowedLabel(key string) bool {
 	switch key {
-	case "net.owndock.project_id",
+	case "net.owndock.organization_id",
+		"net.owndock.project_id",
 		"net.owndock.application_id",
+		"net.owndock.environment_id",
+		"net.owndock.release_id",
+		"net.owndock.runtime_target_id",
+		"net.owndock.managed_host_id",
 		"net.owndock.deployment_id":
 		return true
 	default:

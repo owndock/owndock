@@ -8,9 +8,9 @@ OwnDock 首个版本默认采用“构建成功后创建 Release，由人选择�
 | --- | --- | --- |
 | `development` | 手动 | 可以，由 Maintainer/Owner 显式开启 |
 | `staging` | 手动 | 不可以 |
-| `production` | 手动 | 不可以 |
+| `production` | 人工申请，另一名维护者或组织所有者审批 | 不可以 |
 
-`staging` 和 `production` 不存在隐藏开关，也不能通过 Webhook、Trigger Token 或 Developer 权限绕过。以后若加入生产审批、时间窗口和环境保护，会作为单独的治理能力设计。
+`staging` 和 `production` 不存在隐藏开关，也不能通过 Webhook、Trigger Token 或 Developer 权限绕过。新建生产部署、重试和回滚都会进入 `pending_approval`。申请人不能自批。批准时重新检查目标和发布策略，通过后才会排队。拒绝会取消本次部署。
 
 ## 怎样配置
 

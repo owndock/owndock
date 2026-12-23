@@ -60,7 +60,7 @@ func TestAcceptedProductResourceFlow(t *testing.T) {
 	if release.ApplicationID != application.ID || target.ProjectID != project.ID {
 		t.Fatalf("release=%+v target=%+v", release, target)
 	}
-	events, err := useCase.ListAuditEvents(context.Background(), owner, project.ID, 100)
+	events, err := useCase.ListAuditEvents(context.Background(), owner, sharedaudit.Filter{ProjectID: project.ID, Limit: 100})
 	if err != nil {
 		t.Fatalf("ListAuditEvents() error = %v", err)
 	}
@@ -72,6 +72,70 @@ func TestAcceptedProductResourceFlow(t *testing.T) {
 	viewer.Role = security.RoleViewer
 	if _, err := useCase.CreateApplication(context.Background(), viewer, project.ID, "Denied", "request-5"); err != security.ErrForbidden {
 		t.Fatalf("viewer CreateApplication() error = %v, want ErrForbidden", err)
+	}
+}
+
+func TestSearchResourcesIsBoundedSortedAndProjectScoped(t *testing.T) {
+	store := &fakeStore{
+		projects: []Project{
+			{ID: "project-a", OrganizationID: "organization", Name: "API Platform"},
+			{ID: "project-b", OrganizationID: "other", Name: "API Secret"},
+		},
+		applications: []Application{
+			{ID: "application-a", ProjectID: "project-a", Name: "API Gateway", Status: ProductResourceStatusActive},
+			{ID: "application-b", ProjectID: "project-b", Name: "API Hidden", Status: ProductResourceStatusActive},
+		},
+		environments: []Environment{{ID: "environment-a", ProjectID: "project-a", Name: "API Staging", Status: ProductResourceStatusActive}},
+	}
+	useCase := NewUseCaseWithEnvironment(
+		store, store, store, store, store, transaction.Passthrough{},
+		&fakeAudits{}, &fakeAudits{}, func() (string, error) { return "id", nil }, time.Now,
+	).WithSearch(store)
+	owner := security.Principal{UserID: "owner", OrganizationID: "organization", SessionID: "session", Role: security.RoleOwner}
+	items, truncated, err := useCase.SearchResources(t.Context(), owner, " api ", nil, 2)
+	if err != nil || !truncated || len(items) != 2 {
+		t.Fatalf("SearchResources() = %+v, truncated=%t, error=%v", items, truncated, err)
+	}
+	if items[0].Type != SearchResourceProject || items[0].ID != "project-a" ||
+		items[1].Type != SearchResourceApplication || items[1].ProjectName != "API Platform" {
+		t.Fatalf("ordered search results = %+v", items)
+	}
+	for _, item := range items {
+		if item.ProjectID == "project-b" {
+			t.Fatalf("cross-organization result leaked: %+v", item)
+		}
+	}
+	if _, _, err := useCase.SearchResources(t.Context(), owner, "a", nil, 20); !errors.Is(err, ErrInvalidSearch) {
+		t.Fatalf("short query error = %v", err)
+	}
+}
+
+func TestAuditExportIsBoundedAndAudited(t *testing.T) {
+	store := &fakeStore{}
+	audits := &fakeAudits{events: []sharedaudit.Event{{
+		ID: "event-1", OrganizationID: "organization", ProjectID: "project-1", ActorID: "owner",
+		Action: "deployment.create", ResourceType: "deployment", ResourceID: "deployment-1", CreatedAt: time.Unix(99, 0),
+	}}}
+	useCase := NewUseCase(
+		store, store, store, store, transaction.Passthrough{}, audits, audits,
+		func() (string, error) { return "audit-export-1", nil }, func() time.Time { return time.Unix(100, 0) },
+	)
+	owner := security.Principal{UserID: "owner", OrganizationID: "organization", SessionID: "session", Role: security.RoleOwner}
+	items, err := useCase.ExportAuditEvents(context.Background(), owner, sharedaudit.Filter{Action: "deployment.create"}, "request-export")
+	if err != nil || len(items) != 1 {
+		t.Fatalf("ExportAuditEvents() items = %d, error = %v", len(items), err)
+	}
+	last := audits.events[len(audits.events)-1]
+	if last.Action != "audit.export" || last.RequestID != "request-export" || last.ResourceType != "audit_events" {
+		t.Fatalf("export audit event = %+v", last)
+	}
+
+	audits.events = make([]sharedaudit.Event, 1001)
+	for index := range audits.events {
+		audits.events[index] = sharedaudit.Event{ID: fmt.Sprintf("event-%04d", index), OrganizationID: "organization"}
+	}
+	if _, err := useCase.ExportAuditEvents(context.Background(), owner, sharedaudit.Filter{}, "request-large"); !errors.Is(err, ErrAuditExportTooLarge) {
+		t.Fatalf("large ExportAuditEvents() error = %v, want ErrAuditExportTooLarge", err)
 	}
 }
 
@@ -552,18 +616,72 @@ type templateCatalogStub struct {
 	item Template
 }
 
-func (s templateCatalogStub) ListTemplates(context.Context) ([]Template, error) {
+func (s templateCatalogStub) ListTemplates(context.Context, string) ([]Template, error) {
 	return []Template{s.item}, nil
 }
 
 func (s templateCatalogStub) GetTemplate(
 	_ context.Context,
+	_ string,
 	id string,
 ) (Template, error) {
 	if id != s.item.ID {
 		return Template{}, ErrNotFound
 	}
 	return s.item, nil
+}
+
+func (s templateCatalogStub) CreateTemplate(
+	_ context.Context, _ string, item Template, _ string, _ time.Time,
+) (Template, error) {
+	return item, nil
+}
+
+func (s templateCatalogStub) UpdateTemplate(
+	_ context.Context, _ string, item Template, _ uint64, _ string, _ time.Time,
+) (Template, error) {
+	return item, nil
+}
+
+type customTemplateCatalogProbe struct {
+	items map[string]Template
+}
+
+func (s *customTemplateCatalogProbe) ListTemplates(context.Context, string) ([]Template, error) {
+	items := make([]Template, 0, len(s.items))
+	for _, item := range s.items {
+		items = append(items, item)
+	}
+	return items, nil
+}
+
+func (s *customTemplateCatalogProbe) GetTemplate(_ context.Context, _ string, id string) (Template, error) {
+	item, ok := s.items[id]
+	if !ok {
+		return Template{}, ErrNotFound
+	}
+	return item, nil
+}
+
+func (s *customTemplateCatalogProbe) CreateTemplate(
+	_ context.Context, _ string, item Template, _ string, _ time.Time,
+) (Template, error) {
+	if _, exists := s.items[item.ID]; exists {
+		return Template{}, ErrTemplateConflict
+	}
+	s.items[item.ID] = item
+	return item, nil
+}
+
+func (s *customTemplateCatalogProbe) UpdateTemplate(
+	_ context.Context, _ string, item Template, expectedVersion uint64, _ string, _ time.Time,
+) (Template, error) {
+	current, exists := s.items[item.ID]
+	if !exists || current.Version != expectedVersion {
+		return Template{}, ErrTemplateConflict
+	}
+	s.items[item.ID] = item
+	return item, nil
 }
 
 func TestCreateApplicationFromTemplatePersistsAuditableSnapshot(t *testing.T) {
@@ -658,6 +776,76 @@ func TestTemplateCatalogRequiresIdentityAndConfiguredCatalog(t *testing.T) {
 		t.Context(), security.Principal{}, template.ID,
 	); err != security.ErrUnauthenticated {
 		t.Fatalf("unauthenticated template error = %v", err)
+	}
+}
+
+func TestOwnerCreatesAndVersionsCustomTemplate(t *testing.T) {
+	catalog := &customTemplateCatalogProbe{items: make(map[string]Template)}
+	audits := &fakeAudits{}
+	sequence := 0
+	useCase := NewUseCase(
+		&fakeStore{}, &fakeStore{}, &fakeStore{}, &fakeStore{},
+		transaction.Passthrough{}, audits, audits,
+		func() (string, error) {
+			sequence++
+			return fmt.Sprintf("id-%d", sequence), nil
+		},
+		func() time.Time { return time.Unix(100, 0).UTC() },
+	).WithTemplates(catalog)
+	owner := security.Principal{
+		UserID: "owner", OrganizationID: "organization", SessionID: "session", Role: security.RoleOwner,
+	}
+	input := Template{
+		ID: "go-service", Version: 99, BuiltIn: true,
+		Name:        LocalizedText{English: "Go service", SimplifiedChinese: "Go 服务"},
+		Description: LocalizedText{English: "Go HTTP defaults", SimplifiedChinese: "Go HTTP 默认配置"},
+		Preset: TemplatePreset{
+			DockerfilePath: "Dockerfile", ContextPath: ".",
+			RuntimeSpec: runtimespec.Spec{
+				Ports:     []runtimespec.Port{{Name: "http", ContainerPort: 8080}},
+				Resources: runtimespec.Resources{CPUMilli: 500, MemoryBytes: 512 * 1024 * 1024},
+			},
+		},
+	}
+	created, err := useCase.CreateTemplate(t.Context(), owner, input, "request-create")
+	if err != nil || created.Version != 1 || created.BuiltIn {
+		t.Fatalf("CreateTemplate() = %+v, %v", created, err)
+	}
+	input.Name.English = "Go web service"
+	updated, err := useCase.UpdateTemplate(
+		t.Context(), owner, created.ID, input, created.Version, "request-update",
+	)
+	if err != nil || updated.Version != 2 || updated.Name.English != "Go web service" {
+		t.Fatalf("UpdateTemplate() = %+v, %v", updated, err)
+	}
+	if len(audits.events) != 2 || audits.events[0].Action != "template.create" || audits.events[1].Action != "template.update" {
+		t.Fatalf("audits = %+v", audits.events)
+	}
+	viewer := owner
+	viewer.Role = security.RoleViewer
+	if _, err := useCase.CreateTemplate(t.Context(), viewer, input, "request-denied"); err != security.ErrForbidden {
+		t.Fatalf("viewer create error = %v, want forbidden", err)
+	}
+	if _, err := useCase.UpdateTemplate(t.Context(), owner, created.ID, input, 1, "request-stale"); err != ErrTemplateConflict {
+		t.Fatalf("stale update error = %v, want conflict", err)
+	}
+}
+
+func TestBuiltInTemplateCannotBeUpdated(t *testing.T) {
+	builtIn := Template{
+		ID: "http-service", Version: 1, BuiltIn: true,
+		Name:        LocalizedText{English: "HTTP service", SimplifiedChinese: "HTTP 服务"},
+		Description: LocalizedText{English: "Web service", SimplifiedChinese: "Web 服务"},
+		Preset:      TemplatePreset{DockerfilePath: "Dockerfile", ContextPath: "."},
+	}
+	store := &fakeStore{}
+	useCase := NewUseCase(
+		store, store, store, store, transaction.Passthrough{}, &fakeAudits{}, &fakeAudits{},
+		func() (string, error) { return "audit-id", nil }, time.Now,
+	).WithTemplates(templateCatalogStub{item: builtIn})
+	owner := security.Principal{UserID: "owner", OrganizationID: "organization", SessionID: "session", Role: security.RoleOwner}
+	if _, err := useCase.UpdateTemplate(t.Context(), owner, builtIn.ID, builtIn, 1, "request"); err != ErrTemplateConflict {
+		t.Fatalf("built-in update error = %v, want conflict", err)
 	}
 }
 
@@ -879,6 +1067,43 @@ type fakeStore struct {
 	environments    []Environment
 	admissionActive *bool
 	admissionErr    error
+}
+
+func (s *fakeStore) SearchProjectResources(
+	_ context.Context, projectIDs []string, query string,
+	types []SearchResourceType, limit int64,
+) ([]SearchResource, error) {
+	allowedProjects := make(map[string]struct{}, len(projectIDs))
+	for _, projectID := range projectIDs {
+		allowedProjects[projectID] = struct{}{}
+	}
+	requested := make(map[SearchResourceType]struct{}, len(types))
+	for _, resourceType := range types {
+		requested[resourceType] = struct{}{}
+	}
+	items := make([]SearchResource, 0)
+	appendMatch := func(resourceType SearchResourceType, id, projectID, name, status string) {
+		if int64(len(items)) >= limit {
+			return
+		}
+		if _, ok := allowedProjects[projectID]; !ok || !strings.Contains(strings.ToLower(name), query) {
+			return
+		}
+		if _, ok := requested[resourceType]; !ok {
+			return
+		}
+		items = append(items, SearchResource{Type: resourceType, ID: id, ProjectID: projectID, Name: name, Status: status})
+	}
+	for _, item := range s.applications {
+		appendMatch(SearchResourceApplication, item.ID, item.ProjectID, item.Name, string(item.Status))
+	}
+	for _, item := range s.environments {
+		appendMatch(SearchResourceEnvironment, item.ID, item.ProjectID, item.Name, string(item.Status))
+	}
+	for _, item := range s.targets {
+		appendMatch(SearchResourceRuntimeTarget, item.ID, item.ProjectID, item.Name, string(item.Status))
+	}
+	return items, nil
 }
 
 func (s *fakeStore) ListProjects(_ context.Context, organizationID string) ([]Project, error) {
@@ -1239,15 +1464,20 @@ func (a *fakeAudits) Record(_ context.Context, event sharedaudit.Event) error {
 	return nil
 }
 
-func (a *fakeAudits) List(_ context.Context, organizationID, projectID string, limit int64) ([]sharedaudit.Event, error) {
+func (a *fakeAudits) List(_ context.Context, organizationID string, query sharedaudit.Filter) ([]sharedaudit.Event, error) {
 	var result []sharedaudit.Event
 	for _, event := range a.events {
-		if event.OrganizationID == organizationID && (projectID == "" || event.ProjectID == projectID) {
-			result = append(result, event)
+		if event.OrganizationID != organizationID || (query.ProjectID != "" && event.ProjectID != query.ProjectID) ||
+			(query.ActorID != "" && event.ActorID != query.ActorID) || (query.Action != "" && event.Action != query.Action) ||
+			(query.ResourceType != "" && event.ResourceType != query.ResourceType) || (query.ResourceID != "" && event.ResourceID != query.ResourceID) ||
+			(query.RequestID != "" && event.RequestID != query.RequestID) || (query.From != nil && event.CreatedAt.Before(*query.From)) ||
+			(query.To != nil && !event.CreatedAt.Before(*query.To)) {
+			continue
 		}
+		result = append(result, event)
 	}
-	if int64(len(result)) > limit {
-		result = result[:limit]
+	if int64(len(result)) > query.Limit {
+		result = result[:query.Limit]
 	}
 	return result, nil
 }

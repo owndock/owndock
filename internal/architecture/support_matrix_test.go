@@ -24,10 +24,23 @@ func TestSupportMatrixTracksLockedBaselines(t *testing.T) {
 		t.Fatal("community release verifier does not enforce the Agent host support baseline")
 	}
 	communityPreflight := readSupportFile(t, filepath.Join(root, "deploy", "preflight-community.sh"))
+	communityPackage := readSupportFile(t, filepath.Join(root, "internal", "tools", "communitypackage", "main.go"))
+	releaseWorkflow := readSupportFile(t, filepath.Join(root, ".github", "workflows", "release.yml"))
 	if !strings.Contains(communityPreflight, `[ "$docker_engine" = `+agentpreflight.SupportedDockerVersion+` ]`) ||
-		!strings.Contains(readSupportFile(t, filepath.Join(root, ".github", "workflows", "release.yml")),
-			"deploy/preflight-community.sh") {
+		!strings.Contains(communityPreflight, "check-mongodb-kernel.sh") ||
+		!strings.Contains(communityPackage, `"deploy/check-mongodb-kernel.sh"`) ||
+		!strings.Contains(releaseWorkflow, "dist/generate-community-package") {
 		t.Fatal("community deployment bundle does not enforce or include the host support baseline")
+	}
+	for _, workflow := range []string{
+		filepath.Join(root, ".github", "workflows", "release.yml"),
+		filepath.Join(root, ".github", "workflows", "community-release-compatibility.yml"),
+	} {
+		contents := readSupportFile(t, workflow)
+		if !strings.Contains(contents, `sha256sum --check --strict COMMUNITY_SHA256SUMS`) ||
+			!strings.Contains(contents, `"${directory}/verify-community-release"`) {
+			t.Fatalf("%s does not bootstrap and execute the signed community verifier", workflow)
+		}
 	}
 
 	for _, baseline := range []struct {

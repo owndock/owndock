@@ -1,0 +1,64 @@
+server:
+  http:
+    address: 0.0.0.0:8000
+    timeout: 30s
+    shutdown_timeout: 15s
+    cors_allowed_origins: []
+
+product:
+  enabled: true
+  vulnerability_rescan_enabled: false
+  vulnerability_rescan_poll_interval: 5m
+  vulnerability_rescan_retry_interval: 6h
+  vulnerability_rescan_operation_timeout: 30s
+  vulnerability_rescan_candidate_limit: 100
+  internal_registry:
+    enabled: true
+    # The bundled compose publishes Registry on loopback for a same-host
+    # installation. Replace with the canonical HTTPS origin in production.
+    public_url: http://127.0.0.1:5000
+    service: owndock-registry
+    issuer: owndock
+    signing_certificate_file: /run/owndock-registry/token-signing.crt
+    signing_private_key_file: /run/owndock-registry/token-signing.key
+    notification_token_file: /run/owndock-registry/notification-token
+    credential_ttl: 15m
+    token_ttl: 5m
+
+runtime:
+  deployment_worker:
+    enabled: true
+    poll_interval: 2s
+    lease_duration: 30s
+    operation_timeout: 10m
+  inventory_worker:
+    enabled: true
+    poll_interval: 2s
+    sync_interval: 5m
+    retry_interval: 30s
+    event_poll_interval: 1s
+    event_wait: 2s
+    lease_duration: 2m
+    operation_timeout: 1m
+    command_timeout: 20s
+    concurrency: 2
+    event_concurrency: 4
+    candidate_limit: 256
+    max_chunk_bytes: 49152
+
+security:
+  bootstrap_token_env: ""
+  bootstrap_token_file: /run/secrets/owndock-bootstrap-token
+  session_ttl: 24h
+
+database:
+  mongo:
+    enabled: true
+    uri_env: ""
+    uri_file: /run/secrets/owndock-mongodb-uri
+    database: owndock
+    connect_timeout: 30s
+    operation_timeout: 10s
+    max_idle_time: 5m
+    min_pool_size: 0
+    max_pool_size: 100

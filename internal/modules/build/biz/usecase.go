@@ -6,11 +6,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/distribution/reference"
 	sharedaudit "github.com/owndock/owndock/internal/shared/audit"
+	"github.com/owndock/owndock/internal/shared/registryauth"
 	"github.com/owndock/owndock/internal/shared/runtimespec"
 	"github.com/owndock/owndock/internal/shared/security"
 	"github.com/owndock/owndock/internal/shared/transaction"
@@ -499,7 +501,7 @@ func (u *UseCase) CreateBuildConfigurationWithReleaseSpec(
 		ctx, principal, projectID, applicationID, name, sourceRepositoryID,
 		dockerfilePath, contextPath, allowedRefs, registryCredentialID,
 		imageRepository, targetPlatform, resources, timeoutSeconds,
-		maxConcurrency, autoCreateRelease, releaseRuntimeSpec, nil, requestID,
+		maxConcurrency, autoCreateRelease, releaseRuntimeSpec, nil, Pipeline{}, requestID,
 	)
 }
 
@@ -517,7 +519,7 @@ func (u *UseCase) CreateBuildConfigurationWithDeliverySpec(
 	autoCreateRelease bool,
 	releaseRuntimeSpec runtimespec.Spec,
 	automaticDeployments []AutomaticDeploymentRule,
-	requestID string,
+	pipeline Pipeline, requestID string,
 ) (BuildConfiguration, error) {
 	if err := principal.Require(security.PermissionBuildConfigurationWrite); err != nil {
 		return BuildConfiguration{}, err
@@ -552,6 +554,10 @@ func (u *UseCase) CreateBuildConfigurationWithDeliverySpec(
 	if err != nil {
 		return BuildConfiguration{}, err
 	}
+	if !pipeline.Valid() {
+		return BuildConfiguration{}, ErrInvalidBuildConfiguration
+	}
+	item.Pipeline = pipeline.Clone()
 	if err := u.validateBuildConfigurationReferences(ctx, item); err != nil {
 		return BuildConfiguration{}, err
 	}
@@ -581,7 +587,7 @@ func (u *UseCase) UpdateBuildConfiguration(
 	if err := principal.Require(security.PermissionBuildConfigurationWrite); err != nil {
 		return BuildConfiguration{}, err
 	}
-	if patch.AutomaticDeployments != nil {
+	if patch.Schedule != nil || patch.RestoreVersion != 0 || patch.AutomaticDeployments != nil {
 		if err := principal.Require(security.PermissionAutomaticDeploymentManage); err != nil {
 			return BuildConfiguration{}, err
 		}
@@ -601,7 +607,17 @@ func (u *UseCase) UpdateBuildConfiguration(
 	if current.Version != expectedVersion {
 		return BuildConfiguration{}, ErrVersionConflict
 	}
+	protected := current.Schedule.Enabled() || current.Pipeline.Approval
+	for _, rule := range current.AutomaticDeployments {
+		protected = protected || !rule.Bindings.Empty()
+	}
+	if protected {
+		if err := principal.Require(security.PermissionAutomaticDeploymentManage); err != nil {
+			return BuildConfiguration{}, err
+		}
+	}
 	updated, err := current.Apply(patch, principal.UserID, u.now().UTC())
+	updated.ScheduleOrg = principal.OrganizationID
 	if err != nil {
 		return BuildConfiguration{}, err
 	}
@@ -620,9 +636,12 @@ func (u *UseCase) UpdateBuildConfiguration(
 			return updateErr
 		}
 		updated = stored
+		action := "build_configuration.update"
+		if patch.RestoreVersion != 0 {
+			action = "build_configuration.restore"
+		}
 		return u.record(
-			transactionContext, principal, auditID,
-			"build_configuration.update", "build_configuration",
+			transactionContext, principal, auditID, action, "build_configuration",
 			updated.ID, projectID, requestID, updated.UpdatedAt,
 		)
 	})
@@ -672,11 +691,16 @@ func (u *UseCase) ReadBuildLogs(ctx context.Context, principal security.Principa
 	if err != nil {
 		return BuildLogPage{}, err
 	}
+	query, err = query.Normalize()
+	if err != nil || query.Check != "" && !slices.Contains(build.Configuration.Pipeline.Checks, query.Check) {
+		return BuildLogPage{}, ErrInvalidBuildLogQuery
+	}
 	page, err := u.buildLogs.ReadBuildLogs(ctx, projectID, buildID, query)
 	if err != nil {
 		return BuildLogPage{}, err
 	}
-	page.Complete = build.Terminal()
+	// A terminal build can still have unread pages. A full page needs a follow-up read.
+	page.Complete = build.Terminal() && len(page.Entries) < query.Limit
 	return page, nil
 }
 
@@ -800,6 +824,88 @@ func (u *UseCase) RegisterExternalArtifact(ctx context.Context, principal securi
 	return item, err
 }
 
+func (u *UseCase) RegisterInternalRegistryArtifact(ctx context.Context, principal security.Principal,
+	projectID, applicationID, imageDigest, eventID string, targetPlatform BuildPlatform,
+	runtimeSpec runtimespec.Spec, requestID string) (Artifact, error) {
+	if err := principal.Require(security.PermissionArtifactCreate); err != nil {
+		return Artifact{}, err
+	}
+	if err := u.requireProject(ctx, principal, projectID); err != nil {
+		return Artifact{}, err
+	}
+	input := ExternalArtifactInput{
+		OrganizationID: principal.OrganizationID, ProjectID: strings.TrimSpace(projectID),
+		ApplicationID: strings.TrimSpace(applicationID), RegistryCredentialID: registryauth.InternalCredentialID,
+		ImageDigest: strings.TrimSpace(imageDigest), TargetPlatform: targetPlatform,
+		Producer: "owndock-internal-registry", RegistrationKey: "registry-event-" + strings.TrimSpace(eventID),
+		ReleaseRuntimeSpec: runtimeSpec,
+	}
+	if !validIdentifier(input.ApplicationID) || !validIdentifier(input.RegistrationKey) ||
+		!input.TargetPlatform.Valid() {
+		return Artifact{}, ErrInvalidArtifact
+	}
+	if u.artifacts == nil || u.applications == nil || u.artifactEvidence == nil || u.artifactProbe == nil {
+		return Artifact{}, ErrArtifactRegistrationUnavailable
+	}
+	if existing, err := u.artifacts.GetArtifactByRegistrationKey(ctx, input.ProjectID,
+		input.RegistrationKey); err == nil {
+		if existing.MatchesInternalRegistry(input) {
+			return existing, nil
+		}
+		return Artifact{}, ErrIdempotencyMismatch
+	} else if !errors.Is(err, ErrNotFound) {
+		return Artifact{}, err
+	}
+	exists, err := u.applications.ApplicationExists(ctx, input.ProjectID, input.ApplicationID)
+	if err != nil {
+		return Artifact{}, err
+	}
+	if !exists {
+		return Artifact{}, ErrNotFound
+	}
+	named, err := reference.ParseNormalizedNamed(input.ImageDigest)
+	canonical, ok := named.(reference.Canonical)
+	if err != nil || !ok {
+		return Artifact{}, ErrInvalidArtifact
+	}
+	if err := u.artifactProbe.ProbeArtifact(ctx, input.ProjectID, input.RegistryCredentialID,
+		canonical.Name(), canonical.Digest().String()); err != nil {
+		return Artifact{}, err
+	}
+	input.ID, err = u.newID()
+	if err != nil {
+		return Artifact{}, err
+	}
+	auditID, err := u.newID()
+	if err != nil {
+		return Artifact{}, err
+	}
+	input.CreatedAt = u.now().UTC()
+	item, err := NewInternalRegistryArtifact(input)
+	if err != nil {
+		return Artifact{}, err
+	}
+	err = u.transaction.WithinTransaction(ctx, func(transactionContext context.Context) error {
+		created, createErr := u.artifacts.CreateArtifact(transactionContext, item)
+		if createErr != nil {
+			return createErr
+		}
+		item = created
+		if evidenceErr := u.artifactEvidence.EnsureArtifactEvidence(transactionContext, item); evidenceErr != nil {
+			return fmt.Errorf("%w: %v", ErrArtifactRegistrationUnavailable, evidenceErr)
+		}
+		return u.record(transactionContext, principal, auditID, "artifact.register_internal_registry", "artifact",
+			item.ID, input.ProjectID, requestID, input.CreatedAt)
+	})
+	if errors.Is(err, ErrDuplicateArtifact) {
+		existing, getErr := u.artifacts.GetArtifactByRegistrationKey(ctx, input.ProjectID, input.RegistrationKey)
+		if getErr == nil && existing.MatchesInternalRegistry(input) {
+			return existing, nil
+		}
+	}
+	return item, err
+}
+
 func (u *UseCase) CreateReleaseFromArtifact(
 	ctx context.Context,
 	principal security.Principal,
@@ -866,6 +972,39 @@ func (u *UseCase) CreateReleaseFromArtifact(
 			return current, nil
 		}
 	}
+	return item, err
+}
+
+func (u *UseCase) ApproveBuild(ctx context.Context, principal security.Principal,
+	projectID, buildID, requestID string) (Build, error) {
+	if err := principal.Require(security.PermissionBuildTriggerManage); err != nil {
+		return Build{}, err
+	}
+	if err := u.requireProject(ctx, principal, projectID); err != nil {
+		return Build{}, err
+	}
+	item, err := u.repository.GetBuild(ctx, projectID, buildID)
+	if err != nil {
+		return Build{}, err
+	}
+	if !item.Configuration.Pipeline.Approval || item.Status != BuildStatusQueued || item.ApprovedBy != "" || principal.UserID == "" {
+		return Build{}, ErrInvalidBuildTransition
+	}
+	expectedVersion, now := item.Version, u.now().UTC()
+	item.ApprovedBy = principal.UserID
+	item.UpdatedAt = now
+	auditID, err := u.newID()
+	if err != nil {
+		return Build{}, err
+	}
+	err = u.transaction.WithinTransaction(ctx, func(transactionContext context.Context) error {
+		var saveErr error
+		item, saveErr = u.repository.SaveBuild(transactionContext, item, expectedVersion)
+		if saveErr != nil {
+			return saveErr
+		}
+		return u.record(transactionContext, principal, auditID, "build.approved", "build", item.ID, projectID, requestID, now)
+	})
 	return item, err
 }
 
@@ -973,6 +1112,44 @@ func (u *UseCase) TriggerManualBuild(
 	projectID, applicationID, configurationID, ref, expectedCommitSHA,
 	idempotencyKey, requestID string,
 ) (Build, error) {
+	return u.triggerGitBuild(ctx, principal, projectID, applicationID, configurationID, ref, expectedCommitSHA, idempotencyKey, requestID, nil)
+}
+
+type ScheduleStore interface {
+	DueConfiguration(context.Context, time.Time) (BuildConfiguration, error)
+	AdvanceSchedule(context.Context, BuildConfiguration, time.Time) error
+}
+
+func (u *UseCase) RunScheduled(ctx context.Context) error {
+	store, ok := u.repository.(ScheduleStore)
+	if !ok {
+		return ErrInvalidBuildConfiguration
+	}
+	now := u.now().UTC()
+	c, err := store.DueConfiguration(ctx, now)
+	if err != nil || c.ID == "" {
+		return err
+	}
+	if c.ScheduleOrg == "" || !c.Schedule.Valid(c.AllowedRefs) || !c.Schedule.Enabled() || c.NextBuild.IsZero() {
+		return ErrInvalidBuildConfiguration
+	}
+	key := fmt.Sprintf("schedule:%s:%d:%d", c.ID, c.Version, c.NextBuild.UnixMilli())
+	const actor = "system:build-schedule"
+	p := security.Principal{UserID: actor, OrganizationID: c.ScheduleOrg, SessionID: actor, Role: security.RoleMaintainer}
+	_, err = u.triggerGitBuild(ctx, p, c.ProjectID, c.ApplicationID, c.ID, c.Schedule.Ref, "", key, key, &c)
+	return err
+}
+
+func (u *UseCase) triggerGitBuild(
+	ctx context.Context,
+	principal security.Principal,
+	projectID, applicationID, configurationID, ref, expectedCommitSHA,
+	idempotencyKey, requestID string, scheduled *BuildConfiguration,
+) (Build, error) {
+	triggerSource, triggerID, action := BuildTriggerSourceManual, "", "build.trigger_manual"
+	if scheduled != nil {
+		triggerSource, triggerID, action = BuildTriggerSourceSchedule, configurationID, "build.trigger_schedule"
+	}
 	if err := principal.Require(security.PermissionBuildTrigger); err != nil {
 		return Build{}, err
 	}
@@ -992,7 +1169,7 @@ func (u *UseCase) TriggerManualBuild(
 	}
 	if existing, replayed, err := u.findBuildReplay(
 		ctx, projectID, applicationID, configurationID, ref,
-		expectedCommitSHA, "", idempotencyKey, BuildTriggerSourceManual,
+		expectedCommitSHA, triggerID, idempotencyKey, triggerSource,
 	); err != nil {
 		return Build{}, err
 	} else if replayed {
@@ -1003,6 +1180,9 @@ func (u *UseCase) TriggerManualBuild(
 	)
 	if err != nil {
 		return Build{}, err
+	}
+	if scheduled != nil && (configuration.Version != scheduled.Version || configuration.Schedule != scheduled.Schedule || !configuration.NextBuild.Equal(scheduled.NextBuild)) {
+		return Build{}, ErrVersionConflict
 	}
 	if !containsString(configuration.AllowedRefs, ref) {
 		return Build{}, ErrRevisionNotFound
@@ -1034,7 +1214,7 @@ func (u *UseCase) TriggerManualBuild(
 	}
 	item, err := NewBuild(
 		id, principal.OrganizationID, projectID, applicationID,
-		configuration, revision, BuildTriggerSourceManual, "",
+		configuration, revision, triggerSource, triggerID,
 		idempotencyKey, principal.UserID, now,
 	)
 	if err != nil {
@@ -1046,6 +1226,15 @@ func (u *UseCase) TriggerManualBuild(
 		); fenceErr != nil {
 			return fenceErr
 		}
+		if scheduled != nil {
+			store, ok := u.repository.(ScheduleStore)
+			if !ok {
+				return ErrInvalidBuildConfiguration
+			}
+			if err := store.AdvanceSchedule(transactionContext, *scheduled, now); err != nil {
+				return err
+			}
+		}
 		created, createErr := u.repository.CreateBuild(transactionContext, item)
 		if createErr != nil {
 			return createErr
@@ -1053,13 +1242,13 @@ func (u *UseCase) TriggerManualBuild(
 		item = created
 		return u.record(
 			transactionContext, principal, auditID,
-			"build.trigger_manual", "build", item.ID, projectID, requestID, now,
+			action, "build", item.ID, projectID, requestID, now,
 		)
 	})
 	if errors.Is(err, ErrDuplicateIdempotency) {
 		existing, replayed, replayErr := u.findBuildReplay(
 			ctx, projectID, applicationID, configurationID, ref,
-			expectedCommitSHA, "", idempotencyKey, BuildTriggerSourceManual,
+			expectedCommitSHA, triggerID, idempotencyKey, triggerSource,
 		)
 		if replayErr != nil {
 			return Build{}, replayErr

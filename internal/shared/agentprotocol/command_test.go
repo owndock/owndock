@@ -32,6 +32,45 @@ func TestAgentRuntimeProbeCommandAndResultValidation(t *testing.T) {
 	}
 }
 
+func TestRouteDiagnosticCommandAndResultAreBounded(t *testing.T) {
+	command := AgentCommand{
+		ID: "diagnostic-1", Kind: AgentCommandDiagnosticRoute,
+		Deadline: time.Unix(1000, 0).UTC(),
+		Diagnostic: &RouteDiagnosticCommand{
+			RouteID: "route-1", Hostname: "app.example.com", Port: 443, UseTLS: true,
+		},
+	}
+	if err := command.Validate(); err != nil || command.Kind.DurableResult() {
+		t.Fatalf("diagnostic validation/durability = %v/%t", err, command.Kind.DurableResult())
+	}
+	if !command.Equivalent(NewCommandDocument(command).Domain()) {
+		t.Fatal("diagnostic command did not survive wire round trip")
+	}
+	result := AgentCommandResult{CommandID: command.ID, Status: AgentCommandSucceeded,
+		Diagnostic: &RouteDiagnosticResult{
+			ResolvedAddresses: []string{"192.0.2.10"},
+			Steps: []DiagnosticStep{
+				{Name: "dns", Status: DiagnosticStepSucceeded, DurationMilliseconds: 2},
+				{Name: "tcp", Status: DiagnosticStepSucceeded, DurationMilliseconds: 3},
+				{Name: "tls", Status: DiagnosticStepSucceeded, DurationMilliseconds: 4, TLSVersion: "TLS 1.3", CertificateNotAfter: time.Unix(2000, 0).UTC()},
+				{Name: "http", Status: DiagnosticStepSucceeded, DurationMilliseconds: 5, HTTPStatus: 200},
+			},
+		}}
+	if err := result.Validate(command); err != nil {
+		t.Fatalf("diagnostic result error = %v", err)
+	}
+	unsafe := command
+	unsafe.Diagnostic = &RouteDiagnosticCommand{RouteID: "route-1", Hostname: "127.0.0.1", Port: 443, UseTLS: true}
+	if !errors.Is(unsafe.Validate(), ErrCommandInvalid) {
+		t.Fatal("diagnostic accepted an IP literal target")
+	}
+	oversized := result
+	oversized.Diagnostic = &RouteDiagnosticResult{ResolvedAddresses: make([]string, 9), Steps: result.Diagnostic.Steps}
+	if !errors.Is(oversized.Validate(command), ErrResultInvalid) {
+		t.Fatal("diagnostic accepted too many addresses")
+	}
+}
+
 func TestDeploymentCommandsAreStrictAndFingerprintSecrets(t *testing.T) {
 	prepare := deploymentCommand(AgentCommandDeploymentPrepare)
 	prepare.Deployment.ImageDigest =
@@ -59,9 +98,12 @@ func TestDeploymentCommandsAreStrictAndFingerprintSecrets(t *testing.T) {
 	}
 
 	stage := deploymentCommand(AgentCommandDeploymentStage)
+	stage.Deployment.OrganizationID = "organization-1"
 	stage.Deployment.ProjectID = "project-1"
+	stage.Deployment.ReleaseID = "release-1"
 	stage.Deployment.ApplicationID = "application-1"
 	stage.Deployment.EnvironmentID = "environment-1"
+	stage.Deployment.ManagedHostID = "host-1"
 	stage.Deployment.ImageDigest =
 		"registry.example.com/team/app@sha256:" + strings.Repeat("a", 64)
 	stage.Deployment.RuntimeSpec = runtimespec.Spec{
@@ -316,9 +358,12 @@ func TestCommandDocumentRoundTripsDeploymentWithoutAliasingSecrets(t *testing.T)
 
 func TestCommandDocumentRoundTripsStageWithoutPorts(t *testing.T) {
 	command := deploymentCommand(AgentCommandDeploymentStage)
+	command.Deployment.OrganizationID = "organization-1"
 	command.Deployment.ProjectID = "project-1"
+	command.Deployment.ReleaseID = "release-1"
 	command.Deployment.ApplicationID = "application-1"
 	command.Deployment.EnvironmentID = "environment-1"
+	command.Deployment.ManagedHostID = "host-1"
 	command.Deployment.ImageDigest =
 		"registry.example.com/team/app@sha256:" + strings.Repeat("a", 64)
 	command.Deployment.RuntimeSpec = runtimespec.Spec{
@@ -509,7 +554,7 @@ func TestRuntimeInventoryEventPollIsTypedBoundedAndNonDurable(t *testing.T) {
 }
 
 func deploymentCommand(kind AgentCommandKind) AgentCommand {
-	return AgentCommand{
+	command := AgentCommand{
 		ID:       "command-1",
 		Kind:     kind,
 		Deadline: time.Unix(1000, 0).UTC(),
@@ -522,6 +567,15 @@ func deploymentCommand(kind AgentCommandKind) AgentCommand {
 			ContainerName:   "owndock-container",
 		},
 	}
+	if kind == AgentCommandDeploymentStage {
+		command.Deployment.OrganizationID = "organization-1"
+		command.Deployment.ProjectID = "project-1"
+		command.Deployment.ReleaseID = "release-1"
+		command.Deployment.ApplicationID = "application-1"
+		command.Deployment.EnvironmentID = "environment-1"
+		command.Deployment.ManagedHostID = "host-1"
+	}
+	return command
 }
 
 func runtimeInventoryCommand(
@@ -570,5 +624,55 @@ func TestAgentResultRejectsMismatchedAndFreeFormValues(t *testing.T) {
 		if !errors.Is(result.Validate(command), ErrResultInvalid) {
 			t.Fatalf("invalid result accepted: %+v", result)
 		}
+	}
+}
+
+func TestContainerControlWireAndReplay(t *testing.T) {
+	c := AgentCommand{ID: "op", Deadline: time.Now().UTC(), Kind: AgentCommandContainerControl, Control: &ContainerControl{OrganizationID: "org", ProjectID: "project", ManagedHostID: "host", RuntimeTargetID: "target", DeploymentID: "deployment", RuntimeID: strings.Repeat("b", 64), Action: "stop"}}
+	raw, err := json.Marshal(NewCommandDocument(c))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var d CommandDocument
+	if json.Unmarshal(raw, &d) != nil || !d.Domain().Equivalent(c) || !c.Kind.DurableResult() {
+		t.Fatal("wire or replay mismatch")
+	}
+	v := d.Domain()
+	v.Control.Action = "restart"
+	if v.Validate() != nil || v.Equivalent(c) {
+		t.Fatal("different actions share identity")
+	}
+	v.Control.Action = "remove"
+	if v.Validate() == nil {
+		t.Fatal("unexpected action accepted")
+	}
+	v = d.Domain()
+	v.Control.RuntimeID = "abc"
+	if v.Validate() == nil {
+		t.Fatal("prefix accepted")
+	}
+	v = d.Domain()
+	v.RuntimeProbe = &RuntimeProbeCommand{RuntimeTargetID: "target"}
+	if v.Validate() == nil {
+		t.Fatal("mixed payload accepted")
+	}
+}
+
+func TestResourceCommandReplay(t *testing.T) {
+	c := AgentCommand{Kind: AgentCommandContainerControl, ID: "id", Deadline: time.Now().Add(time.Minute), Control: &ContainerControl{OrganizationID: "org", ProjectID: "project", RuntimeTargetID: "target", ManagedHostID: "host", Action: "network_create", Name: "private"}}
+	if c.Validate() != nil {
+		t.Fatal(c.Validate())
+	}
+	other := NewCommandDocument(c).Domain()
+	if !other.Equivalent(c) {
+		t.Fatal("wire mismatch")
+	}
+	other.Control.Name = "another"
+	if other.Equivalent(c) {
+		t.Fatal("resource name missing from fingerprint")
+	}
+	other.Control.Action = "network_connect"
+	if other.Validate() == nil {
+		t.Fatal("missing container")
 	}
 }

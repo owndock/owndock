@@ -364,12 +364,15 @@ func (p Presence) Valid() bool {
 // so callers can explain what disappeared without retaining raw Inspect data.
 type State struct {
 	Resource
-	Presence     Presence
-	FirstSeenAt  time.Time
-	LastSeenAt   time.Time
-	AbsentAt     time.Time
-	ReconciledAt time.Time
-	Generation   uint64
+	// RuntimeTargetName is an authorized display projection populated by the
+	// read repository. It is never accepted from Agent inventory payloads.
+	RuntimeTargetName string
+	Presence          Presence
+	FirstSeenAt       time.Time
+	LastSeenAt        time.Time
+	AbsentAt          time.Time
+	ReconciledAt      time.Time
+	Generation        uint64
 }
 
 func (s State) Validate() error {

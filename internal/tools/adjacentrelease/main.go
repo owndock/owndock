@@ -7,18 +7,13 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"regexp"
 	"strings"
 
+	"github.com/owndock/owndock/internal/shared/releaseidentity"
 	"golang.org/x/mod/semver"
 )
 
-const maximumTagLength = 65
-
-var (
-	validReleaseTag = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$`)
-	errInvalidInput = errors.New("adjacent release input is invalid")
-)
+var errInvalidInput = errors.New("adjacent release input is invalid")
 
 func main() {
 	current := flag.String("current", "", "current v-prefixed SemVer release tag")
@@ -70,5 +65,5 @@ func selectPrevious(current string, input io.Reader, requireNewest bool) (string
 }
 
 func validTag(value string) bool {
-	return len(value) <= maximumTagLength && validReleaseTag.MatchString(value) && semver.IsValid(value)
+	return releaseidentity.ValidTag(value) && semver.IsValid(value)
 }

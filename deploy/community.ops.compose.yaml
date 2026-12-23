@@ -1,0 +1,66 @@
+services:
+  ops-init:
+    image: &mongo mongo:8.3.13-noble@sha256:8b4c6e2dc240ee37161808e3fedd0de3f128b38ec7d371a572a83d0bde0983ab
+    network_mode: none
+    user: "0:0"
+    entrypoint: ["/bin/sh","-ec"]
+    command:
+      - |
+        rm -f /keys/tools
+        printf 'uri: "%s"\n' "$$(cat /run/secrets/owndock-mongodb-uri)" > /keys/dump
+        cp /run/secrets/owndock-mongodb-uri /keys/uri
+        cp /run/secrets/owndock-bootstrap-token /api-keys/bootstrap
+        cp /run/secrets/owndock-mongodb-uri /api-keys/uri
+        chmod 0400 /keys/* /api-keys/*
+        chmod 0700 /ops /snapshots /keys /api-keys
+        chown 65532:65532 /ops /snapshots /keys /keys/* /api-keys /api-keys/*
+    volumes: [ops-data:/ops, ops-backups:/snapshots, ops-keys:/keys, api-keys:/api-keys]
+    secrets: [owndock-mongodb-uri, owndock-bootstrap-token]
+  server:
+    depends_on:
+      ops-init:
+        condition: service_completed_successfully
+    environment:
+      OWNDOCK_OPS_MODE: community
+      OWNDOCK_OPS_DIR: /ops
+      OWNDOCK_WEB_DIR: /web
+    volumes:
+      - ops-data:/ops
+      - api-keys:/api-keys:ro
+      - ${OWNDOCK_CONFIG_FILE}:/etc/owndock/config.yaml:ro
+      - ${OWNDOCK_WEB_ROOT}:/web:ro
+    secrets: !reset []
+  ops:
+    image: *mongo
+    user: "65532:65532"
+    init: true
+    restart: unless-stopped
+    depends_on:
+      ops-init:
+        condition: service_completed_successfully
+      mongodb-init:
+        condition: service_completed_successfully
+    environment:
+      HOME: /tmp
+      MONGOSH_DISABLE_TELEMETRY: "1"
+    entrypoint: ["mongosh","--nodb","--quiet","--file","/worker.js"]
+    networks: [data]
+    healthcheck:
+      test: ["CMD-SHELL", 'test -n "$$(find /tmp -maxdepth 1 -name ready -mmin -2)"']
+      interval: 5s
+      timeout: 3s
+      retries: 3
+    read_only: true
+    tmpfs: ["/tmp:size=128m,mode=1777"]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    volumes:
+      - ops-data:/ops
+      - ops-backups:/snapshots
+      - ops-keys:/keys:ro
+      - ./community-ops.js:/worker.js:ro
+volumes:
+  ops-data:
+  ops-backups:
+  ops-keys:
+  api-keys:

@@ -10,6 +10,7 @@ import (
 	managedhostbiz "github.com/owndock/owndock/internal/modules/managedhost/biz"
 	"github.com/owndock/owndock/internal/shared/agentprotocol"
 	"github.com/owndock/owndock/internal/shared/runtimeaccess"
+	"github.com/owndock/owndock/internal/shared/telemetryidentity"
 )
 
 var ErrAgentDockerGatewayUnavailable = errors.New(
@@ -19,11 +20,12 @@ var ErrAgentDockerGatewayUnavailable = errors.New(
 // AgentDockerGateway preserves the Deployment RuntimeGateway contract while
 // splitting remote cutover around the authoritative MongoDB lease fence.
 type AgentDockerGateway struct {
-	dispatcher managedhostbiz.AgentCommandDispatcher
-	fence      biz.FenceValidator
-	newID      func() (string, error)
-	now        func() time.Time
-	timeout    time.Duration
+	dispatcher           managedhostbiz.AgentCommandDispatcher
+	fence                biz.FenceValidator
+	newID                func() (string, error)
+	now                  func() time.Time
+	timeout              time.Duration
+	telemetryIdentityKey []byte
 }
 
 func NewAgentDockerGateway(
@@ -32,17 +34,19 @@ func NewAgentDockerGateway(
 	newID func() (string, error),
 	now func() time.Time,
 	timeout time.Duration,
+	telemetryIdentityKey []byte,
 ) (*AgentDockerGateway, error) {
 	if dispatcher == nil || fence == nil || newID == nil || now == nil ||
-		timeout <= 0 || timeout > 30*time.Minute {
+		timeout <= 0 || timeout > 30*time.Minute || len(telemetryIdentityKey) < 32 {
 		return nil, ErrAgentDockerGatewayUnavailable
 	}
 	return &AgentDockerGateway{
-		dispatcher: dispatcher,
-		fence:      fence,
-		newID:      newID,
-		now:        now,
-		timeout:    timeout,
+		dispatcher:           dispatcher,
+		fence:                fence,
+		newID:                newID,
+		now:                  now,
+		timeout:              timeout,
+		telemetryIdentityKey: append([]byte(nil), telemetryIdentityKey...),
 	}, nil
 }
 
@@ -91,13 +95,46 @@ func (g *AgentDockerGateway) Stage(
 	if err != nil {
 		return err
 	}
+	deployment.OrganizationID = plan.OrganizationID
 	deployment.ProjectID = plan.ProjectID
+	deployment.ReleaseID = plan.ReleaseID
 	deployment.ApplicationID = plan.ApplicationID
 	deployment.EnvironmentID = plan.EnvironmentID
+	deployment.ManagedHostID = plan.ManagedHostID
 	deployment.ImageDigest = plan.ImageDigest
 	deployment.RuntimeSpec = plan.RuntimeSpec
+	deployment.RuntimeSpec.EnvironmentKeys = append([]string(nil), plan.RuntimeSpec.EnvironmentKeys...)
 	deployment.Environment = append([]string(nil), plan.Environment...)
 	deployment.ManagedIngress = plan.ManagedIngress
+	deployment.Bindings = plan.Bindings
+	telemetryProof, err := telemetryidentity.Sign(
+		g.telemetryIdentityKey,
+		telemetryidentity.Identity{
+			OrganizationID: plan.OrganizationID, ProjectID: plan.ProjectID,
+			ApplicationID: plan.ApplicationID, EnvironmentID: plan.EnvironmentID,
+			ReleaseID: plan.ReleaseID, DeploymentID: plan.DeploymentID,
+			RuntimeTargetID: plan.RuntimeTargetID, ManagedHostID: plan.ManagedHostID,
+		},
+	)
+	if err != nil {
+		return executionError(biz.FailureConfiguration, err)
+	}
+	if len(deployment.RuntimeSpec.EnvironmentKeys) >= 100 {
+		return executionError(biz.FailureConfiguration, telemetryidentity.ErrInvalidIdentity)
+	}
+	for _, name := range deployment.RuntimeSpec.EnvironmentKeys {
+		if name == telemetryidentity.EnvironmentVariable {
+			return executionError(biz.FailureConfiguration, telemetryidentity.ErrInvalidIdentity)
+		}
+	}
+	deployment.RuntimeSpec.EnvironmentKeys = append(
+		deployment.RuntimeSpec.EnvironmentKeys,
+		telemetryidentity.EnvironmentVariable,
+	)
+	deployment.Environment = append(
+		deployment.Environment,
+		telemetryidentity.EnvironmentVariable+"="+telemetryProof,
+	)
 
 	return g.dispatch(
 		ctx,
@@ -376,14 +413,22 @@ func (g *AgentDockerGateway) cancelStagedCandidate(
 func agentDeploymentIdentity(
 	plan biz.ExecutionPlan,
 ) (agentprotocol.DeploymentCommand, error) {
-	if err := plan.TargetConnection.Validate(); err != nil ||
-		plan.TargetConnection.Mode != runtimeaccess.ModeAgent {
-		if err == nil {
-			err = runtimeaccess.ErrUnsupportedMode
-		}
+	if err := plan.TargetConnection.Validate(); err != nil {
 		return agentprotocol.DeploymentCommand{}, executionError(
 			biz.FailureConfiguration,
 			err,
+		)
+	}
+	if plan.TargetConnection.Mode != runtimeaccess.ModeAgent {
+		return agentprotocol.DeploymentCommand{}, executionError(
+			biz.FailureConfiguration,
+			runtimeaccess.ErrUnsupportedMode,
+		)
+	}
+	if plan.ManagedHostID == "" || plan.ManagedHostID != plan.TargetConnection.ManagedHostID {
+		return agentprotocol.DeploymentCommand{}, executionError(
+			biz.FailureConfiguration,
+			runtimeaccess.ErrInvalidConnection,
 		)
 	}
 	return agentprotocol.DeploymentCommand{
