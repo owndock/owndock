@@ -89,6 +89,13 @@ cleanup() {
 trap cleanup EXIT HUP INT TERM
 
 sh "$script_directory/prepare-community-secrets.sh" "$secret_directory" >/dev/null
+# Linux Compose bind mounts retain the host UID. Grant only the test
+# consumers read access inside the disposable 0700 fixture directory.
+if [ "$(uname -s)" = Linux ]; then
+  command -v setfacl >/dev/null || { echo "install acl for native Linux integration tests" >&2; exit 1; }
+  setfacl -m u:0:r "$OWNDOCK_MONGODB_KEYFILE_PATH"
+  setfacl -m u:65532:r "$OWNDOCK_BOOTSTRAP_TOKEN_PATH" "$OWNDOCK_MONGODB_URI_PATH"
+fi
 if ! docker compose -f "$compose_file" up -d; then
   docker compose -f "$compose_file" ps -a >&2 || true
   docker compose -f "$compose_file" logs --no-color --tail 100 >&2 || true

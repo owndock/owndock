@@ -89,6 +89,7 @@ jobs:
             printf 'profile=baseline\n' >> "${GITHUB_OUTPUT}"
           fi
       - run: go mod download
+      - run: command -v setfacl || (sudo apt-get update -qq && sudo apt-get install -y acl)
       - name: Run repository-local release candidate gate
         run: make test-release-candidate
       - name: Build deterministic Agent release
@@ -252,6 +253,7 @@ jobs:
         with:
           go-version: 1.26.12
           cache: true
+      - run: command -v setfacl || (sudo apt-get update -qq && sudo apt-get install -y acl)
       - name: Verify native Linux community environment
         shell: bash
         run: |
@@ -437,7 +439,7 @@ jobs:
             --certificate-identity \
               "https://github.com/owndock/owndock/.github/workflows/release.yml@refs/tags/${GITHUB_REF_NAME}" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com
-          deploy/community_process_integration_test.sh \
+          sh deploy/community_process_integration_test.sh \
             "${PREVIOUS_IMAGE}" "${PREVIOUS_VERSION}" \
             "${CURRENT_IMAGE}" "${CURRENT_VERSION}"
           {

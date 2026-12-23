@@ -145,6 +145,9 @@ for public_port in 80 443; do
     fi
     systemctl is-active --quiet owndock-ingress.service && \
         fail "managed Ingress remained active after the TCP port $public_port conflict"
+    # A failed compose up can leave a partially bound gateway behind.
+    docker compose --project-name "$ingress_project" --env-file /etc/owndock/ingress.env \
+        -f /opt/owndock-agent/current/owndock-ingress.compose.yaml down
     docker rm -f -v "$port_blocker" >/dev/null
     systemctl reset-failed owndock-ingress.service
 done
