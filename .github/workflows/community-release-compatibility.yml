@@ -10,6 +10,10 @@ on:
         required: false
         type: boolean
         default: false
+      full:
+        description: Include Registry, BuildKit, build worker, gateway, Loki and Prometheus in online tests
+        type: boolean
+        default: false
       current_tag:
         description: Published release tag to validate
         required: true
@@ -313,8 +317,9 @@ jobs:
             printf -- '- Persistence: login, backup, empty-volume restore, and secret scan passed\n'
           } >> "${GITHUB_STEP_SUMMARY}"
       - name: Verify public Web and Server downloads, online upgrade and rollback
-        if: inputs.online && steps.releases.outputs.has_previous == 'true'
+        if: (inputs.online || inputs.full) && steps.releases.outputs.has_previous == 'true'
         env:
+          FULL: ${{ inputs.full }}
           OLD: ${{ steps.releases.outputs.previous_version }}
           NEW: ${{ steps.releases.outputs.current_version }}
           BASELINE: ${{ steps.images.outputs.previous_image }}
@@ -354,7 +359,38 @@ jobs:
             curl -fsS "$url/api/v1/meta/version" | jq -e --arg v "$1" '.version == $v'
             curl -fsS "$url/release.json" | jq -e --arg v "$1" '.version == $v'
           }
-          sudo env PATH="$PATH" DOCKER_CONFIG="$DOCKER_CONFIG" OWNDOCK_HTTP_PORT=19756 "$lab/$OLD/release/communityctl" install "$state" "$BASELINE"
+          install_env=(OWNDOCK_HTTP_PORT=19756)
+          if [[ "$FULL" == true ]]; then
+            # The previous manifest has already passed the signed checksum check.
+            component() {
+              local ref
+              ref=$(grep -E "^ghcr[.]io/owndock/owndock-$1@sha256:[0-9a-f]{64}$" compatibility/previous/CONTAINER_IMAGES.txt) || return 1
+              [[ "$ref" != *$'\n'* ]] || return 1
+              cosign verify --certificate-identity "https://github.com/owndock/owndock/.github/workflows/release.yml@refs/tags/v$OLD" \
+                --certificate-oidc-issuer https://token.actions.githubusercontent.com "$ref" >/dev/null || return 1
+              printf '%s' "$ref"
+            }
+            worker=$(component build-worker)
+            gateway=$(component egress-gateway)
+            install_env+=(OWNDOCK_PROFILE=full OWNDOCK_REGISTRY_PORT=19757 OWNDOCK_BUILD_WORKER_IMAGE="$worker" OWNDOCK_EGRESS_GATEWAY_IMAGE="$gateway")
+          fi
+          full_check() {
+            [[ "$FULL" == true ]] || return 0
+            test "$(sudo cat "$state/profile")" = full
+            local project service id
+            project=$(sudo cat "$state/project")
+            for service in server ops mongodb registry registry-edge buildkit build-worker build-egress-gateway loki prometheus; do
+              id=$(docker ps -q --filter "label=com.docker.compose.project=$project" --filter "label=com.docker.compose.service=$service")
+              test "$(docker inspect -f '{{.State.Status}}' "$id")" = running
+              if [[ "$service" == build-worker || "$service" == build-egress-gateway ]]; then
+                docker inspect -f '{{.Config.Image}}' "$id" | grep -Fx -f "compatibility/$1/CONTAINER_IMAGES.txt"
+              fi
+            done
+            test "$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:19757/v2/)" = 401
+            echo "Full stack verified against $1"
+          }
+          sudo env PATH="$PATH" DOCKER_CONFIG="$DOCKER_CONFIG" "${install_env[@]}" "$lab/$OLD/release/communityctl" install "$state" "$BASELINE"
+          full_check previous
           check_version "$OLD" "$BASELINE"
           password=$(openssl rand -hex 20)
           printf 'X-OwnDock-Bootstrap-Token: %s\n' "$(sudo cat "$state/secrets/owndock-bootstrap-token")" >"$lab/header"
@@ -362,7 +398,7 @@ jobs:
           jq '.organization_name="Upgrade test"' "$lab/login" | curl -fsS -H @"$lab/header" -H 'Content-Type: application/json' --data-binary @- "$url/api/v1/auth/bootstrap" >/dev/null
           for version in "$NEW" "$OLD"; do
             sudo env PATH="$PATH" DOCKER_CONFIG="$DOCKER_CONFIG" "$lab/$version/release/community-online" "$state" "$version"
-            if [[ "$version" == "$NEW" ]]; then check_version "$NEW" "$CANDIDATE"; else check_version "$OLD" "$BASELINE"; fi
+            if [[ "$version" == "$NEW" ]]; then check_version "$NEW" "$CANDIDATE"; full_check current; else check_version "$OLD" "$BASELINE"; full_check previous; fi
             curl -fsS -H 'Content-Type: application/json' --data-binary "@$lab/login" "$url/api/v1/auth/login" | jq -e 'has("access_token")'
           done
           echo "Public download, login, online upgrade and rollback passed on ${{ matrix.goarch }}" >> "$GITHUB_STEP_SUMMARY"
