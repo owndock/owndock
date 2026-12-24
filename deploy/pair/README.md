@@ -298,4 +298,11 @@ python3 deploy/pair/install_ingress.py /tmp/od-ingress control-host standby-host
 3. 运行 `systemd-run --wait /bin/bash /run/od-api-roll/monitored-switch.sh`。检查 probe.json 中的采样数和失败数，再核对主进程版本、/readyz、Agent 和业务路由。探测失败需人工复核当前运行版本，避免重复切换。
 4. 主进程切换失败时脚本尝试还原旧程序。若主进程仍未就绪，保留临时进程与转发，先修复主进程。用 `curl --interface 127.0.0.2 -fsS http://127.0.0.1:18000/readyz` 绕过转发确认恢复。确认主进程健康、临时规则撤回且临时连接已排空后，停止 od-api-bridge，移除临时单元和启动脚本，归档探测结果。保留原程序用于回退。
 
+### Web 升级与恢复管理
+
+- Web 升级适用于已安装双节点运维服务的私网 API。先更新备用机接收端、控制机的任务服务及支持 idle 的 event-reader。由管理员核对构建来源和摘要，将程序以 root 所有、0755 权限安装为 /opt/owndock-control/server.pitr-stage。在 /var/lib/owndock-control 下运行 `python3 /opt/owndock-control/online.py EXPECTED_SHA256`，用来自可信发布记录的实际摘要替换参数。组织所有者在系统设置中核对摘要后确认。任务遇到内存不足最多等待 48 秒。若进入 check_required，先按上节核对版本、探测和临时转发。避免并行手动交接。
+- 时间点恢复实例可以按原期限追加 1、7、14 或 30 天。备用机 Docker 标签保存初始到期时间，续期后按容器 ID 查询 /var/lib/owndock-renewals 中的记录。当前期限内，剩余 24 小时和 1 小时各提醒一次。新建 1 天实例会立即进入第一档。停机实例同样提醒。
+- 在控制机工作目录创建 weekly-drills 文件启用低峰演练，移走该文件即可停用。每天 UTC 20 时段检查已启用计划的业务数据库。过去七天没有成功恢复验证时选取最近可用备份，失败后至少等待一天。按任务串行执行，手动请求和备份优先。仅在任务启动之前等待容量恢复。默认不对未登记数据库操作。
+- 备用机按需恢复。将匹配的控制程序、standby-check.sh、isolated-takeover.sh 及由可信构建生成的校验清单 program.sha256 放到 root 专用的 /opt/owndock-standby。先更新备用机 control-store，再更新控制机 control-backup。控制机完成异地备份回读校验后同步 verified.receipt。运行 standby-check.sh 复核程序、加密包、镜像和剩余资源。回执与备份同机，独立恢复前仍需比对离线留存的可信摘要。解密密钥单独保管。隔离演练仅操作断网容器。正式接管需要人工确认原主库已经隔离且无法写入，再决定是否开放新入口。
+
 运行 cloud_bridge.py 时，请将控制端的 SSH 别名作为唯一参数传入。构建节点心跳沿用该别名。

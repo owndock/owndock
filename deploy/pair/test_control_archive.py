@@ -34,3 +34,21 @@ if [[ ${1:-} == stream-db ]]; then''')
             bad = read(digest)
             self.assertNotEqual(bad.returncode, 0)
             self.assertEqual(bad.stdout, b'')
+
+    def test_verified_receipt_pinned_and_monotonic(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            script=Path(__file__).with_name('control-store').read_text().replace(
+                'cd /var/lib/owndock-vault','cd "$PWD"').replace('flock -w 90 9',':').replace('mv -T ','mv ')
+            def mark(stamp,pin):
+                return subprocess.run(['bash','-c',script],env=dict(__import__('os').environ,
+                    SSH_ORIGINAL_COMMAND='verified-'+stamp+'-'+pin),cwd=tmp,capture_output=True)
+            earlier='20260101T000000Z'
+            latest='20260102T000000Z'
+            for name in (earlier,latest):
+                (root/(name+'.tar')).write_bytes(b'test')
+            pin=hashlib.sha256(b'test').hexdigest()
+            self.assertNotEqual(mark(latest,'0'*64).returncode,0)
+            self.assertEqual(mark(latest,pin).returncode,0)
+            self.assertNotEqual(mark(earlier,pin).returncode,0)
+            self.assertEqual((root/'verified.receipt').read_text().strip(),latest+' '+pin)

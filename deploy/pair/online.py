@@ -23,21 +23,20 @@ def verify():
     return h.hexdigest()
 
 def idle():
-    script="""const admin=db.getSiblingDB("admin");
-    if(!admin.auth("odAdmin",require("fs").readFileSync(0,"utf8").trim()))quit(1);
-    const d=db.getSiblingDB("owndock_demo");
-    const active={status:{$nin:["succeeded","failed","canceled"]}};
-    if(d.builds.countDocuments(active)||d.deployments.countDocuments(active)||d.terminal_sessions.countDocuments({active:true}))quit(2);
-    print("idle")"""
-    with open('db.pass','rb') as f:
-        out=subprocess.check_output(['docker','exec','-i','od-cloud-db','mongosh','--quiet','--port','27137','--eval',script],stdin=f,timeout=25)
-    if out.strip()!=b'idle':raise ValueError('busy')
+    if subprocess.check_output([str(BASE/'event-reader'),'idle','','0'],timeout=16).strip()!=b'true':
+        raise ValueError('busy')
 
 def run(digest):
     import guard
     state=json.loads(STATE.read_text())
     if state['state']!='ready' or state['digest']!=digest or verify()!=digest:raise ValueError('candidate')
-    guard.check(guard.available(),shutil.disk_usage('.').free,180)
+    for attempt in range(5):
+        try:
+            guard.check(guard.available(),shutil.disk_usage('.').free,180)
+            break
+        except guard.Denied as err:
+            if str(err)!='low_memory' or attempt==4:raise
+            time.sleep(12)
     idle()
     publish('running',digest)
     try:
@@ -59,8 +58,10 @@ def finish():
     tables=subprocess.check_output(['nft','list','tables'])
     if b'od_api_roll' in tables:raise ValueError('routing active')
     subprocess.run(['curl','--interface','127.0.0.2','--max-time','6','-fsS','http://127.0.0.1:18000/readyz'],check=True)
-    for _ in range(90):
-        if not subprocess.check_output(['ss','-Htn','state','established','sport = :18081']).strip():break
+    # HTTP Shutdown closes idle keepalives and drains active handlers.
+    for _ in range(45):
+        rows=subprocess.check_output(['ss','-Htn','state','established','sport = :18081']).splitlines()
+        if all(row.split()[:2]==[b'0',b'0'] for row in rows):break
         time.sleep(1)
     else:raise ValueError('draining')
     subprocess.run(['systemctl','stop','od-api-bridge'],check=True)

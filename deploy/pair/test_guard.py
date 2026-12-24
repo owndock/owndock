@@ -51,3 +51,11 @@ class CapacityEvents(unittest.TestCase):
             cloud_events.capacity_events(worker,dict(probes=cloud_ops.capacity_checks(hosts)))
             self.assertEqual(conn.execute('select count(*) from queue').fetchone()[0],2)
             self.assertTrue(cloud_ops.capacity_checks({'a':sample})['Memory reserve'])
+
+    def test_wait_only_before_start(self):
+        with patch.object(g,'admit',side_effect=[g.Denied('low_memory'),g.contextlib.nullcontext()]) as enter,patch.object(g.time,'sleep') as pause:
+            with self.assertRaisesRegex(g.Denied,'busy'):
+                with g.admission('remote_restore'):
+                    raise g.Denied('busy')
+            self.assertEqual(enter.call_count,2)
+            pause.assert_called_once_with(12)

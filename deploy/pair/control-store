@@ -23,6 +23,21 @@ cd /var/lib/owndock-vault
 exec 9>vault.lock
 flock -w 90 9
 case "$SSH_ORIGINAL_COMMAND" in
+verified-*)
+ [[ $SSH_ORIGINAL_COMMAND =~ ^verified-([0-9]{8}T[0-9]{6}Z)-([a-f0-9]{64})$ ]]
+ stamp=${BASH_REMATCH[1]}
+ pin=${BASH_REMATCH[2]}
+ test -f "$stamp.tar" && test ! -L "$stamp.tar" || exit 1
+ test "$(sha256sum "$stamp.tar"|cut -d' ' -f1)" = "$pin"
+ if test -f verified.receipt; then
+   read -r last ignored <verified.receipt
+   [[ $stamp > $last || $stamp == "$last" ]] || exit 1
+ fi
+ tmp=$(mktemp .verified.XXXXXXXX)
+ printf '%s %s\n' "$stamp" "$pin" >"$tmp"
+ mv -T "$tmp" verified.receipt
+ echo "$pin"
+ ;;
 pitr-*)
  [[ $SSH_ORIGINAL_COMMAND =~ ^pitr-([a-f0-9]{32})-([a-f0-9]{64})$ ]]
  ident=${BASH_REMATCH[1]}

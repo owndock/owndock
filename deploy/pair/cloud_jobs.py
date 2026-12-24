@@ -44,7 +44,7 @@ def execute(jobs, request):
             elif job['node']=='peer':validator=dispatch.remote
             save(jobs)
         remote=job.get('node')=='peer' and action in ('db_restore','db_replay','db_start')
-        with guard.admit('remote_restore' if remote else action,engine):
+        with guard.admission('remote_restore' if remote else action,engine):
             if action=='api_upgrade':
                 import online
                 online.run(snapshot)

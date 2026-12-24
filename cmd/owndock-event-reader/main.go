@@ -46,6 +46,15 @@ func run() error {
 	fields := []string{"organization_id", "actor_id", "action", "resource_type", "resource_id", "request_id", "project_id", "created_at"}
 	limit := int64(500)
 	switch os.Args[1] {
+	case "idle":
+		active := bson.M{"status": bson.M{"$nin": bson.A{"succeeded", "failed", "canceled"}}}
+		for name, match := range map[string]bson.M{"builds": active, "deployments": active, "terminal_sessions": {"active": true}} {
+			n, err := db.Collection(name).CountDocuments(ctx, match, options.Count().SetLimit(1))
+			if err != nil || n != 0 {
+				return errors.New("busy or unavailable")
+			}
+		}
+		return json.NewEncoder(os.Stdout).Encode(true)
 	case "audit":
 	case "approvals":
 		collection = "builds"

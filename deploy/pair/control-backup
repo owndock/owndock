@@ -45,6 +45,9 @@ if [[ ${1:-} == verify || ${1:-} == stream-db ]]; then
    exit 0
  fi
  if [[ ${4:-} == historical ]]; then exit 0; fi
+ if [[ -n ${2:-} ]]; then
+   test "$(peer "verified-$2-$3")" = "$3"
+ fi
  digest=$(sha256sum "$tmp/check/db.gz" |cut -d' ' -f1)
  printf '{"verified":%s,"database_sha256":"%s","package_sha256":"%s"}\n' "$(date +%s)" "$digest" "$(sha256sum "$src"|cut -d' ' -f1)" >verified-backup.new
  chgrp od-control verified-backup.new
