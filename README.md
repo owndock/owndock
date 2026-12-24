@@ -9,9 +9,11 @@
 
 Self-hosted delivery and operations for Docker. Connect a Git repository, build an image, deploy to your own hosts, and track the release through metrics and logs.
 
-![Delivery overview](docs/assets/overview.png)
+![Operations overview and service topology](docs/assets/overview.png)
 
-*Captured in the Web console with synthetic demo data.*
+**UI 2.1** puts unhealthy routes first on the operations overview. With dual-node routing enabled, organization owners can select an application in the topology to inspect instances, metrics and logs for that environment.
+
+*All screenshots show the actual console with synthetic data.*
 
 ## Get started
 
@@ -46,23 +48,33 @@ flowchart LR
 <details>
 <summary>Explore the console · 5 screenshots</summary>
 
-### CI/CD
+### Pipelines
 
-![CI/CD](docs/assets/delivery.png)
+Review the Git ref, checks, image repository and automatic deployment targets.
 
-### Pipeline settings
+![Pipelines](docs/assets/pipeline.png)
 
-![Pipeline settings](docs/assets/pipeline.png)
+### Build details
 
-### Applications
+Select a stage to filter its logs and investigate a failed check.
 
-![Applications](docs/assets/applications.png)
+![Build details](docs/assets/delivery.png)
 
-### Monitoring
+### Application workspace
 
-![Monitoring](docs/assets/monitoring.png)
+Switch environments to inspect releases, deployments, endpoints and running instances.
+
+![Application workspace](docs/assets/applications.png)
+
+### Disaster recovery
+
+Check platform and node health. Manage backups and traffic in separate views.
+
+![Disaster recovery](docs/assets/monitoring.png)
 
 ### Diagnostics
+
+Check images, deployment targets and application endpoints, then review previous results.
 
 ![Diagnostics](docs/assets/tools.png)
 

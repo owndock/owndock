@@ -9,9 +9,11 @@
 
 在自己的服务器上交付和运维 Docker 应用。连接 Git 仓库，构建镜像，部署到主机，再通过指标和日志跟踪新版本。
 
-![交付总览](docs/assets/overview.png)
+![运行总览与服务拓扑](docs/assets/overview.png)
 
-*截图来自实际 Web 控制台，使用模拟演示数据。*
+**UI 2.1** 的运行总览会优先显示异常入口。启用双节点路由后，组织所有者可以从服务拓扑点击应用名，直接查看对应环境的实例、指标和日志。
+
+*截图均来自实际控制台，使用模拟数据。*
 
 ## 快速开始
 
@@ -46,23 +48,33 @@ flowchart LR
 <details>
 <summary>浏览控制台 · 5 张截图</summary>
 
-### 交付流程
+### 流水线
 
-![交付流程](docs/assets/delivery.png)
+查看 Git 分支、检查步骤、镜像地址和自动部署目标数。
 
-### 流水线配置
+![流水线](docs/assets/pipeline.png)
 
-![流水线配置](docs/assets/pipeline.png)
+### 构建详情
 
-### 应用管理
+点击构建阶段筛选日志，定位失败的检查。
 
-![应用管理](docs/assets/applications.png)
+![构建详情](docs/assets/delivery.png)
 
-### 服务监控
+### 应用工作台
 
-![服务监控](docs/assets/monitoring.png)
+切换环境，查看发布版本、部署记录、访问入口和运行实例。
+
+![应用工作台](docs/assets/applications.png)
+
+### 灾备中心
+
+查看平台和双节点状态。备份与恢复、流量与负载均衡各有独立入口。
+
+![灾备中心](docs/assets/monitoring.png)
 
 ### 诊断工具
+
+检查镜像、运行目标和应用地址，查看历史诊断结果。
 
 ![诊断工具](docs/assets/tools.png)
 
