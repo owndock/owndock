@@ -38,6 +38,16 @@ func TestPairVersionScopeAndSafety(t *testing.T) {
 	check(409)
 	r.Listen = 20803
 	check(202)
+	r.Version = 1
+	r.Listen = 20806
+	check(409)
+	r.Key = strings.Repeat("c", 32)
+	check(422)
+	r.Key = a
+	if err := os.WriteFile(filepath.Join(dir, "pair-rules.json"), []byte("null"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	check(503)
 	c.Updated -= 60
 	write()
 	check(503)

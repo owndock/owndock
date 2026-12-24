@@ -234,6 +234,10 @@ func syncKey() string {
 	return string(b)
 }
 func (p *pool) tick() {
+	p.syncRules(syncKey)
+}
+
+func (p *pool) syncRules(key func() string) {
 	p.lock.Lock()
 	defer p.lock.Unlock()
 	nodes := p.inventory()
@@ -245,7 +249,7 @@ func (p *pool) tick() {
 	b, _ := json.Marshal(rules)
 	var other survey
 	req, _ := http.NewRequest("POST", "http://127.0.0.1:20991/sync", bytes.NewReader(b))
-	req.Header.Set("Authorization", "Bearer "+syncKey())
+	req.Header.Set("Authorization", "Bearer "+key())
 	response, e := (&http.Client{Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}).Do(req)
 	if e == nil {
 		defer response.Body.Close()
@@ -306,17 +310,7 @@ func runFleet(org, dir string) {
 		}
 	}
 	if dir == root {
-		s := &http.Server{Addr: loop(20990), ReadTimeout: 5 * time.Second, WriteTimeout: 20 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			var rules map[string]rule
-			if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+syncKey())) != 1 || r.Method != "POST" || r.URL.Path != "/sync" || json.NewDecoder(http.MaxBytesReader(w, r.Body, 65536)).Decode(&rules) != nil {
-				w.WriteHeader(400)
-				return
-			}
-			p.lock.Lock()
-			defer p.lock.Unlock()
-			writeFile(root+"pair-rules.json", rules)
-			json.NewEncoder(w).Encode(p.apply(rules, p.inventory()))
-		})}
+		s := &http.Server{Addr: loop(20990), ReadTimeout: 5 * time.Second, WriteTimeout: 20 * time.Second, Handler: http.HandlerFunc(p.syncHandler(syncKey))}
 		go func() { log.Fatal(s.ListenAndServe()) }()
 	}
 	for {
@@ -326,3 +320,17 @@ func runFleet(org, dir string) {
 }
 
 func hasHealth(s survey, k string) bool { _, ok := s.Health[k]; return ok }
+
+func (p *pool) syncHandler(key func() string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var rules map[string]rule
+		if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+key())) != 1 || r.Method != "POST" || r.URL.Path != "/sync" || json.NewDecoder(http.MaxBytesReader(w, r.Body, 65536)).Decode(&rules) != nil {
+			w.WriteHeader(400)
+			return
+		}
+		p.lock.Lock()
+		defer p.lock.Unlock()
+		writeFile(filepath.Join(p.dir, "pair-rules.json"), rules)
+		json.NewEncoder(w).Encode(p.apply(rules, p.inventory()))
+	}
+}

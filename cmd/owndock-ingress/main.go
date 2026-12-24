@@ -107,33 +107,38 @@ func main() {
 	path := os.Args[1]
 	active := map[int]net.Listener{}
 	for {
-		entries := rules(path)
-		for p, ln := range active {
-			if !entries[p].Enabled {
-				ln.Close()
-				delete(active, p)
-			}
-		}
-		for p := range entries {
-			if active[p] != nil {
-				continue
-			}
-			ln, e := net.Listen("tcp4", loop(p+1000))
-			if e != nil {
-				log.Print(e)
-				continue
-			}
-			active[p] = ln
-			srv := http.Server{ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 20 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-				v := rules(path)[p]
-				if !v.Enabled {
-					http.Error(w, "disabled", 503)
-					return
-				}
-				forward(w, req, v.Key, v.ports())
-			})}
-			go srv.Serve(ln)
-		}
+		reconcile(path, active)
 		time.Sleep(5 * time.Second)
 	}
+}
+
+func reconcile(path string, active map[int]net.Listener) {
+	entries := rules(path)
+	for p, ln := range active {
+		if !entries[p].Enabled {
+			ln.Close()
+			delete(active, p)
+		}
+	}
+	for p := range entries {
+		if active[p] != nil {
+			continue
+		}
+		ln, e := net.Listen("tcp4", loop(p+1000))
+		if e != nil {
+			log.Print(e)
+			continue
+		}
+		active[p] = ln
+		srv := http.Server{ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 20 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			v := rules(path)[p]
+			if !v.Enabled {
+				http.Error(w, "disabled", 503)
+				return
+			}
+			forward(w, req, v.Key, v.ports())
+		})}
+		go srv.Serve(ln)
+	}
+
 }

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -96,5 +98,56 @@ func TestPrivatePeer(t *testing.T) {
 			}
 			t.Log(p, want, w.Code)
 		}
+	}
+}
+func TestReconcileListeners(t *testing.T) {
+	active := map[int]net.Listener{}
+	defer func() {
+		for _, ln := range active {
+			ln.Close()
+		}
+	}()
+	file := t.TempDir() + "/rules"
+	k := strings.Repeat("b", 32)
+	if rules(file) != nil {
+		t.Fatal("missing")
+	}
+	cfg := map[string]rule{k: {k, 21053, true}, "off": {}}
+	b, _ := json.Marshal(cfg)
+	if err := os.WriteFile(file, b, 0600); err != nil {
+		t.Fatal(err)
+	}
+	reconcile(file, active)
+	reconcile(file, active)
+	if len(active) != 1 || cfg[k].ports()[1] != loop(20993) || (rule{Listen: 20800}).ports()[0] != loop(20801) {
+		t.Fatal("ports")
+	}
+	res, e := http.Get("http://" + active[21053].Addr().String() + "/" + k + "/.owndock-ready")
+	if e != nil {
+		t.Fatal(e)
+	}
+	res.Body.Close()
+	if res.StatusCode != 404 {
+		t.Fatal(res.StatusCode)
+	}
+	if e = os.WriteFile(file, []byte("{}"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	reconcile(file, active)
+	if len(active) != 0 {
+		t.Fatal("removed listener")
+	}
+}
+func TestIngressReadiness(t *testing.T) {
+	if ready(t.Context(), "%", "invalid") {
+		t.Fatal("bad address")
+	}
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) }))
+	addr := s.Listener.Addr().String()
+	w := httptest.NewRecorder()
+	forward(w, httptest.NewRequest("GET", "/.owndock-ready", nil), "key", [2]string{addr, addr})
+	s.Close()
+	if w.Code != 204 || ready(t.Context(), addr, "key") {
+		t.Fatal("readiness")
 	}
 }

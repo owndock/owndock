@@ -172,10 +172,23 @@ func TestPairUpgradeAndRenewal(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(d, "status.json"), raw, 0600); err != nil {
 		t.Fatal(err)
 	}
+	catalog, _ := json.Marshal(pairCatalog{Organization: "demo", Updated: now, Items: []pairCandidate{{Key: id}}})
+	if err := os.WriteFile(filepath.Join(d, "pair-catalog.json"), catalog, 0600); err != nil {
+		t.Fatal(err)
+	}
+	pair := fmt.Sprintf(`{"action":"pair","pair":{"key":"%s","port":80,"listen":21000,"enabled":true,"health":"/"}}`, id)
 	for _, tc := range []struct {
 		body string
 		want int
 	}{
+		{pair, 202}, {pair, 409}, {`{"action":"pair","pair":{}}`, 422},
+		{`{"action":"backup","pair":{}}`, 422}, {`{"action":"backup","settings":{}}`, 422}, {`{"action":"db_plan"}`, 422},
+		{`{"action":"backup","target":1}`, 422},
+		{`{"action":"db_plan","name":"shop","plan":{"engine":"mysql","container":"shop","database":"shop","user":"dbuser","hour":4,"days":7}}`, 202},
+		{fmt.Sprintf(`{"action":"db_start","name":"shop","snapshot":"%s"}`, id), 422},
+		{fmt.Sprintf(`{"action":"db_stop","name":"shop","snapshot":"%s"}`, id), 202},
+		{fmt.Sprintf(`{"action":"db_delete","name":"shop","snapshot":"%s"}`, id), 202},
+		{fmt.Sprintf(`{"action":"db_stop","name":"other","snapshot":"%s"}`, id), 422},
 		{fmt.Sprintf(`{"action":"api_upgrade","snapshot":"%s"}`, strings.Repeat("a", 64)), 422},
 		{fmt.Sprintf(`{"action":"db_renew","snapshot":"%s","name":"shop","retention_days":7,"target":1}`, id), 422},
 		{fmt.Sprintf(`{"action":"db_renew","snapshot":"%s","name":"shop","retention_days":7,"target":%d}`, id, now+600), 202},
@@ -189,7 +202,7 @@ func TestPairUpgradeAndRenewal(t *testing.T) {
 		if w.Code != tc.want {
 			t.Fatalf("%s got %d", tc.body, w.Code)
 		}
-		if w.Code == 202 {
+		if w.Code == 202 && tc.body != pair {
 			if err := os.Remove(filepath.Join(d, "request.json")); err != nil {
 				t.Fatal(err)
 			}

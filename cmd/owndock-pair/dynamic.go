@@ -170,36 +170,19 @@ func runRoute(file string) error {
 	var p policy
 	var last state
 	for {
-		a, v := r.discover()
-		s := state{Local: a}
-		if (config{Health: "/.owndock-ready"}).healthy(loop(r.Peer)) {
-			s.Peer = loop(r.Peer)
-		}
-		if r.AllowSpare && a != "" && len(v.Mounts) == 0 && len(v.Config.Volumes) == 0 && safeEnv(v.Config.Env) && len(v.NetworkSettings.Networks) == 1 && v.NetworkSettings.IPAddress != "" {
-			c := r.config
-			c.Image = v.Image
-			s.Spare, err = c.spareNamed(p.step(true, s.Peer != ""), fmt.Sprintf("od-route-%d-%s", r.Listen, r.Application))
-			if err != nil {
-				log.Print(err)
-			}
-		}
-		if last.Local != s.Local || last.Peer != s.Peer || last.Spare != s.Spare {
-			log.Printf("route %d primary=%t peer=%t spare=%t", r.Listen, a != "", s.Peer != "", s.Spare != "")
-		}
-		s.Updated = time.Now().Unix()
-		l.snapshot.Store(&s)
-		last = s
-		b, _ := json.Marshal(s)
-		path := fmt.Sprintf("%sroute-%d.json", root, r.Listen)
-		if os.WriteFile(path+".new", b, 0600) == nil {
-			_ = os.Rename(path+".new", path)
-		}
+		last = r.refreshRoute(&l, &p, last, root)
 		time.Sleep(3 * time.Second)
 	}
 }
 func relay(port string) error {
+	if port == "19581" {
+		return errors.New("invalid port")
+	}
+	return relayIO(port, os.Stdin, os.Stdout)
+}
+func relayIO(port string, input io.Reader, output io.Writer) error {
 	n, err := strconv.Atoi(port)
-	if err != nil || !(n >= 20001 && n <= 23998 || n == 19610 || n == 3100 || n == 9090) {
+	if err != nil || !(n >= 20001 && n <= 23998 || port == "19581" || n == 19610 || n == 3100 || n == 9090) {
 		return errors.New("invalid port")
 	}
 	c, err := net.DialTimeout("tcp", loop(n), 3*time.Second)
@@ -208,7 +191,37 @@ func relay(port string) error {
 	}
 	defer c.Close()
 	c.SetDeadline(time.Now().Add(90 * time.Second))
-	go func() { io.Copy(c, os.Stdin); c.(*net.TCPConn).CloseWrite() }()
-	_, err = io.Copy(os.Stdout, c)
+	go func() { io.Copy(c, input); c.(*net.TCPConn).CloseWrite() }()
+	_, err = io.Copy(output, c)
 	return err
+}
+
+func (r route) refreshRoute(l *liveRoute, p *policy, last state, dir string) state {
+	a, v := r.discover()
+	s := state{Local: a}
+	if (config{Health: "/.owndock-ready"}).healthy(loop(r.Peer)) {
+		s.Peer = loop(r.Peer)
+	}
+	if r.AllowSpare && a != "" && len(v.Mounts) == 0 && len(v.Config.Volumes) == 0 && safeEnv(v.Config.Env) && len(v.NetworkSettings.Networks) == 1 && v.NetworkSettings.IPAddress != "" {
+		c := r.config
+		c.Image = v.Image
+		var err error
+		s.Spare, err = c.spareNamed(p.step(true, s.Peer != ""), fmt.Sprintf("od-route-%d-%s", r.Listen, r.Application))
+		if err != nil {
+			log.Print(err)
+		}
+	}
+	if last.Local != s.Local || last.Peer != s.Peer || last.Spare != s.Spare {
+		log.Printf("route %d primary=%t peer=%t spare=%t", r.Listen, a != "", s.Peer != "", s.Spare != "")
+	}
+	s.Updated = time.Now().Unix()
+	l.snapshot.Store(&s)
+
+	b, _ := json.Marshal(s)
+	path := fmt.Sprintf("%sroute-%d.json", dir, r.Listen)
+	if os.WriteFile(path+".new", b, 0600) == nil {
+		_ = os.Rename(path+".new", path)
+	}
+	return s
+
 }

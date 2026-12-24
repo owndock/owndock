@@ -332,6 +332,7 @@ func TestMongoReplicaSetIntegration(t *testing.T) {
 		t.Fatalf("schema migration count = %d/%v, want %d", count, err, len(migration.Default()))
 	}
 	assertMongoBSONStorageContract(t, ctx, client.Database())
+	assertRecoveryContracts(t, ctx, client.Database())
 
 	session, err := client.Database().Client().StartSession()
 	if err != nil {

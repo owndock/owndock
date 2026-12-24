@@ -734,3 +734,28 @@ func TestAdminRequiresFreshOwnerVerification(t *testing.T) {
 		t.Fatalf("revoked owner: %v", err)
 	}
 }
+
+type enrollmentFixture struct{ testAdmin }
+
+func (enrollmentFixture) Manage(_ context.Context, _ security.Principal, r Enrollment) (EnrollmentResult, error) {
+	if r.Action == "reset" {
+		return EnrollmentResult{}, ErrVerification
+	}
+	return EnrollmentResult{Bound: true}, nil
+}
+func TestEnrollmentAudits(t *testing.T) {
+	u, _, audit := newTestUseCase(t)
+	u.adminOTP = enrollmentFixture{}
+	u.adminAccess = testAdmin{}
+	p := terminalPrincipal(security.RoleOwner, "owner")
+	for _, action := range []string{"status", "other", "confirm", "reset"} {
+		out, e := u.Enrollment(t.Context(), p, Enrollment{Action: action, Password: "valid"}, "request")
+		want := action == "status" || action == "confirm"
+		if (e == nil) != want || out.Bound != want {
+			t.Fatal(action, e)
+		}
+	}
+	if len(audit.events) != 2 || audit.events[0].Action != "terminal_totp.confirm" || audit.events[1].Action != "terminal_totp.verification_failed" {
+		t.Fatal(audit.events)
+	}
+}

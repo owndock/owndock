@@ -159,38 +159,47 @@ func main() {
 	}
 	metrics.Store("")
 	go func() {
-		log.Fatal((&http.Server{Addr: "127.0.0.1:19610", ReadHeaderTimeout: 4 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path != "/metrics" {
-				http.NotFound(w, r)
-				return
-			}
-			w.Header().Set("Content-Type", "text/plain; version=0.0.4")
-			io.WriteString(w, metrics.Load().(string))
-		})}).ListenAndServe())
+		log.Fatal((&http.Server{Addr: "127.0.0.1:19610", ReadHeaderTimeout: 4 * time.Second, Handler: http.HandlerFunc(serveMetrics)}).ListenAndServe())
 	}()
 	cpus := map[string]cpu{}
 	cursors := map[string]int64{}
 	for {
-		var rows []container
-		var out strings.Builder
-		nc := map[string]cpu{}
-		nt := map[string]int64{}
-		if get("json", &rows) {
-			for _, c := range rows {
-				m := labels(c, org)
-				if m == nil {
-					continue
-				}
-				nc[c.ID] = scrape(c, m, &out, cpus[c.ID])
-				since := cursors[c.ID]
-				if since == 0 {
-					since = time.Now().Add(-time.Minute).UnixNano()
-				}
-				nt[c.ID] = logs(c, m, endpoint, since)
-			}
-			cpus, cursors = nc, nt
-		}
-		metrics.Store(out.String())
+		cpus, cursors = collect(org, endpoint, cpus, cursors)
 		time.Sleep(12 * time.Second)
 	}
+}
+
+func collect(org, endpoint string, cpus map[string]cpu, cursors map[string]int64) (map[string]cpu, map[string]int64) {
+	var rows []container
+	var out strings.Builder
+	nc := map[string]cpu{}
+	nt := map[string]int64{}
+	if get("json", &rows) {
+		for _, c := range rows {
+			m := labels(c, org)
+			if m == nil {
+				continue
+			}
+			nc[c.ID] = scrape(c, m, &out, cpus[c.ID])
+			since := cursors[c.ID]
+			if since == 0 {
+				since = time.Now().Add(-time.Minute).UnixNano()
+			}
+			nt[c.ID] = logs(c, m, endpoint, since)
+		}
+		cpus, cursors = nc, nt
+	}
+	metrics.Store(out.String())
+	return cpus, cursors
+
+}
+
+func serveMetrics(w http.ResponseWriter, r *http.Request) {
+
+	if r.URL.Path != "/metrics" {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; version=0.0.4")
+	io.WriteString(w, metrics.Load().(string))
 }

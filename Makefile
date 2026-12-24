@@ -76,8 +76,11 @@ test-changed-coverage:
 		-covermode=atomic -coverpkg=./internal/modules/... \
 		-coverprofile=$(CHANGED_COVERAGE_DIRECTORY)/supply-chain.out \
 		./internal/modules/supplychain/data -run 'Test.*WithRealRegistry'
+	OWNDOCK_RUN_MONGO_INTEGRATION=1 go test -count=1 -timeout=3m -covermode=atomic \
+		-coverprofile=$(CHANGED_COVERAGE_DIRECTORY)/events.out ./cmd/owndock-event-reader
 	go run ./internal/tools/changedcoverage \
 		-base "$(COVERAGE_BASE)" \
+		-profile $(CHANGED_COVERAGE_DIRECTORY)/events.out \
 		-profile $(CHANGED_COVERAGE_DIRECTORY)/unit.out \
 		-profile $(CHANGED_COVERAGE_DIRECTORY)/http-contract.out \
 		-profile $(CHANGED_COVERAGE_DIRECTORY)/mongo.out \

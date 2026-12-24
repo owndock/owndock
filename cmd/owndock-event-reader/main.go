@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"regexp"
 	"strconv"
@@ -40,12 +41,14 @@ func run() error {
 		return err
 	}
 	defer client.Disconnect(ctx)
-	db := client.Database("owndock_demo")
-	filter := bson.M{"organization_id": cfg.Org, "_id": bson.M{"$gt": os.Args[2]}}
+	return readEvents(ctx, client.Database("owndock_demo"), cfg.Org, os.Args, os.Stdout)
+}
+func readEvents(ctx context.Context, db *mongo.Database, org string, args []string, out io.Writer) error {
+	filter := bson.M{"organization_id": org, "_id": bson.M{"$gt": args[2]}}
 	collection := "audit_events"
 	fields := []string{"organization_id", "actor_id", "action", "resource_type", "resource_id", "request_id", "project_id", "created_at"}
 	limit := int64(500)
-	switch os.Args[1] {
+	switch args[1] {
 	case "idle":
 		active := bson.M{"status": bson.M{"$nin": bson.A{"succeeded", "failed", "canceled"}}}
 		for name, match := range map[string]bson.M{"builds": active, "deployments": active, "terminal_sessions": {"active": true}} {
@@ -54,12 +57,12 @@ func run() error {
 				return errors.New("busy or unavailable")
 			}
 		}
-		return json.NewEncoder(os.Stdout).Encode(true)
+		return json.NewEncoder(out).Encode(true)
 	case "audit":
 	case "approvals":
 		collection = "builds"
 		fields = []string{"project_id", "application_id", "status", "approved_by", "revision.ref", "revision.commit_sha"}
-		since, e := strconv.ParseInt(os.Args[3], 10, 64)
+		since, e := strconv.ParseInt(args[3], 10, 64)
 		if e != nil || since < 0 {
 			return errors.New("invalid time")
 		}
@@ -85,12 +88,12 @@ func run() error {
 	if collection == "builds" {
 		for _, r := range rows {
 			var app struct{ Name string }
-			if e := db.Collection("product_applications").FindOne(ctx, bson.M{"_id": r["application_id"], "project_id": r["project_id"], "organization_id": cfg.Org}, options.FindOne().SetProjection(bson.M{"name": 1})).Decode(&app); e == nil {
+			if e := db.Collection("product_applications").FindOne(ctx, bson.M{"_id": r["application_id"], "project_id": r["project_id"], "organization_id": org}, options.FindOne().SetProjection(bson.M{"name": 1})).Decode(&app); e == nil {
 				r["name"] = app.Name
 			}
 		}
 	}
-	return json.NewEncoder(os.Stdout).Encode(rows)
+	return json.NewEncoder(out).Encode(rows)
 }
 func main() {
 	if run() != nil {

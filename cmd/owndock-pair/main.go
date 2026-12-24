@@ -7,7 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
+
 	"log"
 	"net"
 	"net/http"
@@ -222,16 +222,6 @@ func handler(primary bool) http.HandlerFunc {
 		proxy.ServeHTTP(w, r)
 	}
 }
-func stream() {
-	c, e := net.DialTimeout("tcp", "127.0.0.1:19581", 2*time.Second)
-	if e != nil {
-		log.Fatal(e)
-	}
-	defer c.Close()
-	c.SetDeadline(time.Now().Add(60 * time.Second))
-	go func() { io.Copy(c, os.Stdin); c.(*net.TCPConn).CloseWrite() }()
-	io.Copy(os.Stdout, c)
-}
 func main() {
 	if len(os.Args) == 4 && os.Args[1] == "fleet" {
 		runFleet(os.Args[2], os.Args[3])
@@ -247,7 +237,9 @@ func main() {
 		return
 	}
 	if len(os.Args) == 2 && os.Args[1] == "stream" {
-		stream()
+		if err := relayIO("19581", os.Stdin, os.Stdout); err != nil {
+			log.Fatal(err)
+		}
 		return
 	}
 	b, e := os.ReadFile("/etc/owndock-pair/service.json")
@@ -261,23 +253,29 @@ func main() {
 	}
 	var p policy
 	for {
-		s := state{Local: c.primary()}
-		if c.healthy("127.0.0.1:19582") {
-			s.Peer = "127.0.0.1:19582"
-		}
-		s.Spare, e = c.spare(p.step(s.Local != "", s.Peer != ""))
-		if e != nil {
-			log.Print(e)
-		}
-		s.Updated = time.Now().Unix()
-		current.Store(&s)
-		b, _ = json.Marshal(s)
-		if e = os.WriteFile(root+"status.tmp", b, 0600); e == nil {
-			e = os.Rename(root+"status.tmp", root+"status.json")
-		}
-		if e != nil {
-			log.Print(e)
-		}
+		c.refresh(&p, root)
 		time.Sleep(3 * time.Second)
 	}
+}
+
+func (c config) refresh(p *policy, dir string) {
+	s := state{Local: c.primary()}
+	if c.healthy("127.0.0.1:19582") {
+		s.Peer = "127.0.0.1:19582"
+	}
+	var e error
+	s.Spare, e = c.spare(p.step(s.Local != "", s.Peer != ""))
+	if e != nil {
+		log.Print(e)
+	}
+	s.Updated = time.Now().Unix()
+	current.Store(&s)
+	b, _ := json.Marshal(s)
+	if e = os.WriteFile(dir+"status.tmp", b, 0600); e == nil {
+		e = os.Rename(dir+"status.tmp", dir+"status.json")
+	}
+	if e != nil {
+		log.Print(e)
+	}
+
 }
