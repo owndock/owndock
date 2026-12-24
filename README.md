@@ -11,7 +11,7 @@ Self-hosted delivery and operations for Docker. Connect a Git repository, build 
 
 ![Operations overview and service topology](docs/assets/overview.png)
 
-**UI 2.1** puts unhealthy routes first on the operations overview. With dual-node routing enabled, organization owners can select an application in the topology to inspect instances, metrics and logs for that environment.
+**UI 2.2** shows ready targets, active deployments and running containers on the overview. With dual-node routing enabled, organization owners can open an application workspace for the selected environment directly from the topology.
 
 *All screenshots show the actual console with synthetic data.*
 
@@ -46,7 +46,7 @@ flowchart LR
 ```
 
 <details>
-<summary>Explore the console · 5 screenshots</summary>
+<summary>Explore the console · 7 screenshots</summary>
 
 ### Pipelines
 
@@ -62,9 +62,21 @@ Select a stage to filter its logs and investigate a failed check.
 
 ### Application workspace
 
-Switch environments to inspect releases, deployments, endpoints and running instances.
+Switch environments to check the latest deployment update, compare latency with CPU, memory and network trends, and open related logs.
 
 ![Application workspace](docs/assets/applications.png)
+
+### Containers
+
+Filter by running, unhealthy or exited containers. Open the last hour of metrics on demand or enable a 30-second refresh.
+
+![Container health](docs/assets/containers.png)
+
+### Global search
+
+Press Ctrl+K or ⌘K to find a menu, or enter at least two characters to search projects, applications, environments, runtime targets and hosts. Use the arrow keys and Enter to open a result.
+
+![Global search](docs/assets/search.png)
 
 ### Disaster recovery
 
