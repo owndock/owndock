@@ -680,6 +680,10 @@ func TestRuntimeInventoryStartsNewObservationAfterSnapshotLossAcrossRealAgentRec
 
 func runRuntimeInventoryReconnectScenario(t *testing.T, loseSnapshot bool) {
 	t.Helper()
+	// A dropped stream may only be detected by the client's silence timer.
+	// Give the retried command a full attempt after that detection window.
+	const silence = 4 * time.Second
+	const commandBudget = silence + 3*time.Second
 	rawCertificate := []byte("Agent reconnect certificate")
 	fingerprint := sha256.Sum256(rawCertificate)
 	repository := &synchronizedAgentRepository{inner: agentControlRepositoryStub{
@@ -742,7 +746,7 @@ func runRuntimeInventoryReconnectScenario(t *testing.T, loseSnapshot bool) {
 				AgentVersion:   "1.0.0",
 			},
 			HandshakeTimeout:      time.Second,
-			ServerSilenceTimeout:  4 * time.Second,
+			ServerSilenceTimeout:  silence,
 			MaxFrameBytes:         64 * 1024,
 			MaxConcurrentCommands: 2,
 		},
@@ -763,6 +767,7 @@ func runRuntimeInventoryReconnectScenario(t *testing.T, loseSnapshot bool) {
 		t.Fatal(err)
 	}
 	runContext, stopAgent := context.WithCancel(t.Context())
+	defer stopAgent()
 	agentDone := make(chan error, 1)
 	go func() { agentDone <- agentRunner.Run(runContext) }()
 
@@ -775,7 +780,7 @@ func runRuntimeInventoryReconnectScenario(t *testing.T, loseSnapshot bool) {
 			return fmt.Sprintf("inventory-reconnect-%d", inventoryIdentifier.Add(1)), nil
 		},
 		time.Now,
-		3*time.Second,
+		commandBudget,
 		transport.DefaultChunkBytes,
 	)
 	if err != nil {
@@ -806,8 +811,8 @@ func runRuntimeInventoryReconnectScenario(t *testing.T, loseSnapshot bool) {
 		if !loseSnapshot && err != nil {
 			t.Fatalf("inventory collection after reconnect: %v", err)
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("inventory collection did not recover after Agent reconnect")
+	case <-time.After(commandBudget + 2*time.Second):
+		t.Fatalf("inventory collection did not recover after Agent reconnect (%d chunk attempts)", executor.chunkCalls.Load())
 	}
 	if loseSnapshot {
 		completed, chunks := inventoryRepository.state()
