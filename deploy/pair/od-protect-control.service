@@ -1,0 +1,10 @@
+[Unit]
+After=docker.service owndock-control.service
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -B /opt/owndock-control/protect_control.py
+MemoryMax=64M
+TimeoutStartSec=15
+NoNewPrivileges=yes
+ProtectSystem=full
+ProtectHome=yes

@@ -47,7 +47,7 @@ type releaseSpecExecutionReferenceStore interface {
 }
 
 type environmentExecutionReferenceStore interface {
-	EnvironmentExecution(context.Context, string, string) (map[string]string, error)
+	EnvironmentExecution(context.Context, string, string, string) (map[string]string, error)
 }
 
 type cleanupExecutionReferenceStore interface {
@@ -113,7 +113,7 @@ func (r *ExecutionResolver) resolve(
 			return biz.ExecutionPlan{}, fmt.Errorf("resolve environment: execution lookup is unavailable")
 		}
 		variables, lookupErr := environmentStore.EnvironmentExecution(
-			ctx, deployment.ProjectID, deployment.EnvironmentID,
+			ctx, deployment.ProjectID, deployment.ApplicationID, deployment.EnvironmentID,
 		)
 		if lookupErr != nil {
 			return biz.ExecutionPlan{}, fmt.Errorf("resolve environment: %w", lookupErr)

@@ -1,0 +1,83 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+if [[ $SSH_ORIGINAL_COMMAND == recovery ]]; then
+ exec /usr/bin/python -Es /usr/local/bin/od-restore-relay
+fi
+if [[ $SSH_ORIGINAL_COMMAND =~ ^audit-([a-f0-9]{64})$ ]]; then
+ digest=${BASH_REMATCH[1]}
+ cd /var/lib/owndock-seals
+ if ! test -f "verified/$digest.ok"; then
+   tmp=$(mktemp inbox/.upload.XXXXXXXX)
+   trap 'rm -f -- "$tmp"' EXIT
+   ulimit -f 65536
+   cat >"$tmp"
+   test "$(sha256sum "$tmp" |cut -d' ' -f1)" = "$digest"
+   mv "$tmp" "inbox/$digest.ready"
+   for i in {1..60};do test ! -f "verified/$digest.ok" || break; sleep 1;done
+ fi
+ test -f "verified/$digest.ok"
+ exec cat "verified/$digest.tar"
+fi
+cd /var/lib/owndock-vault
+exec 9>vault.lock
+flock -w 90 9
+case "$SSH_ORIGINAL_COMMAND" in
+pitr-*)
+ [[ $SSH_ORIGINAL_COMMAND =~ ^pitr-([a-f0-9]{32})-([a-f0-9]{64})$ ]]
+ ident=${BASH_REMATCH[1]}
+ pin=${BASH_REMATCH[2]}
+ test -s "databases/$pin.tar"
+ test -f "databases/$pin.expires"
+ printf '%s\n' "$pin" >"databases/$ident.next"
+ mv "databases/$ident.next" "databases/$ident.pitr"
+ echo "$pin"
+ ;;
+db-store|db-store-*)
+ days=14
+ if [[ $SSH_ORIGINAL_COMMAND != db-store ]]; then days=${SSH_ORIGINAL_COMMAND#db-store-}; fi
+ [[ $days =~ ^([1-9]|[1-8][0-9]|90)$ ]]
+ mkdir -p databases
+ tmp=$(mktemp databases/.upload.XXXXXXXX)
+ trap 'rm -f -- "$tmp"' EXIT
+ ulimit -f 1048576
+ cat >"$tmp"
+ test -s "$tmp"
+ digest=$(sha256sum "$tmp"|cut -d' ' -f1)
+ mv "$tmp" "databases/$digest.tar"
+ touch -d "+$days days" "databases/$digest.expires"
+ printf '%s\n' "$digest"
+ ;;
+db-fetch-*)
+ digest=${SSH_ORIGINAL_COMMAND#db-fetch-}
+ [[ $digest =~ ^[0-9a-f]{64}$ ]]
+ if [[ -e databases/$digest.expires ]]; then
+   test "$(stat -c %Y "databases/$digest.expires")" -gt "$(date +%s)"
+ fi
+ cat "databases/$digest.tar"
+ ;;
+store)
+ tmp=$(mktemp .upload.XXXXXXXX)
+ trap 'rm -f -- "$tmp"' EXIT
+ ulimit -f 1048576
+ cat >"$tmp"
+ tar -tf "$tmp" | grep -Fx 'repo/config'
+ date=$(date -u +%Y%m%dT%H%M%SZ)
+ test ! -e "$date.tar"
+ digest=$(sha256sum "$tmp" |cut -d' ' -f1)
+ mv "$tmp" "$date.tar"
+ printf '%s %s\n' "$date" "$digest"
+ find . -maxdepth 1 -name '????????T??????Z.tar' -type f -mtime +14 -delete
+ ;;
+fetch-*)
+ file=${SSH_ORIGINAL_COMMAND#fetch-}
+ [[ $file =~ ^[0-9]{8}T[0-9]{6}Z$ ]]
+ cat "$file.tar"
+ ;;
+fetch)
+ file=$(ls -1t ????????T??????Z.tar|head -1)
+ test -f "$file"
+ cat "$file"
+ ;;
+*) exit 2;;
+esac

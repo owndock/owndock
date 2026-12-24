@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/owndock/owndock/internal/platform/mongopage"
+	"github.com/owndock/owndock/internal/shared/listpage"
 	"regexp"
 	"strings"
 	"time"
@@ -47,11 +49,9 @@ func NewMongoStore(database *mongo.Database) *MongoStore {
 }
 
 func (s *MongoStore) ListProjects(ctx context.Context, organizationID string) ([]biz.Project, error) {
-	cursor, err := s.projects.Find(
-		ctx,
+	cursor, err := mongopage.Find(ctx, s.projects,
 		bson.D{{Key: "organization_id", Value: organizationID}},
-		options.Find().SetSort(bson.D{{Key: "created_at", Value: 1}, {Key: "_id", Value: 1}}),
-	)
+		options.Find().SetSort(bson.D{{Key: "created_at", Value: 1}, {Key: "_id", Value: 1}}), "name")
 	if err != nil {
 		return nil, fmt.Errorf("find projects: %w", err)
 	}
@@ -544,6 +544,25 @@ func (s *MongoStore) RuntimeTargetCleanupExecution(
 	return runtimeTargetConnection(document)
 }
 
+func (s *MongoStore) ApplicationEnvironmentStage(ctx context.Context, projectID, applicationID, environmentID string) (string, error) {
+	var item struct {
+		Stage string `bson:"stage"`
+	}
+	err := s.environments.FindOne(ctx, bson.M{"project_id": projectID, "_id": environmentID, "application_ids": applicationID, "status": "active"}, options.FindOne().SetProjection(bson.M{"stage": 1})).Decode(&item)
+	if err == mongo.ErrNoDocuments {
+		return "", biz.ErrNotFound
+	}
+	return item.Stage, err
+}
+
+func (s *MongoStore) ApplicationEnvironmentExists(ctx context.Context, p, a, e string) (bool, error) {
+	_, err := s.ApplicationEnvironmentStage(ctx, p, a, e)
+	if errors.Is(err, biz.ErrNotFound) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 func (s *MongoStore) EnvironmentExists(ctx context.Context, projectID, environmentID string) (bool, error) {
 	count, err := s.environments.CountDocuments(ctx, bson.D{
 		{Key: "_id", Value: environmentID},
@@ -577,13 +596,11 @@ func (s *MongoStore) FenceProductResourceAdmission(
 		}{collection: s.environments, id: environmentID})
 	}
 	for _, parent := range parents {
-		result, err := parent.collection.UpdateOne(
-			ctx,
-			bson.D{
-				{Key: "_id", Value: parent.id},
-				{Key: "project_id", Value: projectID},
-				{Key: "status", Value: biz.ProductResourceStatusActive},
-			},
+		filter := bson.M{"_id": parent.id, "project_id": projectID, "status": "active"}
+		if parent.collection == s.environments {
+			filter["application_ids"] = applicationID
+		}
+		result, err := parent.collection.UpdateOne(ctx, filter,
 			bson.D{{Key: "$inc", Value: bson.D{{Key: "work_admission_revision", Value: 1}}}},
 		)
 		if err != nil {
@@ -598,11 +615,11 @@ func (s *MongoStore) FenceProductResourceAdmission(
 
 func (s *MongoStore) EnvironmentExecution(
 	ctx context.Context,
-	projectID, environmentID string,
+	projectID, applicationID, environmentID string,
 ) (map[string]string, error) {
 	var document environmentDocument
 	err := s.environments.FindOne(ctx, bson.D{
-		{Key: "_id", Value: environmentID},
+		{Key: "_id", Value: environmentID}, {Key: "application_ids", Value: applicationID},
 		{Key: "project_id", Value: projectID},
 		{Key: "status", Value: biz.ProductResourceStatusActive},
 	}).Decode(&document)
@@ -612,18 +629,21 @@ func (s *MongoStore) EnvironmentExecution(
 	if err != nil {
 		return nil, fmt.Errorf("find environment execution data: %w", err)
 	}
-	return document.Variables, nil
+	for _, scope := range document.Scopes {
+		if scope.ApplicationID == applicationID {
+			return scope.Variables, nil
+		}
+	}
+	return nil, biz.ErrNotFound
 }
 
 func (s *MongoStore) ListApplications(ctx context.Context, projectID string) ([]biz.Application, error) {
-	cursor, err := s.applications.Find(
-		ctx,
+	cursor, err := mongopage.Find(ctx, s.applications,
 		bson.D{
 			{Key: "project_id", Value: projectID},
 			{Key: "status", Value: biz.ProductResourceStatusActive},
 		},
-		options.Find().SetSort(bson.D{{Key: "created_at", Value: 1}, {Key: "_id", Value: 1}}),
-	)
+		options.Find().SetSort(bson.D{{Key: "created_at", Value: 1}, {Key: "_id", Value: 1}}), "name")
 	if err != nil {
 		return nil, fmt.Errorf("find applications: %w", err)
 	}
@@ -697,11 +717,9 @@ func (s *MongoStore) ApplicationExistsAnyStatus(
 }
 
 func (s *MongoStore) ListReleases(ctx context.Context, projectID, applicationID string) ([]biz.Release, error) {
-	cursor, err := s.releases.Find(
-		ctx,
+	cursor, err := mongopage.Find(ctx, s.releases,
 		bson.D{{Key: "project_id", Value: projectID}, {Key: "application_id", Value: applicationID}},
-		options.Find().SetSort(bson.D{{Key: "created_at", Value: -1}, {Key: "_id", Value: -1}}),
-	)
+		options.Find().SetSort(bson.D{{Key: "created_at", Value: -1}, {Key: "_id", Value: -1}}), "image_digest")
 	if err != nil {
 		return nil, fmt.Errorf("find releases: %w", err)
 	}
@@ -752,11 +770,9 @@ func (s *MongoStore) ListRegistryCredentials(
 	ctx context.Context,
 	projectID string,
 ) ([]biz.RegistryCredential, error) {
-	cursor, err := s.registries.Find(
-		ctx,
+	cursor, err := mongopage.Find(ctx, s.registries,
 		bson.D{{Key: "project_id", Value: projectID}},
-		options.Find().SetSort(bson.D{{Key: "created_at", Value: 1}, {Key: "_id", Value: 1}}),
-	)
+		options.Find().SetSort(bson.D{{Key: "created_at", Value: 1}, {Key: "_id", Value: 1}}), "name", "server")
 	if err != nil {
 		return nil, fmt.Errorf("find registry credentials: %w", err)
 	}
@@ -811,11 +827,9 @@ func (s *MongoStore) GetRegistryCredential(
 }
 
 func (s *MongoStore) ListRuntimeTargets(ctx context.Context, projectID string) ([]biz.RuntimeTarget, error) {
-	cursor, err := s.targets.Find(
-		ctx,
+	cursor, err := mongopage.Find(ctx, s.targets,
 		bson.D{{Key: "project_id", Value: projectID}},
-		options.Find().SetSort(bson.D{{Key: "created_at", Value: 1}, {Key: "_id", Value: 1}}),
-	)
+		options.Find().SetSort(bson.D{{Key: "created_at", Value: 1}, {Key: "_id", Value: 1}}), "name", "status")
 	if err != nil {
 		return nil, fmt.Errorf("find runtime targets: %w", err)
 	}
@@ -1087,7 +1101,7 @@ func (s *MongoStore) BeginEnvironmentRetirement(
 		bson.D{
 			{Key: "_id", Value: environmentID},
 			{Key: "project_id", Value: projectID},
-			{Key: "status", Value: biz.ProductResourceStatusActive},
+			{Key: "status", Value: biz.ProductResourceStatusActive}, {Key: "application_ids.1", Value: bson.M{"$exists": false}},
 		},
 		bson.D{{Key: "$set", Value: bson.D{
 			{Key: "status", Value: biz.ProductResourceStatusRetiring},
@@ -1104,13 +1118,16 @@ func (s *MongoStore) BeginEnvironmentRetirement(
 	err = s.environments.FindOne(ctx, bson.D{
 		{Key: "_id", Value: environmentID},
 		{Key: "project_id", Value: projectID},
-		{Key: "status", Value: biz.ProductResourceStatusRetiring},
+		{Key: "status", Value: bson.M{"$in": bson.A{"active", "retiring"}}},
 	}).Decode(&document)
 	if err == mongo.ErrNoDocuments {
 		return biz.Environment{}, false, biz.ErrNotFound
 	}
 	if err != nil {
 		return biz.Environment{}, false, fmt.Errorf("find retiring environment: %w", err)
+	}
+	if document.Status == biz.ProductResourceStatusActive {
+		return biz.Environment{}, false, biz.ErrSharedEnvironment
 	}
 	return document.domain(), false, nil
 }
@@ -1177,10 +1194,10 @@ func productResourceRetirementDocumentFromDomain(
 }
 
 func (s *MongoStore) ListEnvironments(ctx context.Context, projectID string) ([]biz.Environment, error) {
-	cursor, err := s.environments.Find(ctx, bson.D{
+	cursor, err := mongopage.Find(ctx, s.environments, bson.D{
 		{Key: "project_id", Value: projectID},
 		{Key: "status", Value: biz.ProductResourceStatusActive},
-	}, options.Find().SetSort(bson.D{{Key: "created_at", Value: 1}, {Key: "_id", Value: 1}}))
+	}, options.Find().SetSort(bson.D{{Key: "created_at", Value: 1}, {Key: "_id", Value: 1}}), "name", "stage")
 	if err != nil {
 		return nil, fmt.Errorf("find environments: %w", err)
 	}
@@ -1189,9 +1206,23 @@ func (s *MongoStore) ListEnvironments(ctx context.Context, projectID string) ([]
 	if err := cursor.All(ctx, &documents); err != nil {
 		return nil, fmt.Errorf("decode environments: %w", err)
 	}
-	items := make([]biz.Environment, len(documents))
-	for i, document := range documents {
-		items[i] = document.domain()
+	items := make([]biz.Environment, 0, len(documents))
+	for _, doc := range documents {
+		for _, scope := range doc.Scopes {
+			page, paged := listpage.From(ctx, "environments")
+			if paged && page.ApplicationID != "" && page.ApplicationID != scope.ApplicationID {
+				continue
+			}
+			item := doc.domain()
+			item.ApplicationID = scope.ApplicationID
+			item.LegacyShared = len(doc.Scopes) > 1
+			item.Variables = scope.Variables
+			items = append(items, item)
+			// An unscoped picker returns one option per environment ID.
+			if paged {
+				break
+			}
+		}
 	}
 	return items, nil
 }
@@ -1215,9 +1246,20 @@ func (s *MongoStore) EnvironmentStage(ctx context.Context, projectID, environmen
 
 func (s *MongoStore) CreateEnvironment(ctx context.Context, item biz.Environment) (biz.Environment, error) {
 	item.Status = biz.ProductResourceStatusActive
-	_, err := s.environments.InsertOne(ctx, environmentDocument{
+	if item.ApplicationID == "" {
+		return biz.Environment{}, biz.ErrNotFound
+	}
+	active, err := s.FenceProductResourceAdmission(ctx, item.ProjectID, item.ApplicationID, "")
+	if err != nil {
+		return biz.Environment{}, err
+	}
+	if !active {
+		return biz.Environment{}, biz.ErrNotFound
+	}
+	_, err = s.environments.InsertOne(ctx, environmentDocument{
+		ApplicationIDs: []string{item.ApplicationID}, Scopes: []environmentScope{{ApplicationID: item.ApplicationID, Variables: item.Variables}},
 		ID: item.ID, ProjectID: item.ProjectID, Name: item.Name, NameNormalized: normalizeName(item.Name),
-		Stage: item.Stage, Variables: item.Variables,
+		Stage:     item.Stage,
 		CreatedBy: item.CreatedBy, CreatedAt: item.CreatedAt,
 		Status: biz.ProductResourceStatusActive,
 	})
@@ -1414,7 +1456,13 @@ type runtimeTargetRetirementDocument struct {
 	StartedAt      time.Time `bson:"started_at"`
 }
 
+type environmentScope struct {
+	ApplicationID string            `bson:"application_id"`
+	Variables     map[string]string `bson:"variables,omitempty"`
+}
 type environmentDocument struct {
+	ApplicationIDs []string                           `bson:"application_ids"`
+	Scopes         []environmentScope                 `bson:"scopes"`
 	ID             string                             `bson:"_id"`
 	ProjectID      string                             `bson:"project_id"`
 	Name           string                             `bson:"name"`

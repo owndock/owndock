@@ -9,7 +9,17 @@ import (
 	"time"
 )
 
+func (p ComposePlan) environment(app string) string {
+	for _, step := range p.Steps {
+		if step.Application == app && step.Environment != "" {
+			return step.Environment
+		}
+	}
+	return p.Environment
+}
+
 type ComposeStep struct {
+	Environment string
 	Application string
 	Release     string
 	Bindings    runtimeidentity.Bindings
@@ -96,7 +106,7 @@ func (c *Composer) Submit(ctx context.Context, p security.Principal, project, ke
 		return empty, err
 	}
 	for _, s := range plan.Steps {
-		if err := c.Deploy.automaticReferences.ValidateAutomatic(ctx, project, s.Release, s.Application, plan.Environment, plan.Target); err != nil {
+		if err := c.Deploy.automaticReferences.ValidateAutomatic(ctx, project, s.Release, s.Application, plan.environment(s.Application), plan.Target); err != nil {
 			return empty, err
 		}
 	}
@@ -115,7 +125,7 @@ func (c *Composer) Submit(ctx context.Context, p security.Principal, project, ke
 }
 
 func (c *Composer) current(ctx context.Context, p security.Principal, project string, plan ComposePlan, app string) (Deployment, error) {
-	rows, err := c.Deploy.ListFormal(ctx, p, project, app, plan.Environment)
+	rows, err := c.Deploy.ListFormal(ctx, p, project, app, plan.environment(app))
 	var last Deployment
 	if err != nil {
 		return last, err
@@ -183,10 +193,10 @@ func (c *Composer) Action(ctx context.Context, p security.Principal, project, id
 			if err != nil {
 				return zero, err
 			}
-			if d.Status != StatusSucceeded || d.ApplicationID != old.Plan.Steps[i].Application || d.EnvironmentID != old.Plan.Environment || d.RuntimeTargetID != old.Plan.Target {
+			if d.Status != StatusSucceeded || d.ApplicationID != old.Plan.Steps[i].Application || d.EnvironmentID != old.Plan.environment(d.ApplicationID) || d.RuntimeTargetID != old.Plan.Target {
 				return zero, ErrInvalidTransition
 			}
-			job.Plan.Steps = append(job.Plan.Steps, ComposeStep{Application: d.ApplicationID, Release: d.ReleaseID, Bindings: d.Bindings})
+			job.Plan.Steps = append(job.Plan.Steps, ComposeStep{Environment: d.EnvironmentID, Application: d.ApplicationID, Release: d.ReleaseID, Bindings: d.Bindings})
 			job.Expected = append(job.Expected, old.Deployments[i])
 			job.Baseline = append(job.Baseline, old.Deployments[i])
 		}
@@ -248,7 +258,7 @@ func (c *Composer) advance(ctx context.Context, j *ComposeJob) error {
 		}
 		return nil
 	}
-	if err = c.Deploy.automaticReferences.ValidateAutomatic(ctx, j.Project, step.Release, step.Application, plan.Environment, plan.Target); err != nil {
+	if err = c.Deploy.automaticReferences.ValidateAutomatic(ctx, j.Project, step.Release, step.Application, plan.environment(step.Application), plan.Target); err != nil {
 		return err
 	}
 	if j.Prepared < len(plan.Volumes)+len(plan.Networks) {
@@ -279,7 +289,7 @@ func (c *Composer) advance(ctx context.Context, j *ComposeJob) error {
 			if len(j.Expected) <= idx || current.ID != j.Expected[idx] {
 				return ErrInvalidTransition
 			}
-			d, err = NewFormal("pending", j.Project, step.Release, step.Application, plan.Environment, plan.Target, key, c.Deploy.now())
+			d, err = NewFormal("pending", j.Project, step.Release, step.Application, plan.environment(step.Application), plan.Target, key, c.Deploy.now())
 			if err != nil {
 				return err
 			}
@@ -297,10 +307,10 @@ func (c *Composer) advance(ctx context.Context, j *ComposeJob) error {
 			}
 			d, err = c.Deploy.persistFormal(ctx, p, d, j.ID, AuditActionRollback)
 		} else {
-			d, err = c.Deploy.CreateFormal(ctx, p, j.Project, step.Release, step.Application, plan.Environment, plan.Target, key, j.ID, ReleaseOptions{Bindings: step.Bindings})
+			d, err = c.Deploy.CreateFormal(ctx, p, j.Project, step.Release, step.Application, plan.environment(step.Application), plan.Target, key, j.ID, ReleaseOptions{Bindings: step.Bindings})
 		}
 	}
-	if err == nil && (d.ApplicationID != step.Application || d.ReleaseID != step.Release || d.RuntimeTargetID != plan.Target || d.EnvironmentID != plan.Environment || !d.Bindings.Equal(step.Bindings)) {
+	if err == nil && (d.ApplicationID != step.Application || d.ReleaseID != step.Release || d.RuntimeTargetID != plan.Target || d.EnvironmentID != plan.environment(step.Application) || !d.Bindings.Equal(step.Bindings)) {
 		return ErrIdempotencyMismatch
 	}
 	if err != nil {

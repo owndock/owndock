@@ -51,12 +51,8 @@ func normalizeAutomaticDeployments(values []AutomaticDeploymentRule) ([]Automati
 		}
 		seen[key] = struct{}{}
 	}
-	sort.Slice(result, func(i, j int) bool {
-		if result[i].EnvironmentID == result[j].EnvironmentID {
-			return result[i].RuntimeTargetID < result[j].RuntimeTargetID
-		}
-		return result[i].EnvironmentID < result[j].EnvironmentID
-	})
+	// Group environments but preserve the configured rollout order within each.
+	sort.SliceStable(result, func(i, j int) bool { return result[i].EnvironmentID < result[j].EnvironmentID })
 	return result, true
 }
 

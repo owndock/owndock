@@ -12,11 +12,49 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
 
+type recoveryItem struct {
+	Node    string `json:"node,omitempty"`
+	ID      string `json:"id"`
+	Source  string `json:"source"`
+	Engine  string `json:"engine"`
+	Start   int64  `json:"start"`
+	End     int64  `json:"end"`
+	Expires int64  `json:"expires"`
+	Target  int64  `json:"target"`
+	State   string `json:"state"`
+}
+type recoveryCatalog struct {
+	RetentionDays []int            `json:"retention_days,omitempty"`
+	Windows       []recoveryItem   `json:"windows"`
+	Instances     []recoveryItem   `json:"instances"`
+	Errors        map[string]int64 `json:"errors"`
+}
+type databaseSource struct {
+	Continuous bool `json:"continuous"`
+
+	Container string `json:"container"`
+	Database  string `json:"database"`
+	User      string `json:"user"`
+	Hour      int    `json:"hour"`
+	Days      int    `json:"days"`
+	Version   int    `json:"version"`
+
+	Engine    string `json:"engine"`
+	Scheduled bool   `json:"scheduled"`
+}
 type opsJob struct {
+	Node       string `json:"node,omitempty"`
+	DurationMS *int64 `json:"duration_ms,omitempty"`
+	Finished   int64  `json:"finished,omitempty"`
+	Days       int    `json:"days,omitempty"`
+	Source     string `json:"source,omitempty"`
+	Engine     string `json:"engine,omitempty"`
+
 	Action   string `json:"action"`
 	Snapshot string `json:"snapshot"`
 	State    string `json:"state"`
@@ -60,27 +98,31 @@ type releaseEntry struct {
 	Gateway string `json:"gateway,omitempty"`
 }
 type opsStatus struct {
-	Releases           []releaseEntry          `json:"releases,omitempty"`
-	Settings           *opsSettings            `json:"settings,omitempty"`
-	Applied            int                     `json:"applied_version,omitempty"`
-	Archive            *archiveReport          `json:"archive,omitempty"`
-	History            []opsEvent              `json:"history,omitempty"`
-	HistoryUnavailable bool                    `json:"history_unavailable,omitempty"`
-	Tasks              []backgroundTask        `json:"tasks"`
-	Plan               string                  `json:"migration_plan,omitempty"`
-	Source             string                  `json:"migration_source,omitempty"`
-	Moving             bool                    `json:"moving"`
-	Moves              []moveTask              `json:"migrations,omitempty"`
-	Capacity           map[string]hostCapacity `json:"capacity,omitempty"`
-	Traffic            []trafficStatus         `json:"traffic,omitempty"`
-	Placement          *placementStatus        `json:"placement,omitempty"`
-	Disks              map[string]int          `json:"disks"`
-	Updated            int64                   `json:"updated"`
-	Next               int64                   `json:"next_backup"`
-	Probes             map[string]int          `json:"probes"`
-	Pending            int                     `json:"pending"`
-	Delivered          int                     `json:"delivered"`
-	Jobs               []opsJob                `json:"jobs"`
+	Drills             []opsJob                  `json:"drills,omitempty"`
+	Recovery           *recoveryCatalog          `json:"recovery,omitempty"`
+	Pairs              *pairCatalog              `json:"pairs,omitempty"`
+	Releases           []releaseEntry            `json:"releases,omitempty"`
+	Settings           *opsSettings              `json:"settings,omitempty"`
+	Applied            int                       `json:"applied_version,omitempty"`
+	Archive            *archiveReport            `json:"archive,omitempty"`
+	History            []opsEvent                `json:"history,omitempty"`
+	HistoryUnavailable bool                      `json:"history_unavailable,omitempty"`
+	Tasks              []backgroundTask          `json:"tasks"`
+	Plan               string                    `json:"migration_plan,omitempty"`
+	Source             string                    `json:"migration_source,omitempty"`
+	Moving             bool                      `json:"moving"`
+	Moves              []moveTask                `json:"migrations,omitempty"`
+	Capacity           map[string]hostCapacity   `json:"capacity,omitempty"`
+	Traffic            []trafficStatus           `json:"traffic,omitempty"`
+	Placement          *placementStatus          `json:"placement,omitempty"`
+	Disks              map[string]int            `json:"disks"`
+	Updated            int64                     `json:"updated"`
+	Next               int64                     `json:"next_backup"`
+	Probes             map[string]int            `json:"probes"`
+	Pending            int                       `json:"pending"`
+	Delivered          int                       `json:"delivered"`
+	Databases          map[string]databaseSource `json:"databases,omitempty"`
+	Jobs               []opsJob                  `json:"jobs"`
 }
 
 var snapshotID = regexp.MustCompile("^[0-9a-f]{64}$")
@@ -142,6 +184,7 @@ func (s *HTTP) opsCenter(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	status.Pairs = readPairs(dir, p.OrganizationID)
 	status.Settings, err = settingsFor(dir)
 	if err != nil {
 		unavailable()
@@ -185,14 +228,26 @@ func (s *HTTP) opsCenter(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Settings *opsSettings `json:"settings"`
-		Percent  *int         `json:"percent"`
-		Name     string       `json:"name"`
-		Count    *int         `json:"count"`
-		Action   string       `json:"action"`
-		Snapshot string       `json:"snapshot"`
+		RetentionDays int             `json:"retention_days"`
+		Target        int64           `json:"target"`
+		Plan          *databaseSource `json:"plan"`
+		Pair          *pairRule       `json:"pair"`
+		Settings      *opsSettings    `json:"settings"`
+		Percent       *int            `json:"percent"`
+		Name          string          `json:"name"`
+		Count         *int            `json:"count"`
+		Action        string          `json:"action"`
+		Snapshot      string          `json:"snapshot"`
 	}
 	if !httpx.DecodeRequest(w, r, &req) {
+		return
+	}
+	if req.RetentionDays != 0 && (req.Action != "db_replay" || status.Recovery == nil || !slices.Contains(status.Recovery.RetentionDays, req.RetentionDays) || !slices.Contains([]int{1, 7, 14, 30}, req.RetentionDays)) {
+		httpx.ErrorRequest(w, r, 422, "invalid_request")
+		return
+	}
+	if (req.Plan != nil) != (req.Action == "db_plan") {
+		httpx.ErrorRequest(w, r, 422, "invalid_request")
 		return
 	}
 	if req.Action != "configure" && req.Settings != nil {
@@ -200,7 +255,13 @@ func (s *HTTP) opsCenter(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	event := opsEvent{At: time.Now().UnixMilli(), Actor: p.UserID, Request: httpx.RequestIDFromContext(r.Context()), Action: req.Action}
+	if (req.Pair != nil) != (req.Action == "pair") {
+		httpx.ErrorRequest(w, r, 422, "invalid_request")
+		return
+	}
 	switch req.Action {
+	case "pair":
+		event.Target = req.Pair.Key
 	case "configure":
 		if status.Settings == nil || req.Settings == nil || !req.Settings.valid() || req.Name != "" || req.Snapshot != "" || req.Percent != nil || req.Count != nil {
 			httpx.ErrorRequest(w, r, 422, "invalid_request")
@@ -208,6 +269,15 @@ func (s *HTTP) opsCenter(w http.ResponseWriter, r *http.Request) {
 		}
 		event.Before = &status.Settings.Version
 		event.Target = "settings"
+	case "db_replay", "db_start", "db_stop", "db_delete":
+		event.Target = req.Name + "@" + req.Snapshot
+	case "db_plan":
+		event.Target = req.Name
+	case "db_backup", "db_restore":
+		event.Target = req.Name
+		if req.Action == "db_restore" && snapshotID.MatchString(req.Snapshot) {
+			event.Target += "@" + req.Snapshot
+		}
 	case "backup":
 	case "restore":
 		if snapshotID.MatchString(req.Snapshot) {
@@ -252,6 +322,19 @@ func (s *HTTP) opsCenter(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	accepted := func() { event.Accepted = true; save(); httpx.JSON(w, 202, map[string]bool{"accepted": true}) }
+	if req.Action == "pair" {
+		switch savePair(dir, p.OrganizationID, *req.Pair) {
+		case 202:
+			accepted()
+		case 409:
+			httpx.ErrorRequest(w, r, 409, "version_conflict")
+		case 422:
+			httpx.ErrorRequest(w, r, 422, "invalid_request")
+		default:
+			unavailable()
+		}
+		return
+	}
 	if req.Action == "configure" {
 		if req.Settings.Version != status.Settings.Version {
 			httpx.ErrorRequest(w, r, 409, "version_conflict")
@@ -340,18 +423,58 @@ func (s *HTTP) opsCenter(w http.ResponseWriter, r *http.Request) {
 		accepted()
 		return
 	}
-	if req.Name != "" || req.Count != nil {
+	recovering := req.Action == "db_replay" || req.Action == "db_stop" || req.Action == "db_start" || req.Action == "db_delete"
+	native := recovering || req.Action == "db_plan" || req.Action == "db_backup" || req.Action == "db_restore"
+	_, registered := status.Databases[req.Name]
+	if native && (!registered && !recovering && req.Plan == nil || !regexp.MustCompile("^[a-z][a-z0-9-]{0,47}$").MatchString(req.Name)) || !native && req.Name != "" || req.Count != nil || req.Percent != nil {
 		httpx.ErrorRequest(w, r, 422, "invalid_request")
 		return
 	}
-	valid := req.Action == "backup" && req.Snapshot == ""
+	valid := (req.Action == "backup" || req.Action == "db_backup") && req.Snapshot == ""
+	if req.Target != 0 && req.Action != "db_replay" {
+		httpx.ErrorRequest(w, r, 422, "invalid_request")
+		return
+	}
+	if recovering && status.Recovery != nil && regexp.MustCompile("^[0-9a-f]{32}$").MatchString(req.Snapshot) {
+		rows := status.Recovery.Instances
+		if req.Action == "db_replay" {
+			rows = status.Recovery.Windows
+		}
+		for _, row := range rows {
+			if row.Source != req.Name || row.ID != req.Snapshot || row.Expires <= time.Now().Unix() {
+				continue
+			}
+			switch req.Action {
+			case "db_replay":
+				valid = req.Target >= row.Start && req.Target <= row.End && len(status.Recovery.Instances) < 3
+			case "db_start":
+				valid = row.State == "exited"
+			case "db_stop":
+				valid = row.State == "running"
+			case "db_delete":
+				valid = true
+			}
+		}
+	}
+	if v := req.Plan; v != nil {
+		old := status.Databases[req.Name]
+		ident := regexp.MustCompile("^[a-zA-Z][a-zA-Z0-9_]{0,62}$")
+		valid = req.Snapshot == "" && v.Version == old.Version && v.Hour >= 0 && v.Hour < 24 && v.Days >= 1 && v.Days <= 90 &&
+			(v.Engine == "mysql" || v.Engine == "postgres" || v.Engine == "mongo") && ident.MatchString(v.Database) && ident.MatchString(v.User) &&
+			v.Container != "od-cloud-db" && regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,100}$").MatchString(v.Container) &&
+			(!registered || (old.Engine == v.Engine && old.Container == v.Container && old.User == v.User && old.Database == v.Database))
+	}
 	busy := func() { httpx.ErrorRequest(w, r, 409, "ops_busy") }
 	for _, job := range status.Jobs {
 		if job.State == "running" {
 			busy()
 			return
 		}
-		if req.Action == "restore" && job.Action == "backup" && job.State == "ok" && job.Snapshot == req.Snapshot && snapshotID.MatchString(req.Snapshot) {
+		days := job.Days
+		if days == 0 {
+			days = 14
+		}
+		if ((req.Action == "restore" && job.Action == "backup") || (req.Action == "db_restore" && job.Action == "db_backup" && job.Source == req.Name && job.Engine == status.Databases[req.Name].Engine && job.Started > time.Now().Add(-time.Duration(days)*24*time.Hour).Unix())) && job.State == "ok" && job.Snapshot == req.Snapshot && snapshotID.MatchString(req.Snapshot) {
 			valid = true
 		}
 	}
@@ -371,7 +494,7 @@ func (s *HTTP) opsCenter(w http.ResponseWriter, r *http.Request) {
 		unavailable()
 		return
 	}
-	err = json.NewEncoder(f).Encode(map[string]string{"id": hex.EncodeToString(token[:]), "organization_id": p.OrganizationID, "action": req.Action, "snapshot": req.Snapshot, "actor": p.UserID})
+	err = json.NewEncoder(f).Encode(map[string]any{"retention_days": req.RetentionDays, "target": req.Target, "plan": req.Plan, "id": hex.EncodeToString(token[:]), "organization_id": p.OrganizationID, "action": req.Action, "name": req.Name, "snapshot": req.Snapshot, "actor": p.UserID})
 	if f.Close() != nil || err != nil {
 		unavailable()
 		return

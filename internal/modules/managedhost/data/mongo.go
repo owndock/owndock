@@ -3,6 +3,7 @@ package data
 import (
 	"context"
 	"fmt"
+	"github.com/owndock/owndock/internal/platform/mongopage"
 	"strings"
 	"time"
 
@@ -31,11 +32,9 @@ func (r *MongoRepository) List(
 	ctx context.Context,
 	organizationID string,
 ) ([]biz.ManagedHost, error) {
-	cursor, err := r.hosts.Find(
-		ctx,
+	cursor, err := mongopage.Find(ctx, r.hosts,
 		bson.D{{Key: "organization_id", Value: organizationID}},
-		options.Find().SetSort(bson.D{{Key: "created_at", Value: 1}, {Key: "_id", Value: 1}}),
-	)
+		options.Find().SetSort(bson.D{{Key: "created_at", Value: 1}, {Key: "_id", Value: 1}}), "name", "status")
 	if err != nil {
 		return nil, fmt.Errorf("find managed hosts: %w", err)
 	}

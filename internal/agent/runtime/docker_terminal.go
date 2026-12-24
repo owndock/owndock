@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/owndock/owndock/internal/adapters/debugshell"
 	"sync"
 	"time"
 
@@ -94,6 +95,19 @@ func (e *DockerExecutor) OpenContainerTerminal(
 	initial, err := inspectAgentTerminalContainer(ctx, engine, open)
 	if err != nil {
 		return nil, err
+	}
+	if client, ok := engine.(*mobyclient.Client); ok {
+		shell, debugErr := debugshell.Try(ctx, client, initial, func(check context.Context) bool {
+			result, inspectErr := inspectAgentTerminalContainer(check, engine, open)
+			return inspectErr == nil && result.Container.ID == initial.Container.ID
+		})
+		if debugErr != nil {
+			return nil, debugErr
+		}
+		if shell != nil {
+			closeEngine = false
+			return shell, nil
+		}
 	}
 	var attachment mobyclient.ExecAttachResult
 	var execID string

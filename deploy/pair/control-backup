@@ -1,0 +1,84 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+cd /var/lib/owndock-control
+exec 9>control-backup.lock
+flock -n 9
+tmp=$(mktemp -d /var/lib/owndock-control/backup.XXXXXXXX)
+trap 'rm -rf -- "$tmp"' EXIT
+export RESTIC_PASSWORD_FILE=/etc/owndock-pair/control-recovery.key
+export RESTIC_REPOSITORY=$tmp/repo
+r(){ /usr/local/bin/owndock-restic --no-cache "$@"; }
+peer(){ ssh -T -F /etc/owndock-pair/control-backup.conf peer "$@"; }
+if [[ ${1:-} == stream-db ]]; then
+ [[ $# == 3 ]]
+ exec 3>&1
+ exec 1>&2
+fi
+if [[ ${1:-} == verify || ${1:-} == stream-db ]]; then
+ if [[ -n ${2:-} ]]; then
+   [[ $2 =~ ^[0-9]{8}T[0-9]{6}Z$ && $3 =~ ^[0-9a-f]{64}$ ]]
+   peer "fetch-$2" >"$tmp/package"
+   printf '%s  %s\n' "$3" "$tmp/package" |sha256sum -c -
+   src="$tmp/package"
+ else
+   peer fetch >"$tmp/package"
+   src="$tmp/package"
+ fi
+ tar -xf "$src" -C "$tmp" --no-same-owner --no-same-permissions repo
+ r check --read-data
+ r restore latest --target "$tmp/check" --verify
+ gzip -t "$tmp/check/db.gz"
+ if [[ -f $tmp/check/oplog.sha256 ]]; then
+   (cd "$tmp/check" && sha256sum -c oplog.sha256)
+ fi
+ tar -tf "$tmp/check/services.tar" >/dev/null
+ tar -tf "$tmp/check/registries.tar" >/dev/null
+ if [[ -f $tmp/check/managed ]]; then
+   while read -r volume;do
+     [[ $volume =~ ^od-[a-z0-9-]+$ ]]
+     tar -tf "$tmp/check/volumes/$volume.tar" >/dev/null
+   done <"$tmp/check/managed"
+ fi
+ if [[ $1 == stream-db ]]; then
+   cat "$tmp/check/db.gz" >&3
+   exit 0
+ fi
+ if [[ ${4:-} == historical ]]; then exit 0; fi
+ digest=$(sha256sum "$tmp/check/db.gz" |cut -d' ' -f1)
+ printf '{"verified":%s,"database_sha256":"%s","package_sha256":"%s"}\n' "$(date +%s)" "$digest" "$(sha256sum "$src"|cut -d' ' -f1)" >verified-backup.new
+ chgrp od-control verified-backup.new
+ chmod 640 verified-backup.new
+ mv verified-backup.new verified-backup.json
+ echo "verified encrypted remote copy"
+ exit
+fi
+/usr/local/bin/od-dump-control >"$tmp/db.gz"
+gzip -t "$tmp/db.gz"
+tar -cf "$tmp/services.tar" cloud.yaml state launch.py db.key db.pass control.pass worker.pass reg auth builtin builtin.yaml Caddyfile tls ca.key pass hook demoboot terminal-admin refs.env
+tar -cf "$tmp/registries.tar" --exclude='*/_uploads' main-registry builtin-registry
+if test -f ops/pair-rules.json; then
+ runuser -u od-control -- cat ops/pair-rules.json >"$tmp/pair-rules.json"
+ tar -rf "$tmp/services.tar" -C "$tmp" pair-rules.json
+fi
+org=$(python3 -c 'import json;print(json.load(open("state"))["org"])')
+[[ $org =~ ^[a-f0-9]{32}$ ]]
+docker volume ls -q --filter "label=net.owndock.organization_id=$org" --filter label=net.owndock.resource=v1 >"$tmp/managed"
+mkdir "$tmp/volumes"
+while read -r volume; do
+ [[ $volume =~ ^od-[a-z0-9-]+$ ]]
+ dir=/var/lib/docker/volumes/$volume/_data
+ test "$(docker volume inspect -f '{{.Driver}} {{json .Options}} {{.Mountpoint}}' "$volume")" = "local null $dir"
+ tar --one-file-system -C "$dir" -cf "$tmp/volumes/$volume.tar" .
+done <"$tmp/managed"
+cd "$tmp"
+r init >/dev/null
+shopt -s nullglob
+sha256sum db.gz services.tar registries.tar managed volumes/*.tar >oplog.sha256
+r backup --quiet oplog.sha256 db.gz services.tar registries.tar managed volumes
+r check --read-data >/dev/null
+tar -cf package repo
+digest=$(sha256sum package |cut -d' ' -f1)
+receipt=$(peer store <package |tail -1)
+[[ $receipt =~ ^[0-9]{8}T[0-9]{6}Z" "$digest$ ]]
+echo "$receipt $(stat -c %s package)"

@@ -685,3 +685,52 @@ func (r *terminalPrincipalResolverStub) ResolveTerminalPrincipal(
 	r.organizationID, r.userID, r.sessionID = organizationID, userID, sessionID
 	return r.principal, r.err
 }
+
+type testAdmin struct{}
+
+func (testAdmin) Consume(_ context.Context, _ security.Principal, code string) error {
+	if code != "123456" {
+		return ErrVerification
+	}
+	return nil
+}
+
+func (testAdmin) VerifyTerminalPassword(_ context.Context, _ security.Principal, value string, verify func() error) error {
+	if verify() != nil {
+		return ErrVerification
+	}
+	if value != "valid" {
+		return ErrVerification
+	}
+	return nil
+}
+func (testAdmin) AdminTarget(org, host string) (Target, error) {
+	return Target{Kind: KindAdmin, OrganizationID: org, ManagedHostID: host, SSHUser: "root", ConnectionMode: runtimeaccess.ModeDirectDocker}, nil
+}
+func TestAdminRequiresFreshOwnerVerification(t *testing.T) {
+	u, _, audit := newTestUseCase(t)
+	p := terminalPrincipal(security.RoleOwner, "owner-1")
+	create := func(password string) (Credential, error) {
+		return u.CreateAdminSession(t.Context(), p, "host-1", password, "123456", "192.0.2.1", "Browser/1.0", "request-1")
+	}
+	if _, err := create("valid"); !errors.Is(err, ErrAccessDenied) {
+		t.Fatal("unconfigured admin access")
+	}
+	u.WithAdminAccess(testAdmin{}, testAdmin{}, testAdmin{})
+	p.Role = security.RoleMaintainer
+	if _, err := create("valid"); !errors.Is(err, ErrAccessDenied) {
+		t.Fatal("maintainer accepted")
+	}
+	p.Role = security.RoleOwner
+	if _, err := create("wrong"); !errors.Is(err, ErrVerification) || audit.events[2].Action != "terminal_admin.verification_failed" {
+		t.Fatal("verification was not enforced or audited")
+	}
+	c, err := create("valid")
+	if err != nil || c.Session.Kind != KindAdmin || c.Session.MaximumDeadline.Sub(c.Session.CreatedAt) > 15*time.Minute || audit.events[3].Action != "terminal_admin.create" {
+		t.Fatalf("admin issue: %v", err)
+	}
+	p.Role = security.RoleMaintainer
+	if _, err = u.ConnectSession(t.Context(), p, c.Session.ID, c.Ticket, "request-2"); !errors.Is(err, ErrAccessDenied) {
+		t.Fatalf("revoked owner: %v", err)
+	}
+}

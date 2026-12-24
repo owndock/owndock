@@ -186,6 +186,16 @@ func (r *RuntimeTargetRetirement) RetireScope(
 		return ErrRetirementPending
 	}
 
+	// A completed parent retirement has already removed these slots and
+	// released their Agent watermarks. Keep history, but do not replay removal.
+	if history, ok := r.repository.(interface {
+		ExcludeRetiredSlots(context.Context, string, []Deployment) ([]Deployment, error)
+	}); ok && len(items) > 0 {
+		items, err = history.ExcludeRetiredSlots(ctx, scope.ProjectID, items)
+		if err != nil {
+			return err
+		}
+	}
 	return r.cleanupScopeSlots(ctx, scope, items)
 }
 

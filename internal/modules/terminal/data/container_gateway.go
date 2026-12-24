@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/owndock/owndock/internal/adapters/debugshell"
 	"sync"
 	"time"
 
@@ -117,6 +118,19 @@ func (g *DirectContainerGateway) OpenContainer(
 	initial, err := inspectAuthorizedContainer(ctx, engine, target)
 	if err != nil {
 		return nil, err
+	}
+	if client, ok := engine.(*mobyclient.Client); ok {
+		shell, debugErr := debugshell.Try(ctx, client, initial, func(check context.Context) bool {
+			result, inspectErr := inspectAuthorizedContainer(check, engine, target)
+			return inspectErr == nil && result.Container.ID == initial.Container.ID
+		})
+		if debugErr != nil {
+			return nil, debugErr
+		}
+		if shell != nil {
+			closeEngine = false
+			return directDebugShell{shell}, nil
+		}
 	}
 	var attachment mobyclient.ExecAttachResult
 	var execID string
@@ -306,3 +320,12 @@ func clearContainerCredential(credential *dockerengine.TLSCredential) {
 
 var _ terminalbiz.ContainerGateway = (*DirectContainerGateway)(nil)
 var _ terminalbiz.TerminalStream = (*directContainerStream)(nil)
+
+type directDebugShell struct{ *debugshell.Shell }
+
+func (s directDebugShell) Resize(ctx context.Context, size terminalbiz.TerminalSize) error {
+	if err := size.Validate(); err != nil {
+		return err
+	}
+	return s.Shell.Resize(ctx, size.Columns, size.Rows)
+}

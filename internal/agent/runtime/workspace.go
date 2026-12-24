@@ -31,6 +31,10 @@ func workspace(ctx context.Context, engine dockerDeploymentEngine, x agentprotoc
 	s := resourceScope{x.OrganizationID, x.ProjectID, x.ManagedHostID, x.RuntimeTargetID}
 	config := r.Container.HostConfig
 	out := &agentprotocol.ContainerView{CPU: config.NanoCPUs / 1000000, Memory: config.Memory >> 20}
+	switch x.Action {
+	case "processes", "diagnostic_files", "preview":
+		return diagnostics(ctx, e, x, r, out)
+	}
 	if x.Action == "limits" {
 		resources := container.Resources{NanoCPUs: t.CPU * 1000000, Memory: t.Memory << 20}
 		if config.MemorySwap > 0 && config.MemorySwap < resources.Memory {

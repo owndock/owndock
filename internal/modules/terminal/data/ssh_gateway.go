@@ -90,15 +90,26 @@ func (g *DirectSSHGateway) OpenHost(
 	target terminalbiz.Target,
 	size terminalbiz.TerminalSize,
 ) (terminalbiz.TerminalStream, error) {
-	if target.Kind != terminalbiz.KindHost ||
+	admin := target.Kind == terminalbiz.KindAdmin
+	if (!admin && (target.Kind != terminalbiz.KindHost || target.SSHUser == "root" || target.SSHUser == "0")) ||
 		target.ConnectionMode != runtimeaccess.ModeDirectDocker ||
 		sessionID == "" || target.OrganizationID == "" || target.ManagedHostID == "" ||
 		target.SSHAddress == "" || target.SSHUser == "" ||
-		target.SSHHostKeySHA256 == "" || target.SSHCredentialRef == "" ||
+		target.SSHHostKeySHA256 == "" || (!admin && target.SSHCredentialRef == "") ||
 		size.Validate() != nil {
 		return nil, terminalbiz.ErrTargetUnavailable
 	}
-	privateKey, err := g.secrets.ResolveSSHPrivateKey(ctx, target.SSHCredentialRef)
+	var privateKey []byte
+	var err error
+	if admin {
+		configured, configErr := (AdminTargets{}).AdminTarget(target.OrganizationID, target.ManagedHostID)
+		if configErr != nil || configured != target {
+			return nil, terminalbiz.ErrTargetUnavailable
+		}
+		privateKey = []byte(os.Getenv("OWNDOCK_ADMIN_SSH_" + target.OrganizationID + "_" + target.ManagedHostID + "_PRIVATE_KEY_PEM"))
+	} else {
+		privateKey, err = g.secrets.ResolveSSHPrivateKey(ctx, target.SSHCredentialRef)
+	}
 	if err != nil {
 		return nil, terminalbiz.ErrStreamUnavailable
 	}
@@ -111,6 +122,9 @@ func (g *DirectSSHGateway) OpenHost(
 		User:            target.SSHUser,
 		Auth:            []ssh.AuthMethod{ssh.PublicKeys(signer)},
 		HostKeyCallback: pinnedSSHHostKey(target.SSHHostKeySHA256),
+	}
+	if admin {
+		config.HostKeyAlgorithms = []string{ssh.KeyAlgoECDSA256, ssh.KeyAlgoED25519, ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256}
 	}
 	handshakeContext, cancel := context.WithTimeout(ctx, g.handshakeTimeout)
 	defer cancel()

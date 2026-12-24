@@ -28,8 +28,8 @@ func TestValidateMigrations(t *testing.T) {
 
 func TestDefaultMigrationsPreserveInitialSchemaAndAddRegistryCollections(t *testing.T) {
 	items := Default()
-	if len(items) != 14 {
-		t.Fatalf("Default() migration count = %d, want 14", len(items))
+	if len(items) != 15 {
+		t.Fatalf("Default() migration count = %d, want 15", len(items))
 	}
 	item := items[0]
 	if item.Version != 1 || item.Name != "initial_owndock_schema" || item.Up == nil {
@@ -79,6 +79,14 @@ func TestInitialIndexStepsPropagateCanceledDatabaseOperations(t *testing.T) {
 	database := client.Database("owndock_cancelled_schema")
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
+
+	runner := NewRunner(database, "bridge")
+	if err := runner.CheckCurrent(ctx, Default()); !errors.Is(err, context.Canceled) {
+		t.Fatalf("upgrade check ignored canceled database read: %v", err)
+	}
+	if err := runner.CheckCurrent(ctx, nil); !errors.Is(err, ErrInvalidMigration) {
+		t.Fatalf("upgrade accepted empty schema: %v", err)
+	}
 
 	steps := baselineSteps()
 	for _, item := range Default()[1:] {

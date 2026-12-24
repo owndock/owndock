@@ -1,0 +1,19 @@
+"""Forward the fixed SSH command to a local socket. Preserve early admission errors."""
+import os,socket,select
+s=socket.socket(socket.AF_UNIX)
+s.settimeout(2100)
+s.connect('/run/od-restore.sock')
+while True:
+    ready=select.select([0,s],[],[],910)[0]
+    if not ready:raise RuntimeError('input timeout')
+    if s in ready:break
+    data=os.read(0,65536)
+    if not data:
+        s.shutdown(socket.SHUT_WR)
+        break
+    try:s.sendall(data)
+    except socket.error:break
+while True:
+    data=s.recv(4096)
+    if not data:break
+    os.write(1,data)

@@ -6,6 +6,7 @@ import (
 )
 
 type composeStep struct {
+	Environment string                   `json:"environment_id,omitempty"`
 	Application string                   `json:"application_id"`
 	Release     string                   `json:"release_id"`
 	Bindings    runtimeidentity.Bindings `json:"bindings,omitzero"`

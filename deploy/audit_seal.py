@@ -52,6 +52,13 @@ def checksum(stream):
 
 
 def transfer(org, snapshot, destination, source=None):
+    if source is not None and os.environ.get('OWNDOCK_SEAL_PEER')=='1':
+        digest=checksum(source)
+        subprocess.run(['ssh','-T','-F','/etc/owndock-pair/control-backup.conf','peer','audit-'+digest],
+                       stdin=source,stdout=destination,timeout=180,check=True)
+        if checksum(destination)!=digest:
+            raise ValueError('sealed replica differs from upload')
+        return
     import shlex
     args = [identifier(org,32),identifier(snapshot,64)]
     args += ['put',checksum(source)] if source else ['get']

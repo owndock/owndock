@@ -212,7 +212,7 @@ def notify(message):
     sql('insert into queue(message) values (?)', (message,))
 
 
-def approvals(org):
+def approvals(org, read_page=None):
     if not (root/'enable-approval-notifications').is_file():
         with conn:
             sql("delete from seen where id='approval_since'")
@@ -225,7 +225,7 @@ def approvals(org):
         since = int(sql("select state from seen where id='approval_since'").fetchone()[0])
         after = ''
         while True:
-            rows = query("""db.builds.find({organization_id:%s,"configuration_snapshot.pipeline.approval":true,
+            rows = read_page(after,since) if read_page else query("""db.builds.find({organization_id:%s,"configuration_snapshot.pipeline.approval":true,
                 _id:{$gt:%s},$or:[{status:'queued',approved_by:{$exists:false}},
                 {updated_at:{$gte:new Date(%d)}}]},
                 {project_id:1,application_id:1,status:1,approved_by:1,"revision.ref":1,"revision.commit_sha":1})
@@ -240,7 +240,7 @@ def approvals(org):
                     continue
                 sql('insert or replace into seen values (?,?)',(ident,state))
                 label = dict(pending='等待审批',approved='已批准',closed='已取消')[state]
-                link = '/demo/projects/'+row['project_id']+'/builds/'+row['_id']
+                link = '/projects/'+row['project_id']+'/builds/'+row['_id']
                 revision = row['revision']
                 notify("构建审批 · "+label+" · "+(row.get('name') or '应用')+" · "+revision['ref']+
                        " · "+revision['commit_sha'][:10]+"\n"+link)
@@ -349,7 +349,29 @@ def run_placement():
         time.sleep(15)
 
 
+def pair_health(host, destination):
+    status_file = 'backup.status' if destination else 'stage.status'
+    cmd = 'cd /var/lib/owndock-pair && cat status.json && echo && cut -d" " -f1 '+status_file
+    if not re.fullmatch('[a-zA-Z0-9.-]+',host):
+        raise ValueError('invalid node alias')
+    try:
+        lines = run(['ssh','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','ConnectTimeout=4',
+                     'root@'+host,cmd],timeout=8).splitlines()
+        data = json.loads(lines[0])
+        fresh = -10 <= time.time()-data['Updated'] < 30
+        return (fresh and bool(data['Local']), fresh and bool(data['Peer']),
+                -300 <= time.time()-int(lines[1]) < 93600)
+    except (IndexError, ValueError, KeyError, OSError, TypeError, subprocess.SubprocessError):
+        return False,False,False
+
+
 def loop():
+    pair_config = root/'pair-nodes.json'
+    pair = json.loads(pair_config.read_text()) if pair_config.exists() else []
+    checks = {}
+    probes = {}
+    pair_due = 0
+    pair_pool = concurrent.futures.ThreadPoolExecutor(max_workers=2)
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
     future = None
     archive = None
@@ -428,6 +450,14 @@ def loop():
                     archive_due = 0
             if time.time()>=archive_due:
                 archive = archive_pool.submit(audit_archive.write_archive,root,org,query,restic,run)
+        if pair and now >= pair_due:
+            for idx, host in enumerate(pair):
+                if host in checks and checks[host].done():
+                    values = checks[host].result()
+                    for key, ok in zip(('replica','link','backup' if idx else 'stage'),values):
+                        probes['pair/'+key+'/'+host] = 0 if ok else 3
+                checks[host] = pair_pool.submit(pair_health,host,idx)
+            pair_due = now + 25
         disks = disk_usage()
         for name, percent in disks.items():
             observe('Disk · '+name+' ≥ 85% 或无法读取', 0 <= percent < 85)
@@ -456,7 +486,7 @@ def loop():
                 sql('delete from queue where rowid=?',(ident,))
             time.sleep(0.5)
         status = dict(disks=disks,updated=int(time.time()),next_backup=next_backup(),
-                      probes=dict(sql('select * from probes').fetchall()),
+                      probes={**dict(sql('select * from probes').fetchall()), **probes},
                       pending=sql('select count(*) from queue').fetchone()[0],
                       delivered=sql('select count(*) from sent').fetchone()[0],
                       jobs=[dict(row) for row in sql('select * from jobs order by started desc limit 50')])

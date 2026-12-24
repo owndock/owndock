@@ -1,0 +1,90 @@
+// Read bounded audit or approval pages for the private operations worker.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
+)
+
+func run() error {
+	var cfg struct{ Org string }
+	raw, err := os.ReadFile("state")
+	if err != nil {
+		return err
+	}
+	if err = json.Unmarshal(raw, &cfg); err != nil {
+		return err
+	}
+	id := regexp.MustCompile("^[a-f0-9]{32}$")
+	if !id.MatchString(cfg.Org) || len(os.Args) != 4 || len(os.Args[2]) > 128 {
+		return errors.New("invalid scope")
+	}
+	pass, err := os.ReadFile("worker.pass")
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	client, err := mongo.Connect(options.Client().ApplyURI("mongodb://127.0.0.1:27137/?directConnection=true").SetAuth(options.Credential{Username: "builder", Password: strings.TrimSpace(string(pass)), AuthSource: "owndock_demo"}).SetMaxPoolSize(2))
+	if err != nil {
+		return err
+	}
+	defer client.Disconnect(ctx)
+	db := client.Database("owndock_demo")
+	filter := bson.M{"organization_id": cfg.Org, "_id": bson.M{"$gt": os.Args[2]}}
+	collection := "audit_events"
+	fields := []string{"organization_id", "actor_id", "action", "resource_type", "resource_id", "request_id", "project_id", "created_at"}
+	limit := int64(500)
+	switch os.Args[1] {
+	case "audit":
+	case "approvals":
+		collection = "builds"
+		fields = []string{"project_id", "application_id", "status", "approved_by", "revision.ref", "revision.commit_sha"}
+		since, e := strconv.ParseInt(os.Args[3], 10, 64)
+		if e != nil || since < 0 {
+			return errors.New("invalid time")
+		}
+		filter["configuration_snapshot.pipeline.approval"] = true
+		filter["$or"] = bson.A{bson.M{"status": "queued", "approved_by": bson.M{"$exists": false}}, bson.M{"updated_at": bson.M{"$gte": time.UnixMilli(since)}}}
+		limit = 200
+	default:
+		return errors.New("invalid operation")
+	}
+	projection := bson.M{"_id": 1}
+	for _, key := range fields {
+		projection[key] = 1
+	}
+	cursor, err := db.Collection(collection).Find(ctx, filter, options.Find().SetProjection(projection).SetSort(bson.D{{Key: "_id", Value: 1}}).SetLimit(limit))
+	if err != nil {
+		return err
+	}
+	defer cursor.Close(ctx)
+	rows := []bson.M{}
+	if err = cursor.All(ctx, &rows); err != nil {
+		return err
+	}
+	if collection == "builds" {
+		for _, r := range rows {
+			var app struct{ Name string }
+			if e := db.Collection("product_applications").FindOne(ctx, bson.M{"_id": r["application_id"], "project_id": r["project_id"], "organization_id": cfg.Org}, options.FindOne().SetProjection(bson.M{"name": 1})).Decode(&app); e == nil {
+				r["name"] = app.Name
+			}
+		}
+	}
+	return json.NewEncoder(os.Stdout).Encode(rows)
+}
+func main() {
+	if run() != nil {
+		os.Exit(1)
+	}
+}

@@ -1,0 +1,19 @@
+#!/bin/bash
+set -euo pipefail
+cd /var/lib/owndock-vault
+exec 9>vault.lock
+flock -w 60 9
+for path in databases/*.tar;do
+ [[ $path =~ ^databases/[a-f0-9]{64}\.tar$ ]] || continue
+ mark=${path%.tar}.expires
+ until_ts=$(($(stat -c %Y "$path")+14*86400))
+ if test -f "$mark";then until_ts=$(stat -c %Y "$mark");fi
+ if ((until_ts <= $(date +%s))); then rm -f -- "$path" "$mark";fi
+done
+
+for head in databases/*.pitr; do
+ [[ $head =~ ^databases/[a-f0-9]{32}\.pitr$ ]] || continue
+ pin=$(cat "$head")
+ [[ $pin =~ ^[a-f0-9]{64}$ ]] && ! test -f "databases/$pin.tar" || continue
+ rm -f -- "$head"
+done

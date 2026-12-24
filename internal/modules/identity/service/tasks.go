@@ -26,7 +26,7 @@ type backgroundTask struct {
 func loadTasks(dir, org string, s *opsStatus) {
 	tasks := make([]backgroundTask, 0, len(s.Jobs)+len(s.Moves))
 	for _, j := range s.Jobs {
-		tasks = append(tasks, backgroundTask{ID: fmt.Sprintf("%s-%d", j.Action, j.Started), Kind: j.Action, State: j.State, Target: "", Updated: j.Started, Scheduled: j.Actor == "timer", Snapshot: j.Snapshot})
+		tasks = append(tasks, backgroundTask{ID: fmt.Sprintf("%s-%d", j.Action, j.Started), Kind: j.Action, State: j.State, Target: j.Source, Updated: j.Started, Scheduled: j.Actor == "timer", Snapshot: j.Snapshot})
 	}
 	for _, m := range s.Moves {
 		tasks = append(tasks, backgroundTask{ID: m.ID, Kind: "migrate", State: m.State, Target: m.Name, Source: m.Src, Updated: int64(m.Time), Completed: m.Completed, Total: m.Total})
@@ -74,7 +74,7 @@ func loadTasks(dir, org string, s *opsStatus) {
 			if _, err := os.Stat(filepath.Join(dir, "migration-"+q.ID+".jsonl")); err == nil {
 				continue
 			}
-		} else if q.Action != "backup" && q.Action != "restore" {
+		} else if q.Action != "backup" && q.Action != "restore" && q.Action != "db_backup" && q.Action != "db_restore" && q.Action != "db_plan" {
 			continue
 		}
 		tasks = append(tasks, backgroundTask{ID: q.ID, Kind: q.Action, State: state, Target: q.Name, Updated: st.ModTime().Unix(), Snapshot: q.Snapshot})

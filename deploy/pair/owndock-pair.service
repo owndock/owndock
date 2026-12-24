@@ -1,0 +1,18 @@
+[Unit]
+Description=OwnDock stateless replica scheduler and private HTTP entry
+After=docker.service owndock-pair-link.socket
+Requires=docker.service owndock-pair-link.socket
+
+[Service]
+ExecStart=/usr/local/bin/owndock-pair
+Restart=always
+RestartSec=4
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=full
+PrivateTmp=yes
+MemoryLimit=96M
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

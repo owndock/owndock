@@ -9,6 +9,7 @@ import (
 	"time"
 
 	sharedaudit "github.com/owndock/owndock/internal/shared/audit"
+	"github.com/owndock/owndock/internal/shared/listpage"
 	"github.com/owndock/owndock/internal/shared/registryauth"
 	"github.com/owndock/owndock/internal/shared/runtimeaccess"
 	"github.com/owndock/owndock/internal/shared/runtimespec"
@@ -190,14 +191,24 @@ func (u *UseCase) ListProjects(ctx context.Context, principal security.Principal
 	if err := principal.Require(security.PermissionProjectRead); err != nil {
 		return nil, err
 	}
-	items, err := u.projects.ListProjects(ctx, principal.OrganizationID)
-	if err != nil || principal.Role == security.RoleOwner {
-		return items, err
+	if principal.Role == security.RoleOwner {
+		return u.projects.ListProjects(ctx, principal.OrganizationID)
 	}
 	if u.members == nil {
 		return nil, ErrNotFound
 	}
 	projectIDs, err := u.members.ListProjectIDsForUser(ctx, principal.OrganizationID, principal.UserID)
+	if err != nil {
+		return nil, err
+	}
+	if len(projectIDs) == 0 {
+		return []Project{}, nil
+	}
+	if page, ok := listpage.From(ctx, "projects"); ok {
+		page.AllowedProjects = projectIDs
+		ctx = listpage.With(ctx, page)
+	}
+	items, err := u.projects.ListProjects(ctx, principal.OrganizationID)
 	if err != nil {
 		return nil, err
 	}
@@ -1203,16 +1214,16 @@ func (u *UseCase) ListEnvironments(ctx context.Context, principal security.Princ
 	return u.environments.ListEnvironments(ctx, projectID)
 }
 
-func (u *UseCase) CreateEnvironment(ctx context.Context, principal security.Principal, projectID, name, stage, requestID string) (Environment, error) {
+func (u *UseCase) CreateEnvironment(ctx context.Context, principal security.Principal, projectID, applicationID, name, stage, requestID string) (Environment, error) {
 	return u.CreateEnvironmentWithVariables(
-		ctx, principal, projectID, name, stage, nil, requestID,
+		ctx, principal, projectID, applicationID, name, stage, nil, requestID,
 	)
 }
 
 func (u *UseCase) CreateEnvironmentWithVariables(
 	ctx context.Context,
 	principal security.Principal,
-	projectID, name, stage string,
+	projectID, applicationID, name, stage string,
 	variables map[string]string,
 	requestID string,
 ) (Environment, error) {
@@ -1222,7 +1233,10 @@ func (u *UseCase) CreateEnvironmentWithVariables(
 	if err := principal.Require(security.PermissionEnvironmentWrite); err != nil {
 		return Environment{}, err
 	}
-	if err := u.requireProject(ctx, principal, projectID); err != nil {
+	if applicationID == "" {
+		return Environment{}, ErrInvalidName
+	}
+	if err := u.requireProjectAndApplication(ctx, principal, projectID, applicationID); err != nil {
 		return Environment{}, err
 	}
 	id, auditID, now, err := u.identifiers()
@@ -1236,6 +1250,7 @@ func (u *UseCase) CreateEnvironmentWithVariables(
 		return Environment{}, err
 	}
 	err = u.transaction.WithinTransaction(ctx, func(transactionContext context.Context) error {
+		item.ApplicationID = applicationID
 		created, createErr := u.environments.CreateEnvironment(transactionContext, item)
 		if createErr != nil {
 			return createErr

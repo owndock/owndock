@@ -223,6 +223,7 @@ paths:
       description: Aggregates service metadata, related Releases, Environments, Runtime Targets, deployment markers, managed endpoints, verified running instances, bounded metrics and the newest correlated logs. Provider unavailability remains explicit and never becomes a healthy zero.
       security: [{ bearerAuth: [] }]
       parameters:
+        - { name: environment_id, in: query, schema: { type: string, minLength: 1 } }
         - { name: from, in: query, required: true, schema: { type: string, format: date-time } }
         - { name: to, in: query, required: true, schema: { type: string, format: date-time } }
         - { name: step, in: query, required: true, description: Go-style duration between 10 seconds and 24 hours., schema: { type: string, minLength: 2, maxLength: 8 } }
@@ -293,6 +294,11 @@ paths:
       operationId: listServiceLevelObjectives
       summary: List availability and latency objectives in a Project
       security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/PickerQuery"
+        - $ref: "#/components/parameters/PickerLimit"
+        - $ref: "#/components/parameters/PickerCursor"
+        - $ref: "#/components/parameters/PickerID"
       responses:
         "200":
           description: Project service level objectives.
@@ -303,7 +309,9 @@ paths:
                 additionalProperties: false
                 required: [items]
                 properties:
+                  next_cursor: { type: string, description: "Empty on the last page. Omitted for legacy unpaged requests." }
                   items: { type: array, maxItems: 50, items: { $ref: "#/components/schemas/ServiceLevelObjective" } }
+        "400": { $ref: "#/components/responses/APIError" }
         "401": { $ref: "#/components/responses/APIError" }
         "403": { $ref: "#/components/responses/APIError" }
     post:
@@ -926,9 +934,19 @@ paths:
       summary: List Organization-owned managed hosts
       security:
         - bearerAuth: []
+      parameters:
+        - name: eligibility
+          in: query
+          description: Restrict eligible options before pagination.
+          schema: { type: string, enum: [online, activeHost] }
+        - $ref: "#/components/parameters/PickerQuery"
+        - $ref: "#/components/parameters/PickerLimit"
+        - $ref: "#/components/parameters/PickerCursor"
+        - $ref: "#/components/parameters/PickerID"
       responses:
         "200":
           $ref: "#/components/responses/ManagedHostList"
+        "400": { $ref: "#/components/responses/APIError" }
         "401":
           $ref: "#/components/responses/APIError"
         "403":
@@ -1085,6 +1103,28 @@ paths:
                 type: object
                 required: [updated, next_backup, delivered, pending, probes, jobs]
                 properties:
+                  pairs:
+                    type: object
+                    required: [organization, updated, items]
+                    properties:
+                      organization: { type: string }
+                      updated: { type: integer }
+                      items:
+                        type: array
+                        items:
+                          type: object
+                          required: [key, project, application, environment, safe, local, peer, temporary, applied]
+                          properties:
+                            key: { type: string }
+                            project: { type: string }
+                            application: { type: string }
+                            environment: { type: string }
+                            safe: { type: boolean }
+                            local: { type: boolean }
+                            peer: { type: boolean }
+                            temporary: { type: boolean }
+                            applied: { type: integer }
+                            rule: { $ref: "#/components/schemas/PairRule" }
                   settings: { $ref: "#/components/schemas/OpsSettings" }
                   applied_version: { type: integer }
                   releases:
@@ -1211,12 +1251,25 @@ paths:
                   pending: { type: integer }
                   disks: { type: object, additionalProperties: { type: integer } }
                   probes: { type: object, additionalProperties: { type: integer } }
-                  jobs:
+                  recovery:
+                    type: object
+                    properties:
+                      retention_days: { type: array, items: { type: integer } }
+                      errors: { type: object, additionalProperties: { type: integer } }
+                      windows: { type: array, items: { $ref: "#/components/schemas/RecoveryItem" } }
+                      instances: { type: array, items: { $ref: "#/components/schemas/RecoveryItem" } }
+                  databases:
+                    type: object
+                    additionalProperties: { $ref: "#/components/schemas/DatabasePlan" }
+                  drills:
                     type: array
                     items:
                       type: object
                       required: [started, state, actor, snapshot, action, size, records]
                       properties:
+                        node: { type: string }
+                        duration_ms: { type: integer, minimum: 0 }
+                        finished: { type: integer }
                         started: { type: integer }
                         state: { type: string }
                         actor: { type: string }
@@ -1224,6 +1277,26 @@ paths:
                         action: { type: string }
                         size: { type: integer }
                         records: { type: integer }
+                        source: { type: string }
+                        engine: { type: string }
+                  jobs:
+                    type: array
+                    items:
+                      type: object
+                      required: [started, state, actor, snapshot, action, size, records]
+                      properties:
+                        node: { type: string }
+                        duration_ms: { type: integer, minimum: 0 }
+                        finished: { type: integer }
+                        started: { type: integer }
+                        state: { type: string }
+                        actor: { type: string }
+                        snapshot: { type: string }
+                        action: { type: string }
+                        size: { type: integer }
+                        records: { type: integer }
+                        source: { type: string }
+                        engine: { type: string }
         default: { $ref: "#/components/responses/APIError" }
     post:
       operationId: requestOpsJob
@@ -1238,12 +1311,16 @@ paths:
               additionalProperties: false
               required: [action]
               properties:
-                action: { type: string, enum: [backup, restore, placement, traffic, migrate, cancel, configure] }
+                action: { type: string, enum: [backup, restore, db_backup, db_restore, db_plan, db_replay, db_stop, db_start, db_delete, placement, traffic, migrate, cancel, configure, pair] }
+                target: { type: integer, format: int64 }
+                retention_days: { type: integer, enum: [1, 7, 14, 30] }
+                plan: { $ref: "#/components/schemas/DatabasePlan" }
+                pair: { $ref: "#/components/schemas/PairRule" }
                 settings: { $ref: "#/components/schemas/OpsSettings" }
                 percent: { type: integer, minimum: 0, maximum: 100 }
                 name: { type: string }
                 count: { type: integer, minimum: 0, maximum: 2 }
-                snapshot: { type: string, pattern: '^[a-f0-9]{64}$' }
+                snapshot: { type: string, pattern: '^[a-f0-9]{32}([a-f0-9]{32})?$' }
       responses:
         "202":
           description: Queued
@@ -1304,6 +1381,38 @@ paths:
         "422":
           $ref: "#/components/responses/APIError"
         "500":
+          $ref: "#/components/responses/APIError"
+  /api/v1/terminal-totp:
+    post:
+      tags: [Terminal Sessions]
+      operationId: manageTerminalTotp
+      summary: Manage the current owner's administrator terminal authenticator
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [action]
+              properties:
+                action: { type: string, enum: [status, bind, reset, confirm, unbind] }
+                password: { type: string, format: password, writeOnly: true }
+                code: { type: string, writeOnly: true }
+      responses:
+        "200":
+          description: Only bind and reset return a temporary enrollment URI
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [bound]
+                properties:
+                  bound: { type: boolean }
+                  uri: { type: string }
+        "403":
           $ref: "#/components/responses/APIError"
   /api/v1/terminal-policy:
     parameters:
@@ -1456,6 +1565,28 @@ paths:
       description: The Managed Host ID fixes the target. Callers cannot supply an SSH address, Docker endpoint, shell, command, or username. Host-terminal access defaults to Owner only.
       security:
         - bearerAuth: []
+      requestBody:
+        description: Omit for ordinary access. Administrator access requires an Owner, a separately configured pinned SSH endpoint and fresh account password verification.
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [mode, password, totp]
+              properties:
+                totp:
+                  type: string
+                  pattern: '^[0-9]{6}$'
+                  writeOnly: true
+                mode:
+                  type: string
+                  enum: [admin]
+                password:
+                  type: string
+                  format: password
+                  writeOnly: true
+                  minLength: 1
+                  maxLength: 1024
       responses:
         "201":
           $ref: "#/components/responses/TerminalCredentialResponse"
@@ -2263,9 +2394,15 @@ paths:
       summary: List projects in the current organization
       security:
         - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/PickerQuery"
+        - $ref: "#/components/parameters/PickerLimit"
+        - $ref: "#/components/parameters/PickerCursor"
+        - $ref: "#/components/parameters/PickerID"
       responses:
         "200":
           $ref: "#/components/responses/ProjectList"
+        "400": { $ref: "#/components/responses/APIError" }
         "401":
           $ref: "#/components/responses/APIError"
         "403":
@@ -2413,9 +2550,15 @@ paths:
       summary: List applications in a project
       security:
         - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/PickerQuery"
+        - $ref: "#/components/parameters/PickerLimit"
+        - $ref: "#/components/parameters/PickerCursor"
+        - $ref: "#/components/parameters/PickerID"
       responses:
         "200":
           $ref: "#/components/responses/ProductApplicationList"
+        "400": { $ref: "#/components/responses/APIError" }
         "401":
           $ref: "#/components/responses/APIError"
         "403":
@@ -2627,9 +2770,15 @@ paths:
       summary: List immutable releases for an application
       security:
         - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/PickerQuery"
+        - $ref: "#/components/parameters/PickerLimit"
+        - $ref: "#/components/parameters/PickerCursor"
+        - $ref: "#/components/parameters/PickerID"
       responses:
         "200":
           $ref: "#/components/responses/ReleaseList"
+        "400": { $ref: "#/components/responses/APIError" }
         "401":
           $ref: "#/components/responses/APIError"
         "403":
@@ -2679,9 +2828,19 @@ paths:
       summary: List Docker runtime targets in a project
       security:
         - bearerAuth: []
+      parameters:
+        - name: eligibility
+          in: query
+          description: Restrict eligible options before pagination.
+          schema: { type: string, enum: [ready, readyAgent] }
+        - $ref: "#/components/parameters/PickerQuery"
+        - $ref: "#/components/parameters/PickerLimit"
+        - $ref: "#/components/parameters/PickerCursor"
+        - $ref: "#/components/parameters/PickerID"
       responses:
         "200":
           $ref: "#/components/responses/RuntimeTargetList"
+        "400": { $ref: "#/components/responses/APIError" }
         "401":
           $ref: "#/components/responses/APIError"
         "403":
@@ -2798,9 +2957,15 @@ paths:
       summary: List external registry credentials in a project
       security:
         - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/PickerQuery"
+        - $ref: "#/components/parameters/PickerLimit"
+        - $ref: "#/components/parameters/PickerCursor"
+        - $ref: "#/components/parameters/PickerID"
       responses:
         "200":
           $ref: "#/components/responses/RegistryCredentialList"
+        "400": { $ref: "#/components/responses/APIError" }
         "401":
           $ref: "#/components/responses/APIError"
         "403":
@@ -3137,9 +3302,15 @@ paths:
       description: The secret reference and secret material are never returned. secret_configured only confirms that a protected reference exists.
       security:
         - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/PickerQuery"
+        - $ref: "#/components/parameters/PickerLimit"
+        - $ref: "#/components/parameters/PickerCursor"
+        - $ref: "#/components/parameters/PickerID"
       responses:
         "200":
           $ref: "#/components/responses/RepositoryCredentialList"
+        "400": { $ref: "#/components/responses/APIError" }
         "401":
           $ref: "#/components/responses/APIError"
         "403":
@@ -3190,9 +3361,19 @@ paths:
       summary: List approved Git repository connections
       security:
         - bearerAuth: []
+      parameters:
+        - name: eligibility
+          in: query
+          description: Restrict eligible options before pagination.
+          schema: { type: string, enum: [readySource] }
+        - $ref: "#/components/parameters/PickerQuery"
+        - $ref: "#/components/parameters/PickerLimit"
+        - $ref: "#/components/parameters/PickerCursor"
+        - $ref: "#/components/parameters/PickerID"
       responses:
         "200":
           $ref: "#/components/responses/SourceRepositoryList"
+        "400": { $ref: "#/components/responses/APIError" }
         "401":
           $ref: "#/components/responses/APIError"
         "403":
@@ -3291,9 +3472,15 @@ paths:
       summary: List versioned build configurations for an application
       security:
         - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/PickerQuery"
+        - $ref: "#/components/parameters/PickerLimit"
+        - $ref: "#/components/parameters/PickerCursor"
+        - $ref: "#/components/parameters/PickerID"
       responses:
         "200":
           $ref: "#/components/responses/BuildConfigurationList"
+        "400": { $ref: "#/components/responses/APIError" }
         "401":
           $ref: "#/components/responses/APIError"
         "403":
@@ -3848,9 +4035,15 @@ paths:
       summary: List immutable OCI artifacts in a project
       security:
         - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/PickerQuery"
+        - $ref: "#/components/parameters/PickerLimit"
+        - $ref: "#/components/parameters/PickerCursor"
+        - $ref: "#/components/parameters/PickerID"
       responses:
         "200":
           $ref: "#/components/responses/ArtifactList"
+        "400": { $ref: "#/components/responses/APIError" }
         "401":
           $ref: "#/components/responses/APIError"
         "403":
@@ -4066,6 +4259,11 @@ paths:
       description: Viewer or above. The collection is bounded to 128 active routes per Project. A route binds one immutable Application, Environment, and Agent Runtime Target tuple to an Organization-unique hostname.
       security:
         - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/PickerQuery"
+        - $ref: "#/components/parameters/PickerLimit"
+        - $ref: "#/components/parameters/PickerCursor"
+        - $ref: "#/components/parameters/PickerID"
       responses:
         "200": { $ref: "#/components/responses/ApplicationRouteList" }
         "400": { $ref: "#/components/responses/APIError" }
@@ -4255,6 +4453,15 @@ paths:
       description: Viewer or above. Public-key material is represented only by its canonical SHA-256 fingerprint; private signing keys are never accepted or returned.
       security:
         - bearerAuth: []
+      parameters:
+        - name: eligibility
+          in: query
+          description: Restrict eligible options before pagination.
+          schema: { type: string, enum: [enabled] }
+        - $ref: "#/components/parameters/PickerQuery"
+        - $ref: "#/components/parameters/PickerLimit"
+        - $ref: "#/components/parameters/PickerCursor"
+        - $ref: "#/components/parameters/PickerID"
       responses:
         "200":
           $ref: "#/components/responses/SignatureTrustPolicyList"
@@ -4803,12 +5010,23 @@ paths:
     get:
       tags: [Environments]
       operationId: listProjectEnvironments
-      summary: List logical environments in a project
+      summary: List application environments in a project
+      parameters:
+        - name: eligibility
+          in: query
+          description: Restrict eligible options before pagination.
+          schema: { type: string, enum: [development] }
+        - $ref: "#/components/parameters/PickerQuery"
+        - $ref: "#/components/parameters/PickerLimit"
+        - $ref: "#/components/parameters/PickerCursor"
+        - $ref: "#/components/parameters/PickerID"
+        - { name: application_id, in: query, schema: { type: string, minLength: 1 } }
       security:
         - bearerAuth: []
       responses:
         "200":
           $ref: "#/components/responses/ProjectEnvironmentList"
+        "400": { $ref: "#/components/responses/APIError" }
         "401":
           $ref: "#/components/responses/APIError"
         "403":
@@ -4820,7 +5038,7 @@ paths:
     post:
       tags: [Environments]
       operationId: createProjectEnvironment
-      summary: Create a logical environment
+      summary: Create an application environment
       security:
         - bearerAuth: []
       requestBody:
@@ -4886,6 +5104,8 @@ paths:
           $ref: "#/components/responses/APIError"
         "404":
           $ref: "#/components/responses/APIError"
+        "409":
+          $ref: "#/components/responses/APIError"
         "500":
           $ref: "#/components/responses/APIError"
   /api/v1/projects/{project_id}/runtime-inventory:
@@ -4910,7 +5130,7 @@ paths:
                 runtime_target_id: { type: string, minLength: 1 }
                 runtime_id: { type: string, pattern: '^[0-9a-f]{64}$' }
                 name: { type: string, pattern: '^[a-z][a-z0-9-]{0,39}$' }
-                action: { type: string, enum: [start, stop, restart, volume_create, volume_delete, network_create, network_delete, network_connect, network_disconnect, inspect, limits, files, read, write, mkdir, upload, download, autoscale, replicas, put_part, get_part, cancel_part] }
+                action: { type: string, enum: [start, stop, restart, volume_create, volume_delete, network_create, network_delete, network_connect, network_disconnect, inspect, diagnostic_files, preview, processes, limits, files, read, write, mkdir, upload, download, autoscale, replicas, put_part, get_part, cancel_part] }
                 task:
                   type: object
                   additionalProperties: false
@@ -5076,6 +5296,14 @@ paths:
       security:
         - bearerAuth: []
       parameters:
+        - name: eligibility
+          in: query
+          description: Restrict eligible options before pagination.
+          schema: { type: string, enum: [succeeded] }
+        - $ref: "#/components/parameters/PickerQuery"
+        - $ref: "#/components/parameters/PickerLimit"
+        - $ref: "#/components/parameters/PickerCursor"
+        - $ref: "#/components/parameters/PickerID"
         - name: application_id
           in: query
           schema:
@@ -5087,6 +5315,7 @@ paths:
       responses:
         "200":
           $ref: "#/components/responses/ProjectDeploymentList"
+        "400": { $ref: "#/components/responses/APIError" }
         "401":
           $ref: "#/components/responses/APIError"
         "403":
@@ -5518,6 +5747,26 @@ components:
       bearerFormat: OwnDock-Registry-Event
       description: Installation-scoped secret shared only by Distribution and the OwnDock event receiver.
   parameters:
+    PickerQuery:
+      name: q
+      in: query
+      description: Case-insensitive literal substring of an ID or display field. Any picker parameter enables pagination in ascending ID order.
+      schema: { type: string, maxLength: 160 }
+    PickerLimit:
+      name: limit
+      in: query
+      description: Page size. Defaults to 30 for paged requests. Omit all picker parameters for legacy listing.
+      schema: { type: integer, minimum: 1, maximum: 100 }
+    PickerCursor:
+      name: cursor
+      in: query
+      description: Continuation from the same resource path and filters.
+      schema: { type: string, minLength: 1, maxLength: 512 }
+    PickerID:
+      name: id
+      in: query
+      description: Exact authorized ID for resolving a selected option.
+      schema: { type: string, minLength: 1, maxLength: 256 }
     RequestID:
       name: X-Request-ID
       in: header
@@ -5890,6 +6139,7 @@ components:
             additionalProperties: false
             required: [items]
             properties:
+              next_cursor: { type: string, description: "Empty on the last page. Omitted for legacy unpaged requests." }
               items:
                 type: array
                 items:
@@ -5940,6 +6190,7 @@ components:
             additionalProperties: false
             required: [items]
             properties:
+              next_cursor: { type: string, description: "Empty on the last page. Omitted for legacy unpaged requests." }
               items:
                 type: array
                 items:
@@ -5990,6 +6241,7 @@ components:
             additionalProperties: false
             required: [items]
             properties:
+              next_cursor: { type: string, description: "Empty on the last page. Omitted for legacy unpaged requests." }
               items:
                 type: array
                 items:
@@ -6015,6 +6267,7 @@ components:
             additionalProperties: false
             required: [items]
             properties:
+              next_cursor: { type: string, description: "Empty on the last page. Omitted for legacy unpaged requests." }
               items:
                 type: array
                 items:
@@ -6076,6 +6329,7 @@ components:
             additionalProperties: false
             required: [items]
             properties:
+              next_cursor: { type: string, description: "Empty on the last page. Omitted for legacy unpaged requests." }
               items:
                 type: array
                 maxItems: 128
@@ -6099,6 +6353,7 @@ components:
             additionalProperties: false
             required: [items]
             properties:
+              next_cursor: { type: string, description: "Empty on the last page. Omitted for legacy unpaged requests." }
               items:
                 type: array
                 items:
@@ -6262,6 +6517,7 @@ components:
             additionalProperties: false
             required: [items]
             properties:
+              next_cursor: { type: string, description: "Empty on the last page. Omitted for legacy unpaged requests." }
               items:
                 type: array
                 items:
@@ -6287,6 +6543,7 @@ components:
             additionalProperties: false
             required: [items]
             properties:
+              next_cursor: { type: string, description: "Empty on the last page. Omitted for legacy unpaged requests." }
               items:
                 type: array
                 items:
@@ -6312,6 +6569,7 @@ components:
             additionalProperties: false
             required: [items]
             properties:
+              next_cursor: { type: string, description: "Empty on the last page. Omitted for legacy unpaged requests." }
               items:
                 type: array
                 items:
@@ -6346,6 +6604,7 @@ components:
             additionalProperties: false
             required: [items]
             properties:
+              next_cursor: { type: string, description: "Empty on the last page. Omitted for legacy unpaged requests." }
               items:
                 type: array
                 items:
@@ -6528,6 +6787,7 @@ components:
             additionalProperties: false
             required: [items]
             properties:
+              next_cursor: { type: string, description: "Empty on the last page. Omitted for legacy unpaged requests." }
               items:
                 type: array
                 items:
@@ -6586,6 +6846,7 @@ components:
             additionalProperties: false
             required: [items]
             properties:
+              next_cursor: { type: string, description: "Empty on the last page. Omitted for legacy unpaged requests." }
               items:
                 type: array
                 items:
@@ -6620,6 +6881,7 @@ components:
             additionalProperties: false
             required: [items]
             properties:
+              next_cursor: { type: string, description: "Empty on the last page. Omitted for legacy unpaged requests." }
               items:
                 type: array
                 items:
@@ -6663,6 +6925,7 @@ components:
             additionalProperties: false
             required: [items]
             properties:
+              next_cursor: { type: string, description: "Empty on the last page. Omitted for legacy unpaged requests." }
               items:
                 type: array
                 items:
@@ -7406,7 +7669,7 @@ components:
           type: string
         kind:
           type: string
-          enum: [container, host]
+          enum: [container, host, admin]
         actor_id:
           type: string
         managed_host_id:
@@ -9467,6 +9730,44 @@ components:
           minLength: 1
           maxLength: 128
           description: Must identify a Runtime Target in the same Project; it must be ready when the Deployment is created.
+    RecoveryItem:
+      type: object
+      required: [id, source, engine, start, end, expires, target, state]
+      properties:
+        node: { type: string }
+        id: { type: string }
+        source: { type: string }
+        engine: { type: string }
+        start: { type: integer }
+        end: { type: integer }
+        expires: { type: integer }
+        target: { type: integer }
+        state: { type: string }
+    DatabasePlan:
+      type: object
+      additionalProperties: false
+      required: [container, database, engine, user, hour, days, scheduled, version]
+      properties:
+        continuous: { type: boolean }
+        engine: { type: string, enum: [postgres, mysql, mongo] }
+        database: { type: string }
+        container: { type: string }
+        user: { type: string }
+        hour: { type: integer, minimum: 0, maximum: 23 }
+        days: { type: integer, minimum: 1, maximum: 90 }
+        scheduled: { type: boolean }
+        version: { type: integer }
+    PairRule:
+      type: object
+      required: [key, listen, port, health, spare, enabled, version]
+      properties:
+        key: { type: string }
+        listen: { type: integer }
+        port: { type: integer, minimum: 1, maximum: 65535 }
+        health: { type: string }
+        spare: { type: boolean }
+        enabled: { type: boolean }
+        version: { type: integer }
     OpsSettings:
       type: object
       additionalProperties: false
@@ -10185,6 +10486,9 @@ components:
       additionalProperties: false
       required: [id, organization_id, name, status, connection_mode, capabilities, created_by, created_at, updated_at]
       properties:
+        admin_terminal_configured:
+          type: boolean
+          description: Present in the Owner host list when a separate administrator SSH endpoint is configured.
         id:
           type: string
           minLength: 1
@@ -10878,8 +11182,10 @@ components:
     ProjectEnvironment:
       type: object
       additionalProperties: false
-      required: [id, project_id, name, stage, variable_keys, created_by, created_at]
+      required: [application_id, id, project_id, name, stage, variable_keys, created_by, created_at]
       properties:
+        application_id: { type: string, minLength: 1 }
+        legacy_shared: { type: boolean }
         id:
           type: string
           minLength: 1
@@ -11080,6 +11386,7 @@ components:
             additionalProperties: false
             required: [application_id, release_id]
             properties:
+              environment_id: { type: string, minLength: 1 }
               application_id: { type: string }
               release_id: { type: string }
               bindings: { $ref: "#/components/schemas/RuntimeBindings" }
@@ -11189,8 +11496,9 @@ components:
     CreateProjectEnvironmentRequest:
       type: object
       additionalProperties: false
-      required: [name, stage]
+      required: [application_id, name, stage]
       properties:
+        application_id: { type: string, minLength: 1 }
         name:
           type: string
           minLength: 2

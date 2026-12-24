@@ -1020,3 +1020,25 @@ func (a *fakeAudit) Record(_ context.Context, event sharedaudit.Event) error {
 	a.events = append(a.events, event)
 	return nil
 }
+
+func TestTerminalVerificationUsesCurrentAccountAndLimitsAttempts(t *testing.T) {
+	p := security.Principal{Role: security.RoleOwner, OrganizationID: "org", UserID: "user", SessionID: "session"}
+	repo := &fakeRepository{user: User{ID: "user", OrganizationID: "org", PasswordHash: "hash:correct"}}
+	guard := &fakeLoginGuard{allowed: true}
+	u := &UseCase{repository: repo, loginGuard: guard, loginLimit: 3, loginWindow: time.Minute, now: time.Now, passwords: fakePasswords{}}
+	if u.VerifyTerminalPassword(t.Context(), p, "wrong", func() error { return nil }) == nil || guard.resetKey != "" {
+		t.Fatal("bad password accepted")
+	}
+	guard.allowed = false
+	if u.VerifyTerminalPassword(t.Context(), p, "correct", func() error { return nil }) == nil {
+		t.Fatal("rate limit ignored")
+	}
+	guard.allowed = true
+	if u.VerifyTerminalPassword(t.Context(), p, "correct", func() error { return nil }) != nil || guard.resetKey != guard.key || len(repo.sessions) != 0 {
+		t.Fatal("verification created a login or failed")
+	}
+	repo.user.Disabled = true
+	if u.VerifyTerminalPassword(t.Context(), p, "correct", func() error { return nil }) == nil {
+		t.Fatal("disabled user accepted")
+	}
+}

@@ -19,7 +19,7 @@ func TestOpsCenterIsolation(t *testing.T) {
 	t.Setenv("OWNDOCK_OPS_ORG", "demo")
 	snap := strings.Repeat("a", 64)
 	write := func(updated int64) {
-		status := opsStatus{Updated: updated, Jobs: []opsJob{{State: "ok", Action: "backup", Snapshot: snap}}}
+		status := opsStatus{Updated: updated, Databases: map[string]databaseSource{"sales": {Engine: "mysql"}, "other": {Engine: "mysql"}}, Jobs: []opsJob{{Action: "db_backup", Started: updated, State: "ok", Source: "sales", Engine: "mysql", Snapshot: strings.Repeat("d", 64)}, {State: "ok", Action: "backup", Snapshot: snap}}}
 		b, _ := json.Marshal(status)
 		if err := os.WriteFile(filepath.Join(d, "status.json"), b, 0600); err != nil {
 			t.Fatal(err)
@@ -63,6 +63,13 @@ func TestOpsCenterIsolation(t *testing.T) {
 	check("other", owner, "", 403)
 	check("demo", security.RoleMaintainer, "", 403)
 	check("demo", owner, "", 200)
+	check("demo", owner, `{"action":"db_backup","name":"unknown"}`, 422)
+	check("demo", security.RoleMaintainer, `{"action":"db_backup","name":"sales"}`, 403)
+	check("demo", owner, `{"action":"db_restore","name":"other","snapshot":"`+strings.Repeat("d", 64)+`"}`, 422)
+	check("demo", owner, `{"action":"db_restore","name":"sales","snapshot":"`+strings.Repeat("d", 64)+`"}`, 202)
+	if err := os.Remove(filepath.Join(d, "request.json")); err != nil {
+		t.Fatal(err)
+	}
 	check("demo", owner, `{"action":"restore","snapshot":"../../other"}`, 422)
 	check("demo", owner, `{"action":"restore","snapshot":"`+strings.Repeat("b", 64)+`"}`, 422)
 	check("demo", owner, `{"action":"restore","snapshot":"`+snap+`"}`, 202)
@@ -109,5 +116,46 @@ func TestCommunitySettings(t *testing.T) {
 	v, err := settingsFor(d)
 	if err != nil || v.Version != 2 || v.Interval != 12 {
 		t.Fatal(v, err)
+	}
+}
+
+func TestRecoveryRetentionAdmission(t *testing.T) {
+	for _, days := range []int{0, 1, 7, 14, 30, 2, -1, 31} {
+		t.Run(fmt.Sprint(days), func(t *testing.T) {
+			d := t.TempDir()
+			t.Setenv("OWNDOCK_OPS_DIR", d)
+			t.Setenv("OWNDOCK_OPS_ORG", "demo")
+			id := strings.Repeat("b", 32)
+			now := time.Now().Unix()
+			b, err := json.Marshal(opsStatus{Updated: now, Recovery: &recoveryCatalog{RetentionDays: []int{1, 7, 30}, Windows: []recoveryItem{{ID: id, Source: "shop", Start: 10, End: 20, Expires: now + 60}}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = os.WriteFile(filepath.Join(d, "status.json"), b, 0600); err != nil {
+				t.Fatal(err)
+			}
+			body := fmt.Sprintf(`{"action":"db_replay","name":"shop","snapshot":"%s","target":15,"retention_days":%d}`, id, days)
+			r := httptest.NewRequest("POST", "/api/v1/ops-center", strings.NewReader(body))
+			r.Header.Set("Content-Type", "application/json")
+			r = r.WithContext(security.WithPrincipal(r.Context(), security.Principal{UserID: "tester", SessionID: "sid", OrganizationID: "demo", Role: security.RoleOwner}))
+			w := httptest.NewRecorder()
+			(&HTTP{}).opsCenter(w, r)
+			if days != 0 && days != 1 && days != 7 && days != 30 {
+				if w.Code != 422 {
+					t.Fatalf("unsupported TTL: %d", w.Code)
+				}
+				return
+			}
+			if w.Code != 202 {
+				t.Fatalf("request refused %d", w.Code)
+			}
+			raw, err := os.ReadFile(filepath.Join(d, "request.json"))
+			var job struct {
+				Days int `json:"retention_days"`
+			}
+			if err != nil || json.Unmarshal(raw, &job) != nil || job.Days != days {
+				t.Fatal("wrong queued TTL")
+			}
+		})
 	}
 }

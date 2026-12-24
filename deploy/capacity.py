@@ -5,7 +5,7 @@ import re
 import shlex
 import subprocess
 import time
-from placement import SSH, atomic
+
 
 
 def sample(text,previous=None):
@@ -37,6 +37,7 @@ def schedule(nodes,count,cpu,memory,disk,now):
 
 
 def collect(node):
+    from placement import SSH
     script='cat /proc/meminfo /proc/stat; df -Pk /var/lib/docker | tail -1 | awk \'{printf "disk %.0f\\n",$4*1024}\''
     if node=='local':
         cmd=['docker','exec','oddev-engine','sh','-c',script]
@@ -48,6 +49,7 @@ def collect(node):
 
 
 def serve(root,query):
+    from placement import atomic
     cfg=json.loads((root/'capacity.json').read_text())
     previous={}
     with concurrent.futures.ThreadPoolExecutor(8) as pool:

@@ -38,7 +38,7 @@ type RegistryCredentialLookup interface {
 }
 
 type AutomaticDeploymentReferenceLookup interface {
-	ValidateAutomaticDeployment(context.Context, string, string, string) error
+	ValidateAutomaticDeployment(context.Context, string, string, string, string) error
 }
 
 type Repository interface {
@@ -1836,7 +1836,7 @@ func (u *UseCase) validateBuildConfigurationReferences(
 	}
 	for _, rule := range item.AutomaticDeployments {
 		if err := u.automation.ValidateAutomaticDeployment(
-			ctx, item.ProjectID, rule.EnvironmentID, rule.RuntimeTargetID,
+			ctx, item.ProjectID, item.ApplicationID, rule.EnvironmentID, rule.RuntimeTargetID,
 		); err != nil {
 			return err
 		}

@@ -1,0 +1,14 @@
+[Unit]
+After=docker.service
+[Service]
+Type=oneshot
+WorkingDirectory=/var/lib/owndock-control
+ExecStart=/usr/bin/python3 /opt/owndock-control/recovery.py
+Nice=15
+MemoryMax=224M
+CPUQuota=60%
+TasksMax=96
+OOMScoreAdjust=800
+Environment=GOMAXPROCS=1 GOMEMLIMIT=80MiB
+IOSchedulingClass=idle
+TimeoutStartSec=45min

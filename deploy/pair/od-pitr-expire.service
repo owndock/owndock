@@ -1,0 +1,8 @@
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python -Es /usr/local/lib/owndock/expire_pitr.py
+MemoryLimit=72M
+OOMScoreAdjust=850
+NoNewPrivileges=yes
+PrivateTmp=yes
+TimeoutStartSec=180

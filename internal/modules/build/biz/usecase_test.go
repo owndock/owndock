@@ -31,7 +31,7 @@ type configurationReferencesStub struct {
 type automaticDeploymentReferencesStub struct{ err error }
 
 func (s automaticDeploymentReferencesStub) ValidateAutomaticDeployment(
-	context.Context, string, string, string,
+	context.Context, string, string, string, string,
 ) error {
 	return s.err
 }

@@ -312,6 +312,7 @@ func TestMongoReplicaSetIntegration(t *testing.T) {
 	if count, err := occupied.Collection("projects").CountDocuments(ctx, bson.D{}); err != nil || count != 1 {
 		t.Fatalf("occupied database content changed = %d/%v", count, err)
 	}
+	assertEnvironmentUpgrade(t, ctx, client.Database().Client().Database("owndock_environment_upgrade"))
 	runner := migration.NewRunner(client.Database(), "integration-test")
 	if err := runner.Run(ctx, migration.Default()); err != nil {
 		t.Fatalf("run initial schema: %v", err)
@@ -1004,7 +1005,7 @@ func TestMongoReplicaSetIntegration(t *testing.T) {
 		t.Fatalf("probe runtime target = %+v, error = %v", target, err)
 	}
 	environment, err := controlPlaneUseCase.CreateEnvironmentWithVariables(
-		ctx, principal, project.ID, "Production", "production",
+		ctx, principal, project.ID, application.ID, "Production", "production",
 		map[string]string{"DATABASE_URL": "secret://database-url"},
 		"environment-request",
 	)
@@ -1542,7 +1543,7 @@ func TestMongoReplicaSetIntegration(t *testing.T) {
 		t.Fatalf("create retiring Application fixture: %v", err)
 	}
 	retiringEnvironment, err := controlPlaneUseCase.CreateEnvironment(
-		ctx, principal, project.ID, "Retiring Environment", "staging", "retiring-environment-create",
+		ctx, principal, project.ID, retiringApplication.ID, "Retiring Environment", "staging", "retiring-environment-create",
 	)
 	if err != nil {
 		t.Fatalf("create retiring Environment fixture: %v", err)
@@ -1617,7 +1618,7 @@ func TestMongoReplicaSetIntegration(t *testing.T) {
 		t.Fatalf("reuse retired Application name: %v", err)
 	}
 	if _, err := controlPlaneUseCase.CreateEnvironment(
-		ctx, principal, project.ID, "Retiring Environment", "staging", "replacement-environment-create",
+		ctx, principal, project.ID, application.ID, "Retiring Environment", "staging", "replacement-environment-create",
 	); err != nil {
 		t.Fatalf("reuse retired Environment name: %v", err)
 	}
@@ -3909,6 +3910,7 @@ func verifyBuildSourceRepositoryIntegration(
 			{Key: "stage", Value: "staging"}, {Key: "variables", Value: bson.D{}},
 			{Key: "created_by", Value: "build-user"}, {Key: "created_at", Value: time.Now().UTC()}},
 	} {
+		environment = append(environment, bson.E{Key: "application_ids", Value: bson.A{applicationID}}, bson.E{Key: "scopes", Value: bson.A{bson.M{"application_id": applicationID}}})
 		if _, err := database.Collection("environments").InsertOne(ctx, environment); err != nil {
 			t.Fatalf("seed build environment: %v", err)
 		}
@@ -6036,6 +6038,7 @@ func verifyTerminalPersistenceIntegration(t *testing.T, ctx context.Context, dat
 	}
 	if _, err := database.Collection("environments").InsertOne(ctx, bson.D{
 		{Key: "_id", Value: "terminal-environment"},
+		{Key: "application_ids", Value: bson.A{"terminal-application"}},
 		{Key: "project_id", Value: "terminal-project"},
 		{Key: "name", Value: "Terminal Environment"},
 		{Key: "name_normalized", Value: "terminal environment"},
@@ -6443,5 +6446,79 @@ func assertRuntimeInventoryExpiry(
 			present,
 			expected,
 		)
+	}
+}
+
+func assertEnvironmentUpgrade(t *testing.T, ctx context.Context, db *drivermongo.Database) {
+	t.Helper()
+	runner := migration.NewRunner(db, "upgrade-test")
+	if err := runner.Run(ctx, migration.Default()[:14]); err != nil {
+		t.Fatal(err)
+	}
+	seed := func(collection string, doc bson.M) {
+		if _, err := db.Collection(collection).InsertOne(ctx, doc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, app := range []string{"one", "two", "other"} {
+		seed("product_applications", bson.M{"_id": app, "project_id": "project", "status": "active", "name_normalized": app})
+	}
+	seed("environments", bson.M{"_id": "shared", "project_id": "project", "name": "Dev", "name_normalized": "dev", "stage": "development", "status": "active", "variables": bson.M{"PORT": "8000"}})
+	seed("deployments", bson.M{"_id": "original", "project_id": "project", "application_id": "one", "environment_id": "shared"})
+	seed("build_configurations", bson.M{"_id": "build", "project_id": "project", "application_id": "two", "automatic_deployments": bson.A{bson.M{"environment_id": "shared"}}})
+	for i := 0; i < 2; i++ {
+		if err := runner.Run(ctx, migration.Default()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store := controlplanedata.NewMongoStore(db)
+	rows, err := store.ListEnvironments(ctx, "project")
+	if err != nil || len(rows) != 2 || !rows[0].LegacyShared {
+		t.Fatalf("migration rows=%d error=%v", len(rows), err)
+	}
+	if _, _, err := store.BeginEnvironmentRetirement(ctx, "project", "shared", controlplanebiz.ProductResourceRetirement{}); !errors.Is(err, controlplanebiz.ErrSharedEnvironment) {
+		t.Fatal("shared environment retirement not blocked")
+	}
+	for _, app := range []string{"one", "two"} {
+		vars, err := store.EnvironmentExecution(ctx, "project", app, "shared")
+		if err != nil || vars["PORT"] != "8000" {
+			t.Fatalf("missing legacy variables for %s", app)
+		}
+	}
+	if _, err = store.EnvironmentExecution(ctx, "project", "other", "shared"); !errors.Is(err, controlplanebiz.ErrNotFound) {
+		t.Fatal("unrelated app read historical variables")
+	}
+	if ok, err := store.FenceProductResourceAdmission(ctx, "project", "other", "shared"); err != nil || ok {
+		t.Fatalf("invalid admission: %t %v", ok, err)
+	}
+	if err := builddata.NewConfigurationReferenceLookup(store).ValidateAutomaticDeployment(ctx, "project", "other", "shared", "target"); err == nil {
+		t.Fatal("cross-application pipeline accepted")
+	}
+	if err := deploymentdata.NewFormalReferenceLookup(store).Validate(ctx, "project", "release", "other", "shared", "target"); !errors.Is(err, deploymentbiz.ErrEnvironmentNotFound) {
+		t.Fatalf("deployment scope %v", err)
+	}
+	env := controlplanebiz.Environment{ID: "new", ApplicationID: "other", ProjectID: "project", Name: "Dev", Stage: "development", Variables: map[string]string{"PORT": "9000"}}
+	if _, err = store.CreateEnvironment(ctx, env); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Collection("environments").UpdateOne(ctx, bson.M{"_id": "new"}, bson.M{"$set": bson.M{"status": "retired"}}); err != nil {
+		t.Fatal(err)
+	}
+	remaining, err := deploymentdata.NewMongoRepository(db).ExcludeRetiredSlots(ctx, "project", []deploymentbiz.Deployment{{ApplicationID: "other", EnvironmentID: "new"}, {ApplicationID: "one", EnvironmentID: "shared"}})
+	if err != nil || len(remaining) != 1 || remaining[0].EnvironmentID != "shared" {
+		t.Fatal("retired slot selected for duplicate cleanup")
+	}
+	if _, err = db.Collection("environments").UpdateOne(ctx, bson.M{"_id": "new"}, bson.M{"$set": bson.M{"status": "active"}}); err != nil {
+		t.Fatal(err)
+	}
+	env.ID = "duplicate"
+	if _, err = store.CreateEnvironment(ctx, env); !errors.Is(err, controlplanebiz.ErrDuplicateName) {
+		t.Fatal("accepted duplicate name")
+	}
+	if _, err = store.EnvironmentExecution(ctx, "project", "one", "new"); !errors.Is(err, controlplanebiz.ErrNotFound) {
+		t.Fatal("cross-application read")
+	}
+	if vars, err := store.EnvironmentExecution(ctx, "project", "other", "new"); err != nil || vars["PORT"] != "9000" {
+		t.Fatal("new environment variables missing")
 	}
 }

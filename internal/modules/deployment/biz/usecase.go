@@ -342,6 +342,7 @@ func (u *UseCase) createDerivedFormal(
 				return Deployment{}, ErrStaleExecution
 			}
 			item.ExpectedSequence = source.CutoverSequence
+			item.RequestedBy = principal.UserID
 		}
 	default:
 		return Deployment{}, ErrInvalidTransition

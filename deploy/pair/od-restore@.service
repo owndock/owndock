@@ -1,0 +1,11 @@
+[Service]
+ExecStart=/usr/bin/python -Es /usr/local/bin/od-peer-restore
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+MemoryLimit=72M
+OOMScoreAdjust=850
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+UMask=0077

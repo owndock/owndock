@@ -165,6 +165,10 @@ func (s *HTTP) createFormal(w http.ResponseWriter, r *http.Request, principal se
 }
 
 func (s *HTTP) listFormal(w http.ResponseWriter, r *http.Request, principal security.Principal, projectID string) {
+	r, page, ok := httpx.ReadListPage(w, r, "deployments")
+	if !ok {
+		return
+	}
 	items, err := s.useCase.ListFormal(
 		r.Context(), principal, projectID,
 		r.URL.Query().Get("application_id"), r.URL.Query().Get("environment_id"),
@@ -176,7 +180,7 @@ func (s *HTTP) listFormal(w http.ResponseWriter, r *http.Request, principal secu
 	for i := range items {
 		responses[i] = toResponse(items[i])
 	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"items": responses})
+	httpx.WriteListPage(w, page, responses, func(item response) string { return item.ID })
 }
 
 func (s *HTTP) getFormal(
@@ -397,6 +401,10 @@ func toResponse(item biz.Deployment) response {
 		SourceArtifactID: item.SourceArtifactID, SourceBuildID: item.SourceBuildID,
 		BuildConfigurationID: item.BuildConfigurationID,
 		SourceDeploymentID:   item.SourceDeploymentID,
+	}
+	// A monitored rollback uses the formal approval path, even when initiated by the system.
+	if item.Operation == biz.OperationRollback && (item.RequestedBy == "system:group-recovery" || item.RequestedBy == "system:rollout-monitor") {
+		result.TriggerSource = biz.TriggerSourceAutomatic
 	}
 	if item.Admission.EvaluationDigest != "" {
 		admission := admissionResponseFromDomain(item.Admission)

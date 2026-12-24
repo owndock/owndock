@@ -19,7 +19,7 @@ type controlStore interface {
 	ApplicationExists(context.Context, string, string) (bool, error)
 	GetRuntimeTarget(context.Context, string, string) (controlbiz.RuntimeTarget, error)
 	RuntimeTargetExecution(context.Context, string, string) (runtimeaccess.Connection, error)
-	EnvironmentStage(context.Context, string, string) (string, error)
+	ApplicationEnvironmentStage(context.Context, string, string, string) (string, error)
 	ResolveProjectRole(context.Context, string, string, string) (security.Role, error)
 }
 
@@ -101,7 +101,7 @@ func (r *TargetResolver) ResolveContainer(
 	if !containerHostAvailable(host) || host.ConnectionMode != runtimeTarget.ConnectionMode {
 		return terminalbiz.Target{}, terminalbiz.ErrTargetUnavailable
 	}
-	stage, err := r.control.EnvironmentStage(ctx, projectID, deployment.EnvironmentID)
+	stage, err := r.control.ApplicationEnvironmentStage(ctx, projectID, deployment.ApplicationID, deployment.EnvironmentID)
 	if errors.Is(err, controlbiz.ErrNotFound) {
 		return terminalbiz.Target{}, terminalbiz.ErrTargetUnavailable
 	}

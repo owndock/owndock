@@ -36,7 +36,7 @@ func (p *lookupProbe) ProjectExists(_ context.Context, organizationID, projectID
 func (p *lookupProbe) ApplicationExists(_ context.Context, projectID, id string) (bool, error) {
 	return p.result(projectID, id)
 }
-func (p *lookupProbe) EnvironmentExists(_ context.Context, projectID, id string) (bool, error) {
+func (p *lookupProbe) ApplicationEnvironmentExists(_ context.Context, projectID, _, id string) (bool, error) {
 	return p.result(projectID, id)
 }
 func (p *lookupProbe) ReleaseExists(_ context.Context, projectID, _ string, id string) (bool, error) {

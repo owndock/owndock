@@ -814,6 +814,10 @@ func (s *HTTP) serveTrustPolicies(w http.ResponseWriter, r *http.Request,
 				httpx.ErrorRequest(w, r, http.StatusBadRequest, "invalid_signature_trust_policy")
 				return
 			}
+			r, page, ok := httpx.ReadListPage(w, r, "signature_trust_policies")
+			if !ok {
+				return
+			}
 			items, err := s.trustPolicies.List(r.Context(), principal, projectID)
 			if writeError(w, r, err) {
 				return
@@ -822,7 +826,7 @@ func (s *HTTP) serveTrustPolicies(w http.ResponseWriter, r *http.Request,
 			for i := range items {
 				responses[i] = trustPolicyResponseFromDomain(items[i])
 			}
-			httpx.JSON(w, http.StatusOK, map[string]any{"items": responses})
+			httpx.WriteListPage(w, page, responses, func(item trustPolicyResponse) string { return item.ID })
 		case http.MethodPost:
 			input, ok := decodeTrustPolicyRequest(w, r)
 			if !ok {

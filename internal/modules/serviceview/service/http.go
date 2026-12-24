@@ -111,7 +111,7 @@ type aggregateQuery struct {
 func parseQuery(r *http.Request, projectID, applicationID string, metricRetention, logRetention time.Duration, now time.Time) (aggregateQuery, error) {
 	values := r.URL.Query()
 	for key := range values {
-		if key != "from" && key != "to" && key != "step" {
+		if key != "from" && key != "to" && key != "step" && key != "environment_id" {
 			return aggregateQuery{}, errors.New("unknown query")
 		}
 	}
@@ -127,7 +127,7 @@ func parseQuery(r *http.Request, projectID, applicationID string, metricRetentio
 	if err != nil {
 		return aggregateQuery{}, err
 	}
-	metrics := monitoringbiz.Query{From: from.UTC(), To: to.UTC(), Step: step, ProjectID: projectID, ApplicationID: applicationID}
+	metrics := monitoringbiz.Query{From: from.UTC(), To: to.UTC(), Step: step, ProjectID: projectID, ApplicationID: applicationID, EnvironmentID: values.Get("environment_id")}
 	logFrom := from.UTC()
 	if minimum := to.UTC().Add(-logsbiz.MaximumRange); logFrom.Before(minimum) {
 		logFrom = minimum
@@ -135,7 +135,7 @@ func parseQuery(r *http.Request, projectID, applicationID string, metricRetentio
 	if minimum := now.Add(-logRetention); logFrom.Before(minimum) {
 		logFrom = minimum
 	}
-	logs := logsbiz.Query{From: logFrom, To: to.UTC(), Limit: correlatedLogLimit, ProjectID: projectID, ApplicationID: applicationID}
+	logs := logsbiz.Query{From: logFrom, To: to.UTC(), Limit: correlatedLogLimit, ProjectID: projectID, ApplicationID: applicationID, EnvironmentID: values.Get("environment_id")}
 	if metrics.Validate(now, metricRetention) != nil || logs.Validate(now, logRetention) != nil {
 		return aggregateQuery{}, errors.New("invalid query")
 	}
@@ -170,7 +170,7 @@ func (s *HTTP) aggregate(ctx context.Context, principal security.Principal, proj
 	if err != nil {
 		return overviewResponse{}, err
 	}
-	deployments, err := s.deployments.ListFormal(ctx, principal, projectID, applicationID, "")
+	deployments, err := s.deployments.ListFormal(ctx, principal, projectID, applicationID, query.metrics.EnvironmentID)
 	if err != nil {
 		return overviewResponse{}, err
 	}
@@ -322,14 +322,14 @@ func responseFromDomain(application controlplanebiz.Application, releases []cont
 		targetIDs[item.RuntimeTargetID] = struct{}{}
 	}
 	for _, item := range routes {
-		if item.ApplicationID == application.ID {
+		if item.ApplicationID == application.ID && (query.metrics.EnvironmentID == "" || item.EnvironmentID == query.metrics.EnvironmentID) {
 			environmentIDs[item.EnvironmentID] = struct{}{}
 			targetIDs[item.RuntimeTargetID] = struct{}{}
 		}
 	}
 	environmentOutput := make([]environmentResponse, 0, len(environments))
 	for _, item := range environments {
-		if _, related := environmentIDs[item.ID]; !related {
+		if _, related := environmentIDs[item.ID]; item.ApplicationID != application.ID && !(item.ApplicationID == "" && related) {
 			continue
 		}
 		environmentOutput = append(environmentOutput, environmentResponse{ID: item.ID, Name: item.Name, Stage: item.Stage, Status: string(item.Status)})
@@ -368,7 +368,7 @@ func responseFromDomain(application controlplanebiz.Application, releases []cont
 	}
 	routeOutput := make([]routeResponse, 0, len(routes))
 	for _, item := range routes {
-		if item.ApplicationID != application.ID {
+		if item.ApplicationID != application.ID || (query.metrics.EnvironmentID != "" && item.EnvironmentID != query.metrics.EnvironmentID) {
 			continue
 		}
 		response := routeResponse{ID: item.ID, EnvironmentID: item.EnvironmentID, RuntimeTargetID: item.RuntimeTargetID, Hostname: item.Hostname, TLSMode: string(item.TLSMode), Status: string(item.Status), FailureCode: string(item.FailureCode)}

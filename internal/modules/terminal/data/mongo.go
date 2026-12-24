@@ -220,13 +220,11 @@ func (r *MongoRepository) CreateContainerSession(
 		{collection: r.applications, id: session.ApplicationID},
 		{collection: r.environments, id: session.EnvironmentID},
 	} {
-		result, err := parent.collection.UpdateOne(
-			ctx,
-			bson.D{
-				{Key: "_id", Value: parent.id},
-				{Key: "project_id", Value: session.ProjectID},
-				{Key: "status", Value: "active"},
-			},
+		filter := bson.M{"_id": parent.id, "project_id": session.ProjectID, "status": "active"}
+		if parent.collection == r.environments {
+			filter["application_ids"] = session.ApplicationID
+		}
+		result, err := parent.collection.UpdateOne(ctx, filter,
 			bson.D{{Key: "$inc", Value: bson.D{{Key: "terminal_admission_revision", Value: 1}}}},
 		)
 		if err != nil {

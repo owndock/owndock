@@ -354,7 +354,7 @@ func isApplicationRoutePath(path string) bool {
 func isTerminalPath(path string) bool {
 	segments := strings.Split(strings.Trim(path, "/"), "/")
 	if len(segments) == 3 && segments[0] == "api" && segments[1] == "v1" &&
-		segments[2] == "terminal-policy" {
+		(segments[2] == "terminal-policy" || segments[2] == "terminal-totp") {
 		return true
 	}
 	if len(segments) == 4 && segments[0] == "api" && segments[1] == "v1" &&
@@ -516,6 +516,7 @@ func NewHTTPServer(
 		srv.Handle(apiV1+"/managed-hosts", productAPI)
 		srv.HandlePrefix(apiV1+"/managed-hosts/", productAPI)
 		srv.Handle(apiV1+"/terminal-policy", productAPI)
+		srv.Handle(apiV1+"/terminal-totp", productAPI)
 		srv.HandlePrefix(apiV1+"/terminal-sessions/", productAPI)
 	}
 	return srv, nil

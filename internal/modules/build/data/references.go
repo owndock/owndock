@@ -13,7 +13,7 @@ type configurationReferenceSource interface {
 	ApplicationExists(context.Context, string, string) (bool, error)
 	FenceProductResourceAdmission(context.Context, string, string, string) (bool, error)
 	GetRegistryCredential(context.Context, string, string) (controlplanebiz.RegistryCredential, error)
-	EnvironmentStage(context.Context, string, string) (string, error)
+	ApplicationEnvironmentStage(context.Context, string, string, string) (string, error)
 	RuntimeTargetExists(context.Context, string, string) (bool, error)
 }
 
@@ -118,9 +118,9 @@ func (l *ConfigurationReferenceLookup) RegistryServer(
 
 func (l *ConfigurationReferenceLookup) ValidateAutomaticDeployment(
 	ctx context.Context,
-	projectID, environmentID, runtimeTargetID string,
+	projectID, applicationID, environmentID, runtimeTargetID string,
 ) error {
-	stage, err := l.source.EnvironmentStage(ctx, projectID, environmentID)
+	stage, err := l.source.ApplicationEnvironmentStage(ctx, projectID, applicationID, environmentID)
 	if err != nil {
 		if errors.Is(err, controlplanebiz.ErrNotFound) {
 			return biz.ErrNotFound

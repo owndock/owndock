@@ -12,7 +12,7 @@ import (
 type ControlPlaneReferences interface {
 	ProjectExists(context.Context, string, string) (bool, error)
 	ApplicationExists(context.Context, string, string) (bool, error)
-	EnvironmentStage(context.Context, string, string) (string, error)
+	ApplicationEnvironmentStage(context.Context, string, string, string) (string, error)
 	GetRuntimeTarget(context.Context, string, string) (controlplanebiz.RuntimeTarget, error)
 }
 
@@ -42,7 +42,7 @@ func (r *ReferenceResolver) Resolve(ctx context.Context, organizationID, project
 	if !applicationExists {
 		return applicationroutebiz.References{}, applicationroutebiz.ErrReferenceNotFound
 	}
-	stage, err := r.source.EnvironmentStage(ctx, projectID, environmentID)
+	stage, err := r.source.ApplicationEnvironmentStage(ctx, projectID, applicationID, environmentID)
 	if errors.Is(err, controlplanebiz.ErrNotFound) {
 		return applicationroutebiz.References{}, applicationroutebiz.ErrReferenceNotFound
 	}

@@ -77,6 +77,9 @@ func (p *GitSourceProber) ResolveSourceRevision(
 	}
 	resolveContext, cancel := context.WithTimeout(ctx, p.timeout)
 	defer cancel()
+	if rev, err, ok := workerRef(resolveContext, source, credential, ref, expectedCommitSHA); ok {
+		return rev, err
+	}
 	auth, secret, status := p.authentication(resolveContext, source, credential)
 	if secret != nil {
 		defer clearBytes(secret)
@@ -135,6 +138,15 @@ func (p *GitSourceProber) ProbeSource(
 	}
 	probeContext, cancel := context.WithTimeout(ctx, p.timeout)
 	defer cancel()
+	if _, err, ok := workerRef(probeContext, source, credential, "refs/heads/"+source.DefaultBranch, ""); ok {
+		if err == nil {
+			return biz.SourceRepositoryStatusReady, nil
+		}
+		if errors.Is(err, biz.ErrRevisionNotFound) {
+			return biz.SourceRepositoryStatusReferenceNotFound, nil
+		}
+		return biz.SourceRepositoryStatusUnreachable, ctx.Err()
+	}
 	auth, secret, status := p.authentication(probeContext, source, credential)
 	if secret != nil {
 		defer clearBytes(secret)

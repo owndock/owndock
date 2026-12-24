@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"github.com/owndock/owndock/internal/platform/mongopage"
 	"github.com/owndock/owndock/internal/shared/rollout"
 	"github.com/owndock/owndock/internal/shared/runtimeidentity"
 	"strings"
@@ -41,7 +42,7 @@ func (r *MongoRepository) List(ctx context.Context, projectID, applicationID, en
 	if environmentID != "" {
 		filter = append(filter, bson.E{Key: "environment_id", Value: environmentID})
 	}
-	cursor, err := r.deployments.Find(ctx, filter, options.Find().SetSort(bson.D{{Key: "created_at", Value: 1}}))
+	cursor, err := mongopage.Find(ctx, r.deployments, filter, options.Find().SetSort(bson.D{{Key: "created_at", Value: 1}}), "application_id", "environment_id", "runtime_target_id", "release_id", "status")
 	if err != nil {
 		return nil, fmt.Errorf("find deployments: %w", err)
 	}
@@ -835,4 +836,38 @@ func (r *MongoRepository) PendingRecovery(ctx context.Context) (biz.Deployment, 
 func (r *MongoRepository) FinishRecovery(ctx context.Context, id string) error {
 	_, err := r.deployments.UpdateOne(ctx, bson.M{"_id": id}, bson.M{"$unset": bson.M{"recover_group": "", "retry_group": ""}})
 	return err
+}
+
+// ExcludeRetiredSlots ignores only completed retirements. Missing and retiring
+// parents never count as evidence that cleanup has finished.
+func (r *MongoRepository) ExcludeRetiredSlots(ctx context.Context, project string, items []biz.Deployment) ([]biz.Deployment, error) {
+	for _, collection := range []string{"product_applications", "environments"} {
+		ids := make([]string, 0, len(items))
+		parent := func(item biz.Deployment) string {
+			if collection == "product_applications" {
+				return item.ApplicationID
+			}
+			return item.EnvironmentID
+		}
+		for _, item := range items {
+			ids = append(ids, parent(item))
+		}
+		var retired []string
+		err := r.deployments.Database().Collection(collection).Distinct(ctx, "_id", bson.M{"_id": bson.M{"$in": ids}, "project_id": project, "status": "retired"}).Decode(&retired)
+		if err != nil {
+			return nil, err
+		}
+		removed := map[string]bool{}
+		for _, id := range retired {
+			removed[id] = true
+		}
+		remaining := make([]biz.Deployment, 0, len(items))
+		for _, item := range items {
+			if !removed[parent(item)] {
+				remaining = append(remaining, item)
+			}
+		}
+		items = remaining
+	}
+	return items, nil
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/owndock/owndock/internal/platform/mongopage"
 	"time"
 
 	"github.com/owndock/owndock/internal/modules/applicationroute/biz"
@@ -174,9 +175,9 @@ func activeStatusExpression() bson.D {
 }
 
 func (r *MongoRepository) List(ctx context.Context, organizationID, projectID string) ([]biz.ApplicationRoute, error) {
-	cursor, err := r.routes.Find(ctx, bson.D{{Key: "organization_id", Value: organizationID},
+	cursor, err := mongopage.Find(ctx, r.routes, bson.D{{Key: "organization_id", Value: organizationID},
 		{Key: "project_id", Value: projectID}, {Key: "status", Value: bson.D{{Key: "$ne", Value: biz.StatusRetired}}}},
-		options.Find().SetSort(bson.D{{Key: "created_at", Value: 1}, {Key: "_id", Value: 1}}).SetLimit(listLimit))
+		options.Find().SetSort(bson.D{{Key: "created_at", Value: 1}, {Key: "_id", Value: 1}}).SetLimit(listLimit), "hostname")
 	if err != nil {
 		return nil, fmt.Errorf("find application routes: %w", err)
 	}

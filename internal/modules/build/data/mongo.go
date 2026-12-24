@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/owndock/owndock/internal/platform/mongopage"
 	"github.com/owndock/owndock/internal/shared/rollout"
 	"github.com/owndock/owndock/internal/shared/runtimeidentity"
 	"strings"
@@ -459,8 +460,8 @@ func (r *MongoRepository) SaveBuild(ctx context.Context, item biz.Build, expecte
 }
 
 func (r *MongoRepository) ListArtifacts(ctx context.Context, projectID string) ([]biz.Artifact, error) {
-	cursor, err := r.artifacts.Find(ctx, bson.D{{Key: "project_id", Value: projectID}},
-		options.Find().SetSort(bson.D{{Key: "created_at", Value: -1}, {Key: "_id", Value: -1}}))
+	cursor, err := mongopage.Find(ctx, r.artifacts, bson.D{{Key: "project_id", Value: projectID}},
+		options.Find().SetSort(bson.D{{Key: "created_at", Value: -1}, {Key: "_id", Value: -1}}), "image_repository", "image_digest")
 	if err != nil {
 		return nil, fmt.Errorf("find artifacts: %w", err)
 	}
@@ -724,14 +725,12 @@ func (r *MongoRepository) ListBuildConfigurations(
 	ctx context.Context,
 	projectID, applicationID string,
 ) ([]biz.BuildConfiguration, error) {
-	cursor, err := r.configurations.Find(
-		ctx,
+	cursor, err := mongopage.Find(ctx, r.configurations,
 		bson.D{
 			{Key: "project_id", Value: projectID},
 			{Key: "application_id", Value: applicationID},
 		},
-		options.Find().SetSort(bson.D{{Key: "created_at", Value: 1}, {Key: "_id", Value: 1}}),
-	)
+		options.Find().SetSort(bson.D{{Key: "created_at", Value: 1}, {Key: "_id", Value: 1}}), "name")
 	if err != nil {
 		return nil, fmt.Errorf("find build configurations: %w", err)
 	}
@@ -811,13 +810,11 @@ func (r *MongoRepository) ListCredentials(
 	ctx context.Context,
 	projectID string,
 ) ([]biz.CredentialSummary, error) {
-	cursor, err := r.credentials.Find(
-		ctx,
+	cursor, err := mongopage.Find(ctx, r.credentials,
 		bson.D{{Key: "project_id", Value: projectID}},
 		options.Find().
 			SetProjection(bson.D{{Key: "secret_ref", Value: 0}}).
-			SetSort(bson.D{{Key: "created_at", Value: 1}, {Key: "_id", Value: 1}}),
-	)
+			SetSort(bson.D{{Key: "created_at", Value: 1}, {Key: "_id", Value: 1}}), "name", "type")
 	if err != nil {
 		return nil, fmt.Errorf("find repository credentials: %w", err)
 	}
@@ -868,11 +865,9 @@ func (r *MongoRepository) ListSources(
 	ctx context.Context,
 	projectID string,
 ) ([]biz.SourceRepository, error) {
-	cursor, err := r.sources.Find(
-		ctx,
+	cursor, err := mongopage.Find(ctx, r.sources,
 		bson.D{{Key: "project_id", Value: projectID}},
-		options.Find().SetSort(bson.D{{Key: "created_at", Value: 1}, {Key: "_id", Value: 1}}),
-	)
+		options.Find().SetSort(bson.D{{Key: "created_at", Value: 1}, {Key: "_id", Value: 1}}), "name", "default_branch")
 	if err != nil {
 		return nil, fmt.Errorf("find source repositories: %w", err)
 	}

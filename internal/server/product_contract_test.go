@@ -1805,6 +1805,9 @@ func (s *contractControlStore) CreateEnvironment(_ context.Context, item control
 	return item, nil
 }
 
+func (s *contractControlStore) ApplicationEnvironmentExists(ctx context.Context, p, a, e string) (bool, error) {
+	return s.EnvironmentExists(ctx, p, e)
+}
 func (s *contractControlStore) EnvironmentExists(_ context.Context, projectID, environmentID string) (bool, error) {
 	for _, item := range s.environments {
 		if item.ID == environmentID && item.ProjectID == projectID &&

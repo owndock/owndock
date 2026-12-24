@@ -47,7 +47,7 @@ func (fullExecutionReferenceStoreStub) ReleaseExecutionSpec(
 }
 
 func (fullExecutionReferenceStoreStub) EnvironmentExecution(
-	context.Context, string, string,
+	context.Context, string, string, string,
 ) (map[string]string, error) {
 	return map[string]string{
 		"DATABASE_URL": "secret://database-url",

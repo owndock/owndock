@@ -31,6 +31,7 @@ type CloseReason string
 
 const (
 	KindContainer Kind = "container"
+	KindAdmin     Kind = "admin"
 	KindHost      Kind = "host"
 
 	StatusPending SessionStatus = "pending"
@@ -251,7 +252,7 @@ func (s TerminalSession) Close(reason CloseReason, safeErrorCode string, now tim
 	return s, s.validateWithoutTicket()
 }
 
-func (k Kind) Valid() bool { return k == KindContainer || k == KindHost }
+func (k Kind) Valid() bool { return k == KindContainer || k == KindHost || k == KindAdmin }
 
 func (s SessionStatus) Valid() bool {
 	switch s {

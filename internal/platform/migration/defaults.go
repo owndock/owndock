@@ -16,5 +16,6 @@ func Default() []Migration {
 		{Version: 12, Name: "deployment_watch", Up: indexDeploymentWatch},
 		{Version: 13, Name: "git_build_schedule", Up: indexBuildSchedule},
 		{Version: 14, Name: "rolling_recovery", Up: indexRollingRecovery},
+		{Version: 15, Name: "application_environments", Up: scopeEnvironments},
 	}
 }

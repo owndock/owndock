@@ -15,9 +15,9 @@ import (
 
 func TestParseQueryRequiresBoundedMetricsAndLogWindow(t *testing.T) {
 	now := time.Date(2026, 10, 2, 12, 0, 0, 0, time.UTC)
-	request := httptest.NewRequest("GET", "/api/v1/projects/project-1/services/app-1?from=2026-10-02T11%3A00%3A00Z&to=2026-10-02T12%3A00%3A00Z&step=1m", nil)
+	request := httptest.NewRequest("GET", "/api/v1/projects/project-1/services/app-1?from=2026-10-02T11%3A00%3A00Z&to=2026-10-02T12%3A00%3A00Z&step=1m&environment_id=env-1", nil)
 	query, err := parseQuery(request, "project-1", "app-1", 30*24*time.Hour, 30*24*time.Hour, now)
-	if err != nil || query.metrics.ProjectID != "project-1" || query.metrics.ApplicationID != "app-1" || query.logs.Limit != correlatedLogLimit {
+	if err != nil || query.metrics.ProjectID != "project-1" || query.metrics.ApplicationID != "app-1" || query.logs.Limit != correlatedLogLimit || query.logs.EnvironmentID != "env-1" || query.metrics.EnvironmentID != "env-1" {
 		t.Fatalf("query = %+v, err = %v", query, err)
 	}
 	request = httptest.NewRequest("GET", "/api/v1/projects/project-1/services/app-1?from=2026-10-02T11%3A00%3A00Z&to=2026-10-02T12%3A00%3A00Z&step=1m&promql=up", nil)

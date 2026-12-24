@@ -147,6 +147,10 @@ func (s *HTTP) buildLogs(w http.ResponseWriter, r *http.Request, principal secur
 func (s *HTTP) artifacts(w http.ResponseWriter, r *http.Request, principal security.Principal, projectID string) {
 	switch r.Method {
 	case http.MethodGet:
+		r, page, ok := httpx.ReadListPage(w, r, "artifacts")
+		if !ok {
+			return
+		}
 		items, err := s.useCase.ListArtifacts(r.Context(), principal, projectID)
 		if writeError(w, r, err) {
 			return
@@ -155,7 +159,7 @@ func (s *HTTP) artifacts(w http.ResponseWriter, r *http.Request, principal secur
 		for index, item := range items {
 			responses[index] = artifactResponseFromDomain(item)
 		}
-		httpx.JSON(w, http.StatusOK, map[string]any{"items": responses})
+		httpx.WriteListPage(w, page, responses, func(item artifactResponse) string { return item.ID })
 	case http.MethodPost:
 		var request registerExternalArtifactRequest
 		if !httpx.DecodeRequest(w, r, &request) {
@@ -469,6 +473,10 @@ func (s *HTTP) buildConfigurations(
 ) {
 	switch r.Method {
 	case http.MethodGet:
+		r, page, ok := httpx.ReadListPage(w, r, "build_configurations")
+		if !ok {
+			return
+		}
 		items, err := s.useCase.ListBuildConfigurations(
 			r.Context(), principal, projectID, applicationID,
 		)
@@ -479,7 +487,7 @@ func (s *HTTP) buildConfigurations(
 		for index, item := range items {
 			responses[index] = buildConfigurationResponseFromDomain(item)
 		}
-		httpx.JSON(w, http.StatusOK, map[string]any{"items": responses})
+		httpx.WriteListPage(w, page, responses, func(item buildConfigurationResponse) string { return item.ID })
 	case http.MethodPost:
 		var request createBuildConfigurationRequest
 		if !httpx.DecodeRequest(w, r, &request) {
@@ -571,6 +579,10 @@ func (s *HTTP) credentials(
 ) {
 	switch r.Method {
 	case http.MethodGet:
+		r, page, ok := httpx.ReadListPage(w, r, "repository_credentials")
+		if !ok {
+			return
+		}
 		items, err := s.useCase.ListCredentials(r.Context(), principal, projectID)
 		if writeError(w, r, err) {
 			return
@@ -579,7 +591,7 @@ func (s *HTTP) credentials(
 		for index, item := range items {
 			responses[index] = credentialResponseFromDomain(item)
 		}
-		httpx.JSON(w, http.StatusOK, map[string]any{"items": responses})
+		httpx.WriteListPage(w, page, responses, func(item credentialResponse) string { return item.ID })
 	case http.MethodPost:
 		var request struct {
 			Name                 string             `json:"name"`
@@ -613,6 +625,10 @@ func (s *HTTP) sources(
 ) {
 	switch r.Method {
 	case http.MethodGet:
+		r, page, ok := httpx.ReadListPage(w, r, "source_repositories")
+		if !ok {
+			return
+		}
 		items, err := s.useCase.ListSources(r.Context(), principal, projectID)
 		if writeError(w, r, err) {
 			return
@@ -621,7 +637,7 @@ func (s *HTTP) sources(
 		for index, item := range items {
 			responses[index] = sourceResponseFromDomain(item)
 		}
-		httpx.JSON(w, http.StatusOK, map[string]any{"items": responses})
+		httpx.WriteListPage(w, page, responses, func(item sourceResponse) string { return item.ID })
 	case http.MethodPost:
 		var request struct {
 			Name                  string `json:"name"`

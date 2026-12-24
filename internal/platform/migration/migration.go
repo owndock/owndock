@@ -174,3 +174,30 @@ func (r *Runner) applied(ctx context.Context, version int64) (string, bool, erro
 	}
 	return record.Name, true, nil
 }
+
+// CheckCurrent refuses a live handoff if it would need schema changes.
+func (r *Runner) CheckCurrent(ctx context.Context, expected []Migration) error {
+	if r == nil || r.database == nil || len(expected) == 0 {
+		return ErrInvalidMigration
+	}
+	if err := validate(expected); err != nil {
+		return err
+	}
+	n, err := r.database.Collection(migrationsCollection).CountDocuments(ctx, bson.D{})
+	if err != nil {
+		return err
+	}
+	if n != int64(len(expected)) {
+		return fmt.Errorf("%w: incompatible schema count", ErrInvalidMigration)
+	}
+	for _, m := range expected {
+		name, ok, err := r.applied(ctx, m.Version)
+		if err != nil {
+			return err
+		}
+		if !ok || name != m.Name {
+			return fmt.Errorf("%w: incompatible version %d", ErrInvalidMigration, m.Version)
+		}
+	}
+	return nil
+}

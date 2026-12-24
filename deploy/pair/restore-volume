@@ -1,0 +1,14 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+[[ "$1" =~ ^[0-9a-f]{64}$ ]]
+dest=$(/usr/local/bin/owndock-pair-backup restore "$1" | tail -1)
+[[ $dest == /var/lib/owndock-pair/restore.???????? ]]
+cd "$dest"
+tar xf export.tar volume/offline.tar service.json
+name="od-restore-$(cat /proc/sys/kernel/random/uuid)"
+docker volume create --label "net.owndock.pair.snapshot=$1" "$name" >/dev/null
+path=$(docker volume inspect -f '{{.Mountpoint}}' "$name")
+test "$path" = "/var/lib/docker/volumes/$name/_data"
+tar --no-same-owner --no-same-permissions -C "$path" -xf volume/offline.tar
+echo "$name"

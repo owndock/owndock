@@ -584,6 +584,10 @@ func (s *HTTP) probeRuntimeTarget(
 func (s *HTTP) projects(w http.ResponseWriter, r *http.Request, principal security.Principal) {
 	switch r.Method {
 	case http.MethodGet:
+		r, page, ok := httpx.ReadListPage(w, r, "projects")
+		if !ok {
+			return
+		}
 		items, err := s.useCase.ListProjects(r.Context(), principal)
 		if writeError(w, r, err) {
 			return
@@ -592,7 +596,7 @@ func (s *HTTP) projects(w http.ResponseWriter, r *http.Request, principal securi
 		for i, item := range items {
 			responses[i] = projectResponseFromDomain(item)
 		}
-		httpx.JSON(w, http.StatusOK, map[string]any{"items": responses})
+		httpx.WriteListPage(w, page, responses, func(item projectResponse) string { return item.ID })
 	case http.MethodPost:
 		var request struct {
 			Name string `json:"name"`
@@ -620,6 +624,10 @@ func (s *HTTP) applications(
 ) {
 	switch r.Method {
 	case http.MethodGet:
+		r, page, ok := httpx.ReadListPage(w, r, "product_applications")
+		if !ok {
+			return
+		}
 		items, err := s.useCase.ListApplications(r.Context(), principal, projectID)
 		if writeError(w, r, err) {
 			return
@@ -628,7 +636,7 @@ func (s *HTTP) applications(
 		for i, item := range items {
 			responses[i] = applicationResponseFromDomain(item)
 		}
-		httpx.JSON(w, http.StatusOK, map[string]any{"items": responses})
+		httpx.WriteListPage(w, page, responses, func(item applicationResponse) string { return item.ID })
 	case http.MethodPost:
 		var request struct {
 			Name       string `json:"name"`
@@ -723,6 +731,10 @@ func (s *HTTP) releases(
 ) {
 	switch r.Method {
 	case http.MethodGet:
+		r, page, ok := httpx.ReadListPage(w, r, "releases")
+		if !ok {
+			return
+		}
 		items, err := s.useCase.ListReleases(r.Context(), principal, projectID, applicationID)
 		if writeError(w, r, err) {
 			return
@@ -731,7 +743,7 @@ func (s *HTTP) releases(
 		for i, item := range items {
 			responses[i] = releaseResponseFromDomain(item)
 		}
-		httpx.JSON(w, http.StatusOK, map[string]any{"items": responses})
+		httpx.WriteListPage(w, page, responses, func(item releaseResponse) string { return item.ID })
 	case http.MethodPost:
 		var request struct {
 			Image                string             `json:"image"`
@@ -764,6 +776,10 @@ func (s *HTTP) registryCredentials(
 ) {
 	switch r.Method {
 	case http.MethodGet:
+		r, page, ok := httpx.ReadListPage(w, r, "registry_credentials")
+		if !ok {
+			return
+		}
 		items, err := s.useCase.ListRegistryCredentials(r.Context(), principal, projectID)
 		if writeError(w, r, err) {
 			return
@@ -772,7 +788,7 @@ func (s *HTTP) registryCredentials(
 		for i, item := range items {
 			responses[i] = registryCredentialResponseFromDomain(item)
 		}
-		httpx.JSON(w, http.StatusOK, map[string]any{"items": responses})
+		httpx.WriteListPage(w, page, responses, func(item registryCredentialResponse) string { return item.ID })
 	case http.MethodPost:
 		var request struct {
 			Name               string            `json:"name"`
@@ -807,6 +823,10 @@ func (s *HTTP) runtimeTargets(
 ) {
 	switch r.Method {
 	case http.MethodGet:
+		r, page, ok := httpx.ReadListPage(w, r, "runtime_targets")
+		if !ok {
+			return
+		}
 		items, err := s.useCase.ListRuntimeTargets(r.Context(), principal, projectID)
 		if writeError(w, r, err) {
 			return
@@ -815,7 +835,7 @@ func (s *HTTP) runtimeTargets(
 		for i, item := range items {
 			responses[i] = runtimeTargetResponseFromDomain(item)
 		}
-		httpx.JSON(w, http.StatusOK, map[string]any{"items": responses})
+		httpx.WriteListPage(w, page, responses, func(item runtimeTargetResponse) string { return item.ID })
 	case http.MethodPost:
 		var request struct {
 			Name           string             `json:"name"`
@@ -846,26 +866,34 @@ func (s *HTTP) runtimeTargets(
 func (s *HTTP) environments(w http.ResponseWriter, r *http.Request, principal security.Principal, projectID string) {
 	switch r.Method {
 	case http.MethodGet:
+		r, page, ok := httpx.ReadListPage(w, r, "environments")
+		if !ok {
+			return
+		}
 		items, err := s.useCase.ListEnvironments(r.Context(), principal, projectID)
 		if writeError(w, r, err) {
 			return
 		}
-		responses := make([]environmentResponse, len(items))
-		for i, item := range items {
-			responses[i] = environmentResponseFromDomain(item)
+		responses := make([]environmentResponse, 0, len(items))
+		app := r.URL.Query().Get("application_id")
+		for _, item := range items {
+			if app == "" || item.ApplicationID == app {
+				responses = append(responses, environmentResponseFromDomain(item))
+			}
 		}
-		httpx.JSON(w, http.StatusOK, map[string]any{"items": responses})
+		httpx.WriteListPage(w, page, responses, func(item environmentResponse) string { return item.ID })
 	case http.MethodPost:
 		var request struct {
-			Name      string            `json:"name"`
-			Stage     string            `json:"stage"`
-			Variables map[string]string `json:"variables"`
+			Name          string            `json:"name"`
+			ApplicationID string            `json:"application_id"`
+			Stage         string            `json:"stage"`
+			Variables     map[string]string `json:"variables"`
 		}
 		if !httpx.DecodeRequest(w, r, &request) {
 			return
 		}
 		item, err := s.useCase.CreateEnvironmentWithVariables(
-			r.Context(), principal, projectID, request.Name, request.Stage, request.Variables,
+			r.Context(), principal, projectID, request.ApplicationID, request.Name, request.Stage, request.Variables,
 			httpx.RequestIDFromContext(r.Context()),
 		)
 		if writeError(w, r, err) {
@@ -1050,6 +1078,8 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) bool {
 		httpx.ErrorRequest(w, r, http.StatusForbidden, "forbidden")
 	case errors.Is(err, biz.ErrNotFound):
 		httpx.ErrorRequest(w, r, http.StatusNotFound, "not_found")
+	case errors.Is(err, biz.ErrSharedEnvironment):
+		httpx.ErrorRequest(w, r, http.StatusConflict, "shared_environment")
 	case errors.Is(err, biz.ErrDuplicateName):
 		httpx.ErrorRequest(w, r, http.StatusConflict, "name_conflict")
 	case errors.Is(err, biz.ErrDuplicateRelease):
@@ -1417,13 +1447,15 @@ type runtimeTargetResponse struct {
 }
 
 type environmentResponse struct {
-	ID           string    `json:"id"`
-	ProjectID    string    `json:"project_id"`
-	Name         string    `json:"name"`
-	Stage        string    `json:"stage"`
-	VariableKeys []string  `json:"variable_keys"`
-	CreatedBy    string    `json:"created_by"`
-	CreatedAt    time.Time `json:"created_at"`
+	ApplicationID string    `json:"application_id"`
+	LegacyShared  bool      `json:"legacy_shared,omitempty"`
+	ID            string    `json:"id"`
+	ProjectID     string    `json:"project_id"`
+	Name          string    `json:"name"`
+	Stage         string    `json:"stage"`
+	VariableKeys  []string  `json:"variable_keys"`
+	CreatedBy     string    `json:"created_by"`
+	CreatedAt     time.Time `json:"created_at"`
 }
 
 func environmentResponseFromDomain(item biz.Environment) environmentResponse {
@@ -1432,7 +1464,7 @@ func environmentResponseFromDomain(item biz.Environment) environmentResponse {
 		variableKeys = append(variableKeys, name)
 	}
 	sort.Strings(variableKeys)
-	return environmentResponse{
+	return environmentResponse{ApplicationID: item.ApplicationID, LegacyShared: item.LegacyShared,
 		ID: item.ID, ProjectID: item.ProjectID, Name: item.Name, Stage: item.Stage,
 		VariableKeys: variableKeys,
 		CreatedBy:    item.CreatedBy, CreatedAt: item.CreatedAt,

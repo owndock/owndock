@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/owndock/owndock/internal/platform/mongopage"
 	"time"
 
 	"github.com/owndock/owndock/internal/modules/supplychain/biz"
@@ -28,8 +29,8 @@ func (r *MongoRepository) CreateSignatureTrustPolicy(ctx context.Context,
 
 func (r *MongoRepository) ListSignatureTrustPolicies(ctx context.Context,
 	projectID string) ([]biz.SignatureTrustPolicy, error) {
-	cursor, err := r.trustPolicies.Find(ctx, bson.D{{Key: "project_id", Value: projectID}},
-		options.Find().SetSort(bson.D{{Key: "created_at", Value: 1}, {Key: "_id", Value: 1}}))
+	cursor, err := mongopage.Find(ctx, r.trustPolicies, bson.D{{Key: "project_id", Value: projectID}},
+		options.Find().SetSort(bson.D{{Key: "created_at", Value: 1}, {Key: "_id", Value: 1}}), "name")
 	if err != nil {
 		return nil, fmt.Errorf("find signature trust policies: %w", err)
 	}

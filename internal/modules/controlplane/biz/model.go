@@ -20,6 +20,7 @@ import (
 )
 
 var (
+	ErrSharedEnvironment                  = errors.New("legacy environment has multiple applications")
 	ErrDuplicateName                      = errors.New("resource name already exists")
 	ErrDuplicateRelease                   = errors.New("release already exists")
 	ErrInvalidImage                       = errors.New("image must be pinned by a sha256 digest")
@@ -242,16 +243,18 @@ type RuntimeTargetRetirement struct {
 }
 
 type Environment struct {
-	ID         string
-	ProjectID  string
-	Name       string
-	Stage      string
-	Variables  map[string]string
-	CreatedBy  string
-	CreatedAt  time.Time
-	Status     ProductResourceStatus
-	Retirement *ProductResourceRetirement
-	RetiredAt  time.Time
+	ApplicationID string
+	LegacyShared  bool
+	ID            string
+	ProjectID     string
+	Name          string
+	Stage         string
+	Variables     map[string]string
+	CreatedBy     string
+	CreatedAt     time.Time
+	Status        ProductResourceStatus
+	Retirement    *ProductResourceRetirement
+	RetiredAt     time.Time
 }
 
 type EnvironmentStage string

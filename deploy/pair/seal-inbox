@@ -1,0 +1,32 @@
+#!/bin/bash
+# Move only content-addressed, bounded regular files to a root-owned directory.
+set -euo pipefail
+umask 077
+cd /var/lib/owndock-seals
+exec 9>.lock
+flock -n 9
+for file in inbox/*.ready; do
+ name=${file#inbox/}
+ [[ $name =~ ^([a-f0-9]{64})\.ready$ ]] || continue
+ digest=${BASH_REMATCH[1]}
+ tmp=$(mktemp ./pending.XXXXXXXX)
+ trap 'rm -f -- "$tmp"' EXIT
+ runuser -u od-peer -- timeout 15 head -c 67108865 -- "$file" >"$tmp"
+ test "$(stat -c %s "$tmp")" -le 67108864
+ test "$(sha256sum "$tmp"|cut -d' ' -f1)" = "$digest"
+ dst=verified/$digest.tar
+ if [[ ! -e $dst ]]; then
+   chgrp od-peer "$tmp"
+   chmod 640 "$tmp"
+   mv "$tmp" "$dst"
+ else
+   cmp "$dst" "$tmp"
+   unlink "$tmp"
+ fi
+ chattr +i "$dst"
+ lsattr -d "$dst" | awk 'index($1,"i")==0 {exit 1}'
+ touch "verified/$digest.ok"
+ chmod 644 "verified/$digest.ok"
+ unlink "$file"
+ trap - EXIT
+done

@@ -1,0 +1,33 @@
+#!/bin/bash
+# Run only after the operator has fenced writers for the full set.
+set -euo pipefail
+umask 077
+cd /var/lib/owndock-pair
+exec 9>set.lock
+flock -n 9
+(( $# >= 1 && $# <= 8 ))
+work=$(mktemp -d ./pack.XXXXXXXX)
+trap 'rm -rf -- "$work"' EXIT
+offline(){
+ local running
+ running=$(docker ps -q --filter "volume=$1")
+ test -z "$running" || { echo "active writer: $1" >&2; exit 1; }
+}
+for name; do
+ [[ $name =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{1,62}$ ]]
+ test ! -e "$work/$name.tar"
+ test "$(docker volume inspect -f '{{index .Labels "net.owndock.pair.backup"}} {{.Driver}} {{json .Options}} {{.Mountpoint}}' "$name")" = "approved local null /var/lib/docker/volumes/$name/_data"
+ offline "$name"
+ path=/var/lib/docker/volumes/$name/_data
+ test -z "$(find "$path" -xdev ! -type f ! -type d -print -quit)"
+ tar --one-file-system --hard-dereference -C "$path" -cf "$work/$name.tar" .
+done
+for name; do
+ offline "$name"
+ tar -C "/var/lib/docker/volumes/$name/_data" --compare -f "$work/$name.tar"
+done
+(cd "$work" && sha256sum ./*.tar >checksums && tar -cf bundle checksums ./*.tar)
+chgrp od-peer "$work/bundle"
+chmod 640 "$work/bundle"
+mv "$work/bundle" staged-set.tar
+sha256sum staged-set.tar | cut -d' ' -f1

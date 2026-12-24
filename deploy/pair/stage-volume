@@ -1,0 +1,23 @@
+#!/bin/bash
+# Only export a specifically enrolled offline local volume.
+set -euo pipefail
+umask 077
+cd /var/lib/owndock-pair
+exec 9>stage.lock
+flock -n 9
+name=$(cat /etc/owndock-pair/volume)
+[[ "$name" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{1,62}$ ]]
+test "$(docker volume inspect -f '{{index .Labels "net.owndock.pair.backup"}}' "$name")" = approved
+test "$(docker volume inspect -f '{{.Driver}}' "$name")" = local
+test "$(docker volume inspect -f '{{json .Options}}' "$name")" = null
+running=$(docker ps -q --filter "volume=$name")
+test -z "$running"
+path=$(docker volume inspect -f '{{.Mountpoint}}' "$name")
+test "$path" = "/var/lib/docker/volumes/$name/_data"
+temp=$(mktemp ./volume.XXXXXXXX)
+trap 'unlink "$temp" 2>/dev/null || :' EXIT
+tar --one-file-system -C "$path" -cf "$temp" .
+chgrp od-peer "$temp"
+chmod 640 "$temp"
+mv "$temp" export/volume/offline.tar
+date +%s >stage.status

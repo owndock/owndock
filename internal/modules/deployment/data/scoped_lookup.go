@@ -11,7 +11,7 @@ import (
 type ScopedReferenceStore interface {
 	ProjectExists(context.Context, string, string) (bool, error)
 	ApplicationExists(context.Context, string, string) (bool, error)
-	EnvironmentExists(context.Context, string, string) (bool, error)
+	ApplicationEnvironmentExists(context.Context, string, string, string) (bool, error)
 	ReleaseExists(context.Context, string, string, string) (bool, error)
 	RuntimeTargetExists(context.Context, string, string) (bool, error)
 	RuntimeTargetReady(context.Context, string, string) (bool, error)
@@ -83,7 +83,9 @@ func (l *FormalReferenceLookup) Validate(
 		exists   func(context.Context, string, string) (bool, error)
 	}{
 		{applicationID, biz.ErrApplicationNotFound, l.store.ApplicationExists},
-		{environmentID, biz.ErrEnvironmentNotFound, l.store.EnvironmentExists},
+		{environmentID, biz.ErrEnvironmentNotFound, func(ctx context.Context, p, e string) (bool, error) {
+			return l.store.ApplicationEnvironmentExists(ctx, p, applicationID, e)
+		}},
 	}
 	for _, check := range checks {
 		exists, err := check.exists(ctx, projectID, check.id)

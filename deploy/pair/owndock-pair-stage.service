@@ -1,0 +1,10 @@
+[Unit]
+Description=Stage approved offline volume for OwnDock
+After=docker.service
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/owndock-pair-stage
+TimeoutStartSec=10min
+Nice=15
+NoNewPrivileges=yes
+ProtectSystem=full

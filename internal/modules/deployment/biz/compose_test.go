@@ -35,3 +35,10 @@ func TestComposeRevokedMembershipStopsBeforeDispatch(t *testing.T) {
 		t.Fatal("expected forbidden")
 	}
 }
+
+func TestComposeStepUsesApplicationEnvironmentAndLegacyFallback(t *testing.T) {
+	p := ComposePlan{Environment: "legacy", Steps: []ComposeStep{{Application: "api", Environment: "api-dev"}, {Application: "web", Environment: "web-dev"}, {Application: "worker"}}}
+	if p.environment("api") != "api-dev" || p.environment("web") != "web-dev" || p.environment("worker") != "legacy" {
+		t.Fatal("incorrect environment selection")
+	}
+}

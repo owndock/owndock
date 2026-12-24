@@ -814,7 +814,7 @@ func TestHTTPImplementationMatchesOpenAPI(t *testing.T) {
 		},
 		{
 			name: "create project environment", method: http.MethodPost, target: "/api/v1/projects/test-id/environments",
-			body: `{"name":"Production","stage":"production","variables":{"DATABASE_URL":"secret://database-url"}}`, headers: bearerHeaders(), wantStatus: http.StatusCreated,
+			body: `{"application_id":"test-id","name":"Production","stage":"production","variables":{"DATABASE_URL":"secret://database-url"}}`, headers: bearerHeaders(), wantStatus: http.StatusCreated,
 		},
 		{
 			name: "list project environments", method: http.MethodGet, target: "/api/v1/projects/test-id/environments",
@@ -897,6 +897,10 @@ func TestHTTPImplementationMatchesOpenAPI(t *testing.T) {
 		{
 			name: "cancel project deployment", method: http.MethodPost, target: "/api/v1/projects/test-id/deployments/test-id/cancel",
 			headers: bearerHeaders(), wantStatus: http.StatusAccepted,
+		},
+		{
+			name: "authenticator unavailable without an enrollment store", method: http.MethodPost,
+			target: "/api/v1/terminal-totp", body: `{"action":"status"}`, headers: bearerHeaders(), wantStatus: http.StatusForbidden,
 		},
 		{
 			name: "get default organization terminal policy", method: http.MethodGet,

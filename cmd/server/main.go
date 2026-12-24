@@ -158,6 +158,14 @@ func runServer(arguments []string) error {
 	if err != nil {
 		return err
 	}
+	// Temporary loopback listener for draining an existing control process.
+	bridge := os.Getenv("OWNDOCK_UPGRADE_HTTP_ONLY") == "1"
+	if bridge {
+		if cfg.Server.HTTP.Address != "127.0.0.1:18000" || !cfg.Database.Mongo.Enabled {
+			return errors.New("upgrade bridge requires the private pair configuration")
+		}
+		cfg.Server.HTTP.Address = "127.0.0.1:18081"
+	}
 	shutdownTimeout, err := cfg.Server.HTTP.ShutdownTimeoutDuration()
 	if err != nil {
 		return err
@@ -223,7 +231,14 @@ func runServer(arguments []string) error {
 			return fmt.Errorf("open MongoDB: %w", err)
 		}
 		healthChecker.AddReadinessCheck("mongo", mongoClient.Ping)
-		if err := migration.NewRunner(mongoClient.Database(), instanceID).Run(context.Background(), migration.Default()); err != nil {
+		runner := migration.NewRunner(mongoClient.Database(), instanceID)
+		if bridge {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if err := runner.CheckCurrent(ctx, migration.Default()); err != nil {
+				return err
+			}
+		} else if err := runner.Run(context.Background(), migration.Default()); err != nil {
 			return fmt.Errorf("run MongoDB migrations: %w", err)
 		}
 	}
@@ -453,7 +468,7 @@ func runServer(arguments []string) error {
 					agentProber
 			}
 		}
-		managedHostHTTP := managedhostservice.NewHTTP(managedHostUseCase)
+		managedHostHTTP := managedhostservice.NewHTTP(managedHostUseCase).WithAdminTerminalCheck(terminaldata.AdminTargets{}.Configured)
 		controlPlaneUseCase := controlplanebiz.NewUseCaseWithResources(
 			controlPlaneStore,
 			controlPlaneStore,
@@ -956,7 +971,7 @@ func runServer(arguments []string) error {
 			terminaldata.NewContainerGatewayRouter(containerGateways),
 		).WithHostGateway(
 			terminaldata.NewHostGatewayRouter(hostGateways),
-		).WithPrincipalResolver(identityUseCase)
+		).WithPrincipalResolver(identityUseCase).WithAdminAccess(identityUseCase, terminaldata.AdminTargets{}, terminaldata.AdminOTP{DB: mongoClient.Database()})
 		if err := productAPI.WithTerminal(
 			terminalservice.NewHTTP(terminalUseCase, metrics), authenticateProject,
 		); err != nil {
@@ -1780,6 +1795,10 @@ func runServer(arguments []string) error {
 	}
 	if agentControlServer != nil {
 		managedServers = append(managedServers, agentControlServer)
+	}
+	if bridge {
+		// The original process exclusively owns mTLS streams, monitors and worker leases.
+		managedServers = []transport.Server{httpServer}
 	}
 	application := serverapp.NewServer(
 		serviceName,

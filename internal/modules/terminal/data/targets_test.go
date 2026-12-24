@@ -85,7 +85,7 @@ func (targetControlStub) RuntimeTargetExecution(context.Context, string, string)
 		"host-1", "tcp://docker.example.com:2376", "docker.example.com", "secret://runtime-target",
 	)
 }
-func (targetControlStub) EnvironmentStage(context.Context, string, string) (string, error) {
+func (targetControlStub) ApplicationEnvironmentStage(context.Context, string, string, string) (string, error) {
 	return "production", nil
 }
 func (targetControlStub) ResolveProjectRole(context.Context, string, string, string) (security.Role, error) {

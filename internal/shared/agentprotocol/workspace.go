@@ -74,6 +74,12 @@ func ValidData(s string) bool {
 	return err == nil && len(data) <= 32768
 }
 func (t ContainerTask) Valid(action string) bool {
+	if action == "processes" || action == "diagnostic_files" {
+		return t == (ContainerTask{})
+	}
+	if action == "preview" {
+		return t == (ContainerTask{File: t.File}) && len(t.File) <= 192 && strings.HasPrefix(t.File, "/") && !strings.Contains(t.File, "..")
+	}
 	if action == "replicas" {
 		return (t.Replicas == nil || t.Replicas.Valid()) && t == (ContainerTask{Replicas: t.Replicas})
 	}

@@ -240,3 +240,14 @@ func TestBuildPlatformSets(t *testing.T) {
 		}
 	}
 }
+
+func TestDeploymentOrderWithinEnvironment(t *testing.T) {
+	rules, ok := normalizeAutomaticDeployments([]AutomaticDeploymentRule{
+		{EnvironmentID: "dev", RuntimeTargetID: "target-z"},
+		{EnvironmentID: "abc", RuntimeTargetID: "target-q"},
+		{EnvironmentID: "dev", RuntimeTargetID: "target-a"},
+	})
+	if !ok || rules[1].RuntimeTargetID != "target-z" || rules[2].RuntimeTargetID != "target-a" {
+		t.Fatal(rules)
+	}
+}

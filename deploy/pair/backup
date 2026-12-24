@@ -1,0 +1,51 @@
+#!/bin/bash
+# Only a dedicated offline volume and approved manifest are exported.
+set -euo pipefail
+umask 077
+cd /var/lib/owndock-pair
+exec 9>backup.lock
+flock -n 9
+export RESTIC_REPOSITORY=$PWD/repository RESTIC_PASSWORD_FILE=/etc/owndock-pair/restic.key
+r() { /usr/local/bin/owndock-restic --no-cache "$@"; }
+restore() {
+  [[ $1 =~ ^[0-9a-f]{64}$ ]]
+  local dest
+  dest=$(mktemp -d "$PWD/restore.XXXXXXXX")
+  r restore "$1" --target "$dest" --verify
+  (cd "$dest" && sha256sum -c checksums)
+  echo "$dest"
+}
+case "${1:-}" in
+ init)
+  test ! -e "$RESTIC_REPOSITORY"
+  test -s "$RESTIC_PASSWORD_FILE" || openssl rand -hex 32 >"$RESTIC_PASSWORD_FILE"
+  r init ;;
+ restore) restore "$2" ;;
+ run)
+  test -f "$RESTIC_REPOSITORY/config"
+  work=$(mktemp -d "$PWD/stage.XXXXXXXX")
+  trap 'rm -rf -- "$work"' EXIT
+  ssh -i /etc/owndock-pair/export -F /etc/owndock-pair/ssh -T peer >"$work/export.tar"
+  test -s "$work/export.tar"
+  tar tf "$work/export.tar" >"$work/index"
+  grep -Fxq service.json "$work/index"
+  grep -Fxq volume/ "$work/index"
+  if test -f /etc/owndock-pair/require-volume; then
+    grep -Fxq volume/offline.tar "$work/index"
+    tar -xf "$work/export.tar" -C "$work" volume/offline.tar
+    age=$(($(date +%s) - $(stat -c %Y "$work/volume/offline.tar")))
+    (( age >= -300 && age <= 90000 ))
+  fi
+  (cd "$work"; sha256sum export.tar >checksums; r backup --json --tag owndock-pair export.tar checksums >result)
+  snap=$(python3 -c 'import json,sys;print(json.loads(open(sys.argv[1]).readlines()[-1])["snapshot_id"])' "$work/result")
+  r check --read-data
+  dest=$(restore "$snap" | tail -1)
+  cmp "$work/export.tar" "$dest/export.tar"
+  [[ $dest == "$PWD"/restore.???????? ]]
+  rm -rf -- "$dest"
+  printf '%s %s\n' "$(date +%s)" "$snap" >backup.tmp
+  mv backup.tmp backup.status
+  echo "verified $snap"
+ ;;
+ *) exit 2 ;;
+esac

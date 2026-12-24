@@ -39,6 +39,20 @@ func (s *HTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
+	case len(segments) == 3 && segments[2] == "terminal-totp":
+		var req enrollmentRequest
+		if r.Method != http.MethodPost {
+			httpx.ErrorRequest(w, r, 405, "method_not_allowed")
+			return
+		}
+		if !httpx.DecodeRequest(w, r, &req) {
+			return
+		}
+		result, err := s.useCase.Enrollment(r.Context(), principal, biz.Enrollment(req), requestID(r))
+		if !writeError(w, r, err) {
+			w.Header().Set("Cache-Control", "no-store")
+			httpx.JSON(w, 200, enrollmentResponse(result))
+		}
 	case len(segments) == 5 && isProjectPrefix(segments) && segments[4] == "terminal-policy":
 		s.projectPolicy(w, r, principal, segments[3])
 	case len(segments) == 6 && isProjectPrefix(segments) && segments[4] == "terminal-sessions" && segments[5] == "container":
@@ -140,6 +154,25 @@ func (s *HTTP) createHost(w http.ResponseWriter, r *http.Request, principal secu
 	clientIP, ok := trustedClientIP(r)
 	if !ok {
 		writeError(w, r, biz.ErrTerminalUnavailable)
+		return
+	}
+	var req struct {
+		Mode     string `json:"mode"`
+		Password string `json:"password"`
+		Code     string `json:"totp"`
+	}
+	if r.ContentLength != 0 && !httpx.DecodeRequest(w, r, &req) {
+		return
+	}
+	if req.Mode == "admin" {
+		credential, err := s.useCase.CreateAdminSession(r.Context(), principal, hostID, req.Password, req.Code, clientIP, r.UserAgent(), requestID(r))
+		if !writeError(w, r, err) {
+			writeCredential(w, credential)
+		}
+		return
+	}
+	if req.Mode != "" || req.Password != "" || req.Code != "" {
+		writeError(w, r, biz.ErrInvalidSession)
 		return
 	}
 	credential, err := s.useCase.CreateHostSession(
@@ -247,6 +280,8 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) bool {
 	switch {
 	case err == nil:
 		return false
+	case errors.Is(err, biz.ErrVerification):
+		httpx.ErrorRequest(w, r, http.StatusForbidden, "terminal_verification_failed")
 	case errors.Is(err, security.ErrUnauthenticated):
 		w.Header().Set("WWW-Authenticate", "Bearer")
 		httpx.ErrorRequest(w, r, http.StatusUnauthorized, "unauthenticated")
@@ -347,4 +382,14 @@ func nonNil(values []string) []string {
 		return []string{}
 	}
 	return values
+}
+
+type enrollmentRequest struct {
+	Action   string `json:"action"`
+	Password string `json:"password"`
+	Code     string `json:"code"`
+}
+type enrollmentResponse struct {
+	Bound bool   `json:"bound"`
+	URI   string `json:"uri,omitempty"`
 }

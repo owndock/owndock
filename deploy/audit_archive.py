@@ -9,14 +9,14 @@ import tempfile
 import time
 
 
-def write_archive(root, org, query, restic, run):
+def write_archive(root, org, query, restic, run, read_page=None):
     if not re.fullmatch('[0-9a-f]{32}', org):
         raise ValueError('invalid organization')
     key = hashlib.sha256(org.encode()).hexdigest()
     folder = root/'audit-archive'/key
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     sealed = None
-    with sqlite3.connect(folder/'events.sqlite') as db:
+    with sqlite3.connect(str(folder/'events.sqlite')) as db:
         db.execute('create table if not exists events(id text primary key, body text not null)')
         def add(kind, ident, item):
             body = json.dumps(dict(kind=kind, event=item),sort_keys=True,separators=(',',':'))
@@ -24,7 +24,7 @@ def write_archive(root, org, query, restic, run):
         # Re-scan retained records to include late arrivals and replay after interruption.
         after = ''
         while True:
-            rows = query("""db.audit_events.find({organization_id:%s,_id:{$gt:%s}},
+            rows = read_page(after) if read_page else query("""db.audit_events.find({organization_id:%s,_id:{$gt:%s}},
               {_id:1,organization_id:1,actor_id:1,action:1,resource_type:1,resource_id:1,
                request_id:1,project_id:1,created_at:1}).sort({_id:1}).limit(500).toArray()""" %
               (json.dumps(org),json.dumps(after)))

@@ -1,0 +1,15 @@
+[Unit]
+Description=OwnDock pull and verify peer snapshot
+After=network-online.target
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/owndock-pair-backup run
+TimeoutStartSec=15min
+Environment=GOMAXPROCS=1
+MemoryLimit=384M
+Nice=15
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectHome=yes
+UMask=0077

@@ -93,6 +93,10 @@ func (r objectiveRequest) input() biz.Input {
 func (s *HTTP) collection(w http.ResponseWriter, r *http.Request, principal security.Principal, projectID string) {
 	switch r.Method {
 	case http.MethodGet:
+		r, page, ok := httpx.ReadListPage(w, r, "service_level_objectives")
+		if !ok {
+			return
+		}
 		items, err := s.useCase.List(r.Context(), principal, projectID)
 		if writeError(w, r, err) {
 			return
@@ -101,7 +105,7 @@ func (s *HTTP) collection(w http.ResponseWriter, r *http.Request, principal secu
 		for index, item := range items {
 			output[index] = objectiveResponseFromDomain(item)
 		}
-		httpx.JSON(w, http.StatusOK, map[string]any{"items": output})
+		httpx.WriteListPage(w, page, output, func(item objectiveResponse) string { return item.ID })
 	case http.MethodPost:
 		var request objectiveRequest
 		if !decodeRequest(w, r, &request) {

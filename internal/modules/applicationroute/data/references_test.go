@@ -42,7 +42,7 @@ func (s *controlPlaneReferencesStub) ProjectExists(context.Context, string, stri
 func (s *controlPlaneReferencesStub) ApplicationExists(context.Context, string, string) (bool, error) {
 	return s.applicationExists, nil
 }
-func (s *controlPlaneReferencesStub) EnvironmentStage(context.Context, string, string) (string, error) {
+func (s *controlPlaneReferencesStub) ApplicationEnvironmentStage(context.Context, string, string, string) (string, error) {
 	return s.stage, nil
 }
 func (s *controlPlaneReferencesStub) GetRuntimeTarget(context.Context, string, string) (controlplanebiz.RuntimeTarget, error) {

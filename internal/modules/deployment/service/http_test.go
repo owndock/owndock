@@ -364,3 +364,12 @@ func TestStrategyIsPartOfDeploymentIdentity(t *testing.T) {
 		}
 	}
 }
+
+func TestRollbackTriggerInResponse(t *testing.T) {
+	for _, actor := range []string{"system:group-recovery", "system:rollout-monitor", "operator"} {
+		item := biz.Deployment{Operation: biz.OperationRollback, RequestedBy: actor, TriggerSource: biz.TriggerSourceManual}
+		if automatic := toResponse(item).TriggerSource == biz.TriggerSourceAutomatic; automatic != (actor != "operator") {
+			t.Fatal(actor)
+		}
+	}
+}

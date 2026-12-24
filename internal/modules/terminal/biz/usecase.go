@@ -76,7 +76,7 @@ func (u *UseCase) ConnectSession(
 		return u.audit.Record(transactionContext, sharedaudit.Event{
 			ID: auditID, OrganizationID: principal.OrganizationID,
 			ProjectID: session.ProjectID, ActorID: principal.UserID,
-			Action: "terminal_session.connect", ResourceType: "terminal_session",
+			Action: terminalAction(session.Kind, "connect"), ResourceType: "terminal_session",
 			ResourceID: session.ID, RequestID: requestID, CreatedAt: now,
 		})
 	})
@@ -127,7 +127,17 @@ func (u *UseCase) authorizeConnect(
 	if err := principal.Require(security.PermissionTerminalHostOpen); err != nil {
 		return err
 	}
-	target, err := u.targets.ResolveHost(ctx, session.OrganizationID, session.ManagedHostID)
+	if session.Kind == KindAdmin {
+		if checker, ok := u.adminOTP.(interface {
+			ActiveAt(context.Context, security.Principal, time.Time) bool
+		}); ok && !checker.ActiveAt(ctx, principal, session.CreatedAt) {
+			return ErrAccessDenied
+		}
+	}
+	if session.Kind == KindAdmin && principal.Role != security.RoleOwner {
+		return ErrAccessDenied
+	}
+	target, err := u.resolveShell(ctx, session.Kind, session.OrganizationID, session.ManagedHostID)
 	if err != nil {
 		return err
 	}
@@ -167,6 +177,9 @@ type UseCase struct {
 	principals   PrincipalResolver
 	containers   ContainerGateway
 	hosts        HostGateway
+	adminOTP     AdminOTP
+	adminAccess  AdminAccess
+	adminTargets AdminTargets
 	transaction  transaction.Manager
 	audit        sharedaudit.Recorder
 	tickets      TicketTokens
@@ -482,13 +495,13 @@ func (u *UseCase) Connect(
 				return connected.Redacted(), stream, nil
 			}
 		}
-	case KindHost:
+	case KindHost, KindAdmin:
 		if u.hosts == nil {
 			err = ErrTerminalUnavailable
 			break
 		}
-		target, err = u.targets.ResolveHost(
-			ctx, connected.OrganizationID, connected.ManagedHostID,
+		target, err = u.resolveShell(
+			ctx, connected.Kind, connected.OrganizationID, connected.ManagedHostID,
 		)
 		if err == nil && !sessionMatchesTarget(connected, target) {
 			err = ErrTargetUnavailable
@@ -553,8 +566,8 @@ func (u *UseCase) ConnectContainer(
 }
 
 func sessionMatchesTarget(session TerminalSession, target Target) bool {
-	if session.Kind == KindHost {
-		return target.Kind == KindHost &&
+	if session.Kind == KindHost || session.Kind == KindAdmin {
+		return target.Kind == session.Kind &&
 			target.OrganizationID == session.OrganizationID &&
 			target.ManagedHostID == session.ManagedHostID &&
 			target.ConnectionMode == session.ConnectionMode
@@ -598,7 +611,7 @@ func (u *UseCase) failConnectedSession(
 		return u.audit.Record(transactionContext, sharedaudit.Event{
 			ID: auditID, OrganizationID: session.OrganizationID,
 			ProjectID: session.ProjectID, ActorID: principal.UserID,
-			Action: "terminal_session.fail", ResourceType: "terminal_session",
+			Action: terminalAction(session.Kind, "fail"), ResourceType: "terminal_session",
 			ResourceID: session.ID, RequestID: requestID, CreatedAt: failed.EndedAt,
 		})
 	})
@@ -640,7 +653,7 @@ func (u *UseCase) CloseConnectedSession(
 		return u.audit.Record(transactionContext, sharedaudit.Event{
 			ID: auditID, OrganizationID: current.OrganizationID,
 			ProjectID: current.ProjectID, ActorID: current.ActorID,
-			Action: "terminal_session.close", ResourceType: "terminal_session",
+			Action: terminalAction(session.Kind, "close"), ResourceType: "terminal_session",
 			ResourceID: current.ID, RequestID: requestID, CreatedAt: closed.EndedAt,
 		})
 	})
@@ -838,8 +851,8 @@ func (u *UseCase) CreateHostSession(
 	if err := principal.Require(security.PermissionTerminalHostOpen); err != nil {
 		return Credential{}, err
 	}
-	target, err := u.targets.ResolveHost(
-		ctx, principal.OrganizationID, strings.TrimSpace(managedHostID),
+	target, err := u.resolveShell(
+		ctx, KindHost, principal.OrganizationID, strings.TrimSpace(managedHostID),
 	)
 	if err != nil {
 		return Credential{}, err
@@ -906,7 +919,7 @@ func (u *UseCase) createSession(
 				return u.audit.Record(transactionContext, sharedaudit.Event{
 					ID: auditID, OrganizationID: principal.OrganizationID,
 					ProjectID: target.ProjectID, ActorID: principal.UserID,
-					Action: "terminal_session.create", ResourceType: "terminal_session",
+					Action: terminalAction(candidate.Kind, "create"), ResourceType: "terminal_session",
 					ResourceID: candidate.ID, RequestID: requestID, CreatedAt: now,
 				})
 			})
@@ -976,7 +989,7 @@ func (u *UseCase) TerminateSession(
 		return u.audit.Record(transactionContext, sharedaudit.Event{
 			ID: auditID, OrganizationID: principal.OrganizationID,
 			ProjectID: session.ProjectID, ActorID: principal.UserID,
-			Action: "terminal_session.terminate", ResourceType: "terminal_session",
+			Action: terminalAction(session.Kind, "terminate"), ResourceType: "terminal_session",
 			ResourceID: session.ID, RequestID: requestID, CreatedAt: now,
 		})
 	})

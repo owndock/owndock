@@ -1,0 +1,14 @@
+[Unit]
+After=owndock-control.service
+[Service]
+WorkingDirectory=/var/lib/owndock-control
+User=od-control
+Group=od-control
+ExecStart=/usr/bin/python3 /opt/owndock-control/cloud_ops.py --once
+NoNewPrivileges=yes
+ProtectSystem=full
+ProtectHome=yes
+MemoryMax=60M
+Type=oneshot
+TimeoutStartSec=65
+OOMScoreAdjust=600

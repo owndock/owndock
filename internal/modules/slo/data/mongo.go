@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/owndock/owndock/internal/platform/mongopage"
 	"strings"
 	"time"
 
@@ -102,8 +103,8 @@ func (r *MongoRepository) Save(ctx context.Context, item biz.Objective, expected
 }
 
 func (r *MongoRepository) List(ctx context.Context, organizationID, projectID string) ([]biz.Objective, error) {
-	cursor, err := r.objectives.Find(ctx, bson.D{{Key: "organization_id", Value: organizationID}, {Key: "project_id", Value: projectID}},
-		options.Find().SetSort(bson.D{{Key: "created_at", Value: 1}, {Key: "_id", Value: 1}}).SetLimit(biz.MaximumSLOsPerProject+1))
+	cursor, err := mongopage.Find(ctx, r.objectives, bson.D{{Key: "organization_id", Value: organizationID}, {Key: "project_id", Value: projectID}},
+		options.Find().SetSort(bson.D{{Key: "created_at", Value: 1}, {Key: "_id", Value: 1}}).SetLimit(biz.MaximumSLOsPerProject+1), "name")
 	if err != nil {
 		return nil, fmt.Errorf("find service level objectives: %w", err)
 	}

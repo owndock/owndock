@@ -13,11 +13,17 @@ import (
 )
 
 type HTTP struct {
-	useCase *biz.UseCase
+	useCase         *biz.UseCase
+	adminConfigured func(string, string) bool
 }
 
 func NewHTTP(useCase *biz.UseCase) *HTTP {
 	return &HTTP{useCase: useCase}
+}
+
+func (s *HTTP) WithAdminTerminalCheck(check func(string, string) bool) *HTTP {
+	s.adminConfigured = check
+	return s
 }
 
 func (s *HTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -146,6 +152,10 @@ func (s *HTTP) collection(
 ) {
 	switch r.Method {
 	case http.MethodGet:
+		r, page, ok := httpx.ReadListPage(w, r, "managed_hosts")
+		if !ok {
+			return
+		}
 		items, err := s.useCase.List(r.Context(), principal)
 		if writeError(w, r, err) {
 			return
@@ -153,8 +163,11 @@ func (s *HTTP) collection(
 		responses := make([]hostResponse, len(items))
 		for index, item := range items {
 			responses[index] = hostResponseFromDomain(item)
+			if principal.Role == security.RoleOwner && s.adminConfigured != nil {
+				responses[index].AdminTerminalConfigured = s.adminConfigured(item.OrganizationID, item.ID)
+			}
 		}
-		httpx.JSON(w, http.StatusOK, map[string]any{"items": responses})
+		httpx.WriteListPage(w, page, responses, func(item hostResponse) string { return item.ID })
 	case http.MethodPost:
 		var request struct {
 			Name                   string             `json:"name"`
@@ -231,6 +244,7 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) bool {
 }
 
 type hostResponse struct {
+	AdminTerminalConfigured   bool               `json:"admin_terminal_configured,omitempty"`
 	ID                        string             `json:"id"`
 	OrganizationID            string             `json:"organization_id"`
 	Name                      string             `json:"name"`

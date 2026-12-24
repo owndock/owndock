@@ -1,0 +1,66 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+cd /var/lib/owndock-pair
+exec 9>mirror.lock
+flock -n 9
+export RESTIC_PASSWORD_FILE=/etc/owndock-pair/mirror.key RESTIC_REPOSITORY=$PWD/mirror GOMAXPROCS=1 GOMEMLIMIT=80MiB
+r(){ /usr/local/bin/od-mirror-restic --no-cache "$@"; }
+mapfile -t names </etc/owndock-pair/mirror.volumes
+(( ${#names[@]} > 0 && ${#names[@]} <= 8 ))
+paths=()
+for name in "${names[@]}"; do
+ [[ $name =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{1,62}$ ]]
+ path=/var/lib/docker/volumes/$name/_data
+ test "$(docker volume inspect -f '{{.Driver}} {{json .Options}} {{.Mountpoint}}' "$name")" = "local null $path"
+ if [[ $(docker volume inspect -f '{{index .Labels "net.owndock.pair.backup"}}' "$name") != approved ]]; then
+   org=$(cat /etc/owndock-pair/mirror.org)
+   [[ $org =~ ^[a-f0-9]{32}$ ]]
+   test "$(docker volume inspect -f '{{index .Labels "net.owndock.organization_id"}} {{index .Labels "net.owndock.resource"}}' "$name")" = "$org v1"
+ fi
+ paths+=("$path")
+done
+offline(){
+ for name in "${names[@]}"; do
+  writers=$(docker ps -q --filter "volume=$name")
+  test -z "$writers" || { echo "active writer: $name" >&2; exit 1; }
+ done
+}
+mode=${1:-online}
+case $mode in
+ online) ;;
+ fenced) offline ;;
+ *) exit 2 ;;
+esac
+test -f mirror/config || r init >/dev/null
+r backup --one-file-system --tag "$mode" --json "${paths[@]}" >mirror.result
+if [[ $mode == fenced ]];then offline; fi
+id=$(python -c 'import json;print(json.loads(open("mirror.result").readlines()[-1])["snapshot_id"])')
+[[ $id =~ ^[0-9a-f]{64}$ ]]
+# Keep recovery points per volume set. Fenced exports never expire.
+if [[ $mode == online ]]; then
+ policy=(12 24 7 4 3)
+ if test -f /etc/owndock-pair/mirror.retention; then
+   read -ra policy </etc/owndock-pair/mirror.retention
+ fi
+ [[ ${#policy[@]} == 5 ]]
+ for value in "${policy[@]}"; do [[ $value =~ ^[1-9][0-9]{0,3}$ ]]; done
+ day=$(date -u +%F)
+ if [[ $(cat mirror.maintained 2>/dev/null || true) != "$day" ]]; then
+   r check >/dev/null
+   r forget --tag online --keep-tag fenced --group-by paths --keep-last "${policy[0]}" --keep-hourly "${policy[1]}" --keep-daily "${policy[2]}" --keep-weekly "${policy[3]}" --keep-monthly "${policy[4]}" --prune >/dev/null
+   r check >/dev/null
+   echo "$day" >mirror.maintained
+ fi
+fi
+test -f "mirror/snapshots/$id"
+# Publish only committed, encrypted immutable objects.
+find mirror -type d -exec chgrp od-peer {} + -exec chmod 750 {} +
+find mirror -type f -exec chgrp od-peer {} + -exec chmod 640 {} +
+printf '%s %s\n' "$id" "$mode" >mirror.next
+(cd mirror && find config data index keys snapshots -type f ! -path "snapshots/$id" -print) >>mirror.next
+echo "snapshots/$id" >>mirror.next
+chgrp od-peer mirror.next
+chmod 640 mirror.next
+mv mirror.next mirror.manifest
+echo "$id $mode"

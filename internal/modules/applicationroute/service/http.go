@@ -112,6 +112,10 @@ func (s *HTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (s *HTTP) collection(w http.ResponseWriter, r *http.Request, principal security.Principal, projectID string) {
 	switch r.Method {
 	case http.MethodGet:
+		r, page, ok := httpx.ReadListPage(w, r, "application_routes")
+		if !ok {
+			return
+		}
 		items, err := s.useCase.List(r.Context(), principal, projectID)
 		if writeError(w, r, err) {
 			return
@@ -120,7 +124,7 @@ func (s *HTTP) collection(w http.ResponseWriter, r *http.Request, principal secu
 		for index := range items {
 			responses[index] = responseFromDomain(items[index])
 		}
-		httpx.JSON(w, http.StatusOK, map[string]any{"items": responses})
+		httpx.WriteListPage(w, page, responses, func(item routeResponse) string { return item.ID })
 	case http.MethodPost:
 		var request routeRequest
 		if !httpx.DecodeRequest(w, r, &request) {

@@ -70,7 +70,7 @@ func (serviceProjects) RegistryServer(context.Context, string, string) (string, 
 	return "registry.example.com", nil
 }
 
-func (serviceProjects) ValidateAutomaticDeployment(context.Context, string, string, string) error {
+func (serviceProjects) ValidateAutomaticDeployment(context.Context, string, string, string, string) error {
 	return nil
 }
 
