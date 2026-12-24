@@ -33,7 +33,7 @@ jobs:
         uses: sigstore/scaffolding/actions/setup@8bd68672d418e5bd1b0ee1f2e2981874c3a30967 # v0.7.33
         with:
           version: v0.7.33
-          k8s-version: v1.35.x
+          k8s-version: v1.34.x
           registry-name: registry.local
           registry-port: "5000"
       - name: Export immutable trusted root and signing config

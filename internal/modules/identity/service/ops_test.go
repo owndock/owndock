@@ -209,3 +209,29 @@ func TestPairUpgradeAndRenewal(t *testing.T) {
 		}
 	}
 }
+
+func TestDurablePublication(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "candidate")
+	if err := publishRequest(filepath.Join(dir, "missing"), file); err == nil {
+		t.Fatal("missing directory")
+	}
+	for i, body := range []string{"first", "second"} {
+		if err := os.WriteFile(file, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		err := publishRequest(dir, file)
+		if i == 0 && err != nil || i == 1 && !os.IsExist(err) {
+			t.Fatal(i, err)
+		}
+		if i == 0 {
+			if _, err := os.Stat(file); !os.IsNotExist(err) {
+				t.Fatal("temporary link remains")
+			}
+		}
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "request.json"))
+	if err != nil || string(b) != "first" {
+		t.Fatal("overwrote pending task")
+	}
+}

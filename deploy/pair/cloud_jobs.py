@@ -6,14 +6,24 @@ from pathlib import Path
 history = Path('cloud-jobs.json')
 program = '/usr/local/bin/od-control-backup'
 
+def sync_directory(path):
+    fd = os.open(str(path), os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
 def save(jobs):
     tmp = history.with_suffix('.tmp')
     tmp.write_text(json.dumps({'jobs': jobs}))
     os.chown(str(tmp), -1, grp.getgrnam('od-control').gr_gid)
     tmp.chmod(0o640)
+    with tmp.open('rb') as stream:
+        os.fsync(stream.fileno())
     tmp.replace(history)
+    sync_directory(history.parent)
 
-def execute(jobs, request):
+def execute(jobs, request, claimed=None):
     action = request['action']
     snapshot = request.get('snapshot', '')
     job = dict(action=action, snapshot=snapshot, started=int(time.time()), state='running',
@@ -23,8 +33,19 @@ def execute(jobs, request):
     start=time.monotonic()
     if action in ('db_restore','db_replay','restore'):
         job['node']='control'
+    if claimed is not None:
+        job['request_id'] = request['id']
     jobs.insert(0, job)
-    save(jobs)
+    try:
+        save(jobs)
+    except Exception:
+        jobs.pop(0)
+        raise
+    # The roll script requires the claim to be gone before starting.
+    # A crash from here onward is ambiguous. Never replay a started job.
+    if claimed is not None:
+        claimed.unlink()
+        sync_directory(claimed.parent)
     try:
         engine=None
         if action in ('db_restore','db_replay','db_start','db_stop','db_delete','db_renew'):
@@ -102,26 +123,62 @@ def poll(jobs, org):
             return
         try:
             os.rename('ops/request.json', str(claimed))
+            sync_directory(claimed.parent)
+            sync_directory(Path('ops'))
         except FileNotFoundError:
             return
-    try:
-        info = claimed.lstat()
-        if not stat.S_ISREG(info.st_mode) or info.st_size > 4096 or info.st_nlink != 1:
-            return
-        req = json.loads(claimed.read_text())
-        if req.get('organization_id') != org or req.get('action') not in ('api_upgrade','backup','restore','db_backup','db_restore','db_plan','db_replay','db_stop','db_start','db_delete','db_renew'):
-            return
-        if not re.fullmatch('[0-9a-f]{32}',req.get('actor','')):
-            return
-        if req['action'] in ('db_backup','db_restore') and req.get('name') not in native_db.sources():
-            return
-        if req['action'] in ('backup','db_backup') and req.get('snapshot'):
-            return
-        if req['action'] in ('api_upgrade','restore','db_restore') and not re.fullmatch('[0-9a-f]{64}',req.get('snapshot','')):
-            return
-    finally:
+    info = claimed.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_size > 4096:
         claimed.unlink()
-    execute(jobs, req)
+        return
+    if info.st_nlink != 1:
+        # API publishes by hard link, then removes the temporary name.
+        # Return the claim to the next poll while publication completes.
+        if time.time() - info.st_ctime > 60:
+            claimed.unlink()
+        return
+    try:
+        req = json.loads(claimed.read_text())
+    except (ValueError, UnicodeError):
+        claimed.unlink()
+        return
+    if not valid_request(req, org):
+        claimed.unlink()
+        return
+    if any(job.get('request_id') == req['id'] for job in jobs):
+        claimed.unlink()
+        return
+    execute(jobs, req, claimed=claimed)
+
+def valid_request(req, org):
+    if not isinstance(req, dict):
+        return False
+    if not all(isinstance(req.get(k, ''), str) for k in ('id','actor','action','snapshot','name')):
+        return False
+    if not re.fullmatch('[0-9a-f]{32}', req.get('id','')):
+        return False
+    if req.get('action','').startswith('db_') and not req.get('name'):
+        return False
+    if req.get('organization_id') != org or req.get('action') not in ('api_upgrade','backup','restore','db_backup','db_restore','db_plan','db_replay','db_stop','db_start','db_delete','db_renew'):
+        return False
+    if not re.fullmatch('[0-9a-f]{32}',req.get('actor','')):
+        return False
+    if req['action'] in ('db_backup','db_restore') and req.get('name') not in native_db.sources():
+        return False
+    if req['action'] in ('backup','db_backup') and req.get('snapshot'):
+        return False
+    if req['action'] in ('api_upgrade','restore','db_restore') and not re.fullmatch('[0-9a-f]{64}',req.get('snapshot','')):
+        return False
+    return True
+
+def recover_interrupted(jobs):
+    changed = False
+    for job in jobs:
+        if job['state'] == 'running':
+            job['state'] = 'interrupted'
+            changed = True
+    if changed:
+        save(jobs)
 
 if __name__ == '__main__':
     import sys, fcntl
@@ -130,9 +187,7 @@ if __name__ == '__main__':
     fcntl.flock(lock, fcntl.LOCK_EX)
     org = json.loads(Path('state').read_text())['org']
     jobs = json.loads(history.read_text())['jobs'] if history.exists() else []
-    for job in jobs:
-        if job['state']=='running':
-            job['state']='interrupted'
+    recover_interrupted(jobs)
     try:
         databases=native_db.sources()
     except (OSError,ValueError,KeyError,TypeError):

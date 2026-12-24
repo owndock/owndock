@@ -24,7 +24,7 @@ class CloudTests(unittest.TestCase):
                 os.chdir(tmp)
                 Path('ops').mkdir()
                 for org,action in [('other','backup'),('org','exec'),('org','backup')]:
-                    Path('ops/request.json').write_text(json.dumps(dict(organization_id=org,actor='a'*32,action=action)))
+                    Path('ops/request.json').write_text(json.dumps(dict(id='f'*32,organization_id=org,actor='a'*32,action=action)))
                     cloud_jobs.poll([], 'org')
                 execute.assert_called_once()
                 self.assertEqual(execute.call_args[0][1]['action'],'backup')
@@ -45,3 +45,47 @@ class FreshnessTests(unittest.TestCase):
             self.assertTrue(cloud_ops.fresh_sample(103,30))
             self.assertFalse(cloud_ops.fresh_sample(105,30))
             self.assertFalse(cloud_ops.fresh_sample(73,30))
+
+class ClaimRecovery(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(tmp.name)
+        Path('ops').mkdir()
+        self.claim = Path('cloud-claim')
+        self.pending = Path('ops/request.json')
+        self.payload = json.dumps(dict(id='a'*32, actor='b'*32, organization_id='org', action='backup'))
+        self.pending.write_text(self.payload)
+
+    def test_failed_save_preserves_claim(self):
+        jobs = []
+        with patch.object(cloud_jobs, 'save', side_effect=OSError):
+            with self.assertRaises(OSError):
+                cloud_jobs.poll(jobs, 'org')
+        self.assertEqual(jobs, [])
+        self.assertEqual(self.claim.read_text(), self.payload)
+
+    def test_restart_never_repeats_side_effect(self):
+        jobs = []
+        with patch.object(cloud_jobs, 'save'), patch.object(Path, 'unlink', side_effect=OSError):
+            with self.assertRaises(OSError):
+                cloud_jobs.poll(jobs, 'org')
+        self.assertTrue(self.claim.exists())
+        with patch.object(cloud_jobs, 'save'), patch.object(cloud_jobs, 'execute') as execute:
+            cloud_jobs.recover_interrupted(jobs)
+            cloud_jobs.poll(jobs, 'org')
+            self.pending.write_text(self.payload)
+            cloud_jobs.poll(jobs, 'org')
+            execute.assert_not_called()
+        self.assertEqual(jobs[0]['state'], 'interrupted')
+        self.assertFalse(self.claim.exists())
+
+    def test_publication_in_progress(self):
+        os.link(self.pending, 'tmp-request')
+        with patch.object(cloud_jobs,'execute') as execute:
+            cloud_jobs.poll([], 'org')
+            execute.assert_not_called()
+            Path('tmp-request').unlink()
+            cloud_jobs.poll([], 'org')
+            execute.assert_called_once()

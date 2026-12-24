@@ -510,11 +510,14 @@ func (s *HTTP) opsCenter(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err = json.NewEncoder(f).Encode(map[string]any{"retention_days": req.RetentionDays, "target": req.Target, "plan": req.Plan, "id": hex.EncodeToString(token[:]), "organization_id": p.OrganizationID, "action": req.Action, "name": req.Name, "snapshot": req.Snapshot, "actor": p.UserID})
+	if err == nil {
+		err = f.Sync()
+	}
 	if f.Close() != nil || err != nil {
 		unavailable()
 		return
 	}
-	if err = os.Link(f.Name(), filepath.Join(dir, "request.json")); os.IsExist(err) {
+	if err = publishRequest(dir, f.Name()); os.IsExist(err) {
 		busy()
 		return
 	} else if err != nil {
@@ -522,4 +525,20 @@ func (s *HTTP) opsCenter(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	accepted()
+}
+
+// Keep no-overwrite semantics and persist the directory entry before acknowledging.
+func publishRequest(dir, path string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	if err = os.Link(path, filepath.Join(dir, "request.json")); err != nil {
+		return err
+	}
+	if err = os.Remove(path); err != nil {
+		return err
+	}
+	return d.Sync()
 }
