@@ -1127,6 +1127,13 @@ paths:
                             rule: { $ref: "#/components/schemas/PairRule" }
                   settings: { $ref: "#/components/schemas/OpsSettings" }
                   applied_version: { type: integer }
+                  upgrade:
+                    type: object
+                    required: [state, digest, updated]
+                    properties:
+                      state: { type: string }
+                      digest: { type: string }
+                      updated: { type: integer, format: int64 }
                   releases:
                     type: array
                     maxItems: 20
@@ -1254,6 +1261,7 @@ paths:
                   recovery:
                     type: object
                     properties:
+                      renewable: { type: boolean }
                       retention_days: { type: array, items: { type: integer } }
                       errors: { type: object, additionalProperties: { type: integer } }
                       windows: { type: array, items: { $ref: "#/components/schemas/RecoveryItem" } }
@@ -1311,7 +1319,7 @@ paths:
               additionalProperties: false
               required: [action]
               properties:
-                action: { type: string, enum: [backup, restore, db_backup, db_restore, db_plan, db_replay, db_stop, db_start, db_delete, placement, traffic, migrate, cancel, configure, pair] }
+                action: { type: string, enum: [backup, restore, db_backup, db_restore, db_plan, db_replay, api_upgrade, db_renew, db_stop, db_start, db_delete, placement, traffic, migrate, cancel, configure, pair] }
                 target: { type: integer, format: int64 }
                 retention_days: { type: integer, enum: [1, 7, 14, 30] }
                 plan: { $ref: "#/components/schemas/DatabasePlan" }

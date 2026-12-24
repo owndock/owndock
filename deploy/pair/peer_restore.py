@@ -67,7 +67,7 @@ def main():
     signal.alarm(900)
     try:
         value=receive(getattr(sys.stdin,'buffer',sys.stdin))
-        print(json.dumps(dict(records=value) if isinstance(value,int) else dict(state=value)))
+        print(json.dumps(value if isinstance(value,dict) else dict(records=value) if isinstance(value,int) else dict(state=value)))
     except (RuntimeError,subprocess.CalledProcessError,KeyError,TypeError,IOError):
         print(json.dumps(dict(error='failed')))
     except ValueError as e:

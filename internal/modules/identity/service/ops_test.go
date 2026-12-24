@@ -159,3 +159,40 @@ func TestRecoveryRetentionAdmission(t *testing.T) {
 		})
 	}
 }
+
+func TestPairUpgradeAndRenewal(t *testing.T) {
+	d := t.TempDir()
+	t.Setenv("OWNDOCK_OPS_DIR", d)
+	t.Setenv("OWNDOCK_OPS_ORG", "demo")
+	now := time.Now().Unix()
+	id := strings.Repeat("b", 32)
+	digest := strings.Repeat("c", 64)
+	status := opsStatus{Updated: now, Upgrade: &upgradeStatus{State: "ready", Digest: digest}, Recovery: &recoveryCatalog{Renewable: true, RetentionDays: []int{7}, Instances: []recoveryItem{{ID: id, Source: "shop", State: "running", Expires: now + 600}}}}
+	raw, _ := json.Marshal(status)
+	if err := os.WriteFile(filepath.Join(d, "status.json"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		body string
+		want int
+	}{
+		{fmt.Sprintf(`{"action":"api_upgrade","snapshot":"%s"}`, strings.Repeat("a", 64)), 422},
+		{fmt.Sprintf(`{"action":"db_renew","snapshot":"%s","name":"shop","retention_days":7,"target":1}`, id), 422},
+		{fmt.Sprintf(`{"action":"db_renew","snapshot":"%s","name":"shop","retention_days":7,"target":%d}`, id, now+600), 202},
+		{fmt.Sprintf(`{"action":"api_upgrade","snapshot":"%s"}`, digest), 202},
+	} {
+		r := httptest.NewRequest("POST", "/api/v1/ops-center", strings.NewReader(tc.body))
+		r.Header.Set("Content-Type", "application/json")
+		r = r.WithContext(security.WithPrincipal(r.Context(), security.Principal{UserID: "tester", SessionID: "sid", OrganizationID: "demo", Role: security.RoleOwner}))
+		w := httptest.NewRecorder()
+		(&HTTP{}).opsCenter(w, r)
+		if w.Code != tc.want {
+			t.Fatalf("%s got %d", tc.body, w.Code)
+		}
+		if w.Code == 202 {
+			if err := os.Remove(filepath.Join(d, "request.json")); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}

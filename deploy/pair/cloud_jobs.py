@@ -27,7 +27,7 @@ def execute(jobs, request):
     save(jobs)
     try:
         engine=None
-        if action in ('db_restore','db_replay','db_start','db_stop','db_delete'):
+        if action in ('db_restore','db_replay','db_start','db_stop','db_delete','db_renew'):
             if action=='db_restore':engine=native_db.sources()[job['source']]['engine']
             else:
                 import recovery
@@ -45,7 +45,11 @@ def execute(jobs, request):
             save(jobs)
         remote=job.get('node')=='peer' and action in ('db_restore','db_replay','db_start')
         with guard.admit('remote_restore' if remote else action,engine):
-            if action in ('db_replay','db_stop','db_start','db_delete'):
+            if action=='api_upgrade':
+                import online
+                online.run(snapshot)
+                args=None
+            elif action in ('db_replay','db_stop','db_start','db_delete','db_renew'):
                 import recovery
                 job['snapshot']=recovery.perform(request)
                 args=None
@@ -105,7 +109,7 @@ def poll(jobs, org):
         if not stat.S_ISREG(info.st_mode) or info.st_size > 4096 or info.st_nlink != 1:
             return
         req = json.loads(claimed.read_text())
-        if req.get('organization_id') != org or req.get('action') not in ('backup','restore','db_backup','db_restore','db_plan','db_replay','db_stop','db_start','db_delete'):
+        if req.get('organization_id') != org or req.get('action') not in ('api_upgrade','backup','restore','db_backup','db_restore','db_plan','db_replay','db_stop','db_start','db_delete','db_renew'):
             return
         if not re.fullmatch('[0-9a-f]{32}',req.get('actor','')):
             return
@@ -113,7 +117,7 @@ def poll(jobs, org):
             return
         if req['action'] in ('backup','db_backup') and req.get('snapshot'):
             return
-        if req['action'] in ('restore','db_restore') and not re.fullmatch('[0-9a-f]{64}',req.get('snapshot','')):
+        if req['action'] in ('api_upgrade','restore','db_restore') and not re.fullmatch('[0-9a-f]{64}',req.get('snapshot','')):
             return
     finally:
         claimed.unlink()
@@ -155,4 +159,11 @@ if __name__ == '__main__':
             if db_plan.due(name,cfg,jobs,int(time.time())):
                 execute(jobs,dict(action='db_backup',actor='timer',name=name))
                 break
+        else:
+            # Manual work and scheduled backups always take priority.
+            if Path('weekly-drills').is_file() and time.gmtime().tm_hour==20:
+                import resilience
+                task=resilience.due(jobs,databases,int(time.time()))
+                if task:
+                    execute(jobs,dict(task,organization_id=org))
     save(jobs)

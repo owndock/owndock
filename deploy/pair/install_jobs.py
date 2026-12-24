@@ -16,7 +16,10 @@ def setup(src,dst):
     else:
         install(dst,'/usr/local/bin/od-control-store',(BASE/'control-store').read_bytes(),'755')
     install(src,'/usr/local/bin/od-control-backup',(BASE/'control-backup').read_bytes(),'700')
-    for name in ('guard.py','dispatch.py','drills.py','segments.py','recovery.py','pitr.py','independent-dr.py','db_plan.py','native_db.py','recover-native.py','cloud_jobs.py','cloud_ops.py','legacy_restore.py','import_history.py'):
+    for name in ('roll-api.sh','api-probe.py','monitored-switch.sh','prepare-api-bridge.sh'):
+        install(src,'/opt/owndock-control/'+name,(BASE/name).read_bytes(),'700')
+    install(src,'/etc/systemd/system/od-api-bridge.service',(BASE/'od-api-bridge.service').read_bytes(),'644')
+    for name in ('guard.py','dispatch.py','drills.py','segments.py','recovery.py','pitr.py','independent-dr.py','db_plan.py','native_db.py','recover-native.py','online.py','resilience.py','cloud_jobs.py','cloud_ops.py','legacy_restore.py','import_history.py'):
         install(src,'/opt/owndock-control/'+name,(BASE/name).read_bytes(),'644')
     for name in ('od-cloud-ops.service','od-cloud-ops.timer','od-recovery.service','od-recovery.timer','od-cloud-jobs.service','od-cloud-jobs.timer'):
         install(src,'/etc/systemd/system/'+name,(BASE/name).read_bytes(),'644')

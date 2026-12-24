@@ -45,6 +45,7 @@ def remote(engine,db,image,path):
 def instance(op,key,root=None,target=None,expires=None):
     import tempfile,tarfile,shutil,os,re,datetime
     header=dict(op=op,id=key)
+    if op=='renew':header.update(previous=target,expires=expires)
     with tempfile.TemporaryFile(dir='.') as wire:
         if op=='create':
             info=json.loads((root/'window.json').read_text())
@@ -92,5 +93,7 @@ def instance(op,key,root=None,target=None,expires=None):
         result=json.loads(native_db.run(['ssh','-C','-o','ServerAliveInterval=15','-o','ServerAliveCountMax=4']+native_db.PEER[1:]+['recovery'],stdin=wire,timeout=20 if op=='inspect' else 2000))
     if result.get('error') in ('low_memory','low_disk','busy','image'):raise guard.Denied(result['error'])
     state=result.get('state')
+    if op=='deadline' and state in ('running','exited') and type(result.get('expires'))==int:
+        return state,result['expires']
     if state not in ('running','exited','missing'):raise ValueError('remote '+str(result.get('error')))
     return state

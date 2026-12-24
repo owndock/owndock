@@ -7,7 +7,7 @@ def setup(host,binary):
     from pathlib import Path
     install(host,'/opt/owndock-control/event-reader',Path(binary).read_bytes(),'700')
     remote(host,'cd /var/lib/owndock-control && install -d -m700 cloud-events && touch cloud-events/enable-approval-notifications')
-    for path in (BASE/'cloud_ops.py',BASE/'cloud_events.py',BASE.parent/'ops-worker.py',BASE.parent/'audit_archive.py'):
+    for path in (BASE/'cloud_ops.py',BASE/'resilience.py',BASE/'cloud_events.py',BASE.parent/'ops-worker.py',BASE.parent/'audit_archive.py'):
         install(host,'/opt/owndock-control/'+path.name,path.read_bytes(),'644')
     for name,mode,timer in [('audit','archive','OnCalendar=*-*-* 03:55:00\nPersistent=true'),('approvals','deliver','OnBootSec=30\nOnUnitInactiveSec=30\nAccuracySec=5')]:
         service=(BASE/'od-cloud-jobs.service').read_text().replace('cloud_jobs.py','cloud_events.py '+mode)

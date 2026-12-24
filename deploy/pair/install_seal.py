@@ -17,7 +17,7 @@ PathChanged=/var/lib/owndock-seals/inbox
 WantedBy=multi-user.target
 ''','644')
     remote(dst,'systemctl daemon-reload && systemctl enable --now od-seal-inbox.path')
-    for path in (BASE.parent/'audit_seal.py',BASE/'cloud_events.py'):
+    for path in (BASE.parent/'audit_seal.py',BASE/'resilience.py',BASE/'cloud_events.py'):
         install(src,'/opt/owndock-control/'+path.name,path.read_bytes(),'644')
     remote(src,'cd /var/lib/owndock-control && touch cloud-events/enable-audit-seal && systemctl start --no-block od-cloud-audit')
 if __name__=='__main__':setup(*sys.argv[1:])

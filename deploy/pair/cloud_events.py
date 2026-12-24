@@ -55,6 +55,8 @@ def approvals(org,preview):
     worker.sql('create table if not exists probes(name text primary key,failures integer)')
     status=json.loads(Path('ops/status.json').read_text())
     with worker.conn:
+        import resilience
+        resilience.remind(worker,status,int(time.time()))
         capacity_events(worker,status)
         for key in ('API','Web','Prometheus','Loki','Registry','Build Worker','Cloud hosts','Private routes','Offsite backup','Volume sync','Cloud audit'):
             if key in status['probes']:

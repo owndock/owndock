@@ -29,6 +29,7 @@ type recoveryItem struct {
 	State   string `json:"state"`
 }
 type recoveryCatalog struct {
+	Renewable     bool             `json:"renewable,omitempty"`
 	RetentionDays []int            `json:"retention_days,omitempty"`
 	Windows       []recoveryItem   `json:"windows"`
 	Instances     []recoveryItem   `json:"instances"`
@@ -97,7 +98,13 @@ type releaseEntry struct {
 	Worker  string `json:"worker,omitempty"`
 	Gateway string `json:"gateway,omitempty"`
 }
+type upgradeStatus struct {
+	State   string `json:"state"`
+	Digest  string `json:"digest"`
+	Updated int64  `json:"updated"`
+}
 type opsStatus struct {
+	Upgrade            *upgradeStatus            `json:"upgrade,omitempty"`
 	Drills             []opsJob                  `json:"drills,omitempty"`
 	Recovery           *recoveryCatalog          `json:"recovery,omitempty"`
 	Pairs              *pairCatalog              `json:"pairs,omitempty"`
@@ -242,7 +249,7 @@ func (s *HTTP) opsCenter(w http.ResponseWriter, r *http.Request) {
 	if !httpx.DecodeRequest(w, r, &req) {
 		return
 	}
-	if req.RetentionDays != 0 && (req.Action != "db_replay" || status.Recovery == nil || !slices.Contains(status.Recovery.RetentionDays, req.RetentionDays) || !slices.Contains([]int{1, 7, 14, 30}, req.RetentionDays)) {
+	if req.RetentionDays != 0 && ((req.Action != "db_replay" && req.Action != "db_renew") || status.Recovery == nil || !slices.Contains(status.Recovery.RetentionDays, req.RetentionDays) || !slices.Contains([]int{1, 7, 14, 30}, req.RetentionDays)) {
 		httpx.ErrorRequest(w, r, 422, "invalid_request")
 		return
 	}
@@ -269,7 +276,13 @@ func (s *HTTP) opsCenter(w http.ResponseWriter, r *http.Request) {
 		}
 		event.Before = &status.Settings.Version
 		event.Target = "settings"
-	case "db_replay", "db_start", "db_stop", "db_delete":
+	case "api_upgrade":
+		if status.Upgrade == nil || status.Upgrade.State != "ready" || !snapshotID.MatchString(req.Snapshot) || req.Snapshot != status.Upgrade.Digest {
+			httpx.ErrorRequest(w, r, 422, "invalid_request")
+			return
+		}
+		event.Target = req.Snapshot
+	case "db_renew", "db_replay", "db_start", "db_stop", "db_delete":
 		event.Target = req.Name + "@" + req.Snapshot
 	case "db_plan":
 		event.Target = req.Name
@@ -423,15 +436,15 @@ func (s *HTTP) opsCenter(w http.ResponseWriter, r *http.Request) {
 		accepted()
 		return
 	}
-	recovering := req.Action == "db_replay" || req.Action == "db_stop" || req.Action == "db_start" || req.Action == "db_delete"
+	recovering := req.Action == "db_renew" || req.Action == "db_replay" || req.Action == "db_stop" || req.Action == "db_start" || req.Action == "db_delete"
 	native := recovering || req.Action == "db_plan" || req.Action == "db_backup" || req.Action == "db_restore"
 	_, registered := status.Databases[req.Name]
 	if native && (!registered && !recovering && req.Plan == nil || !regexp.MustCompile("^[a-z][a-z0-9-]{0,47}$").MatchString(req.Name)) || !native && req.Name != "" || req.Count != nil || req.Percent != nil {
 		httpx.ErrorRequest(w, r, 422, "invalid_request")
 		return
 	}
-	valid := (req.Action == "backup" || req.Action == "db_backup") && req.Snapshot == ""
-	if req.Target != 0 && req.Action != "db_replay" {
+	valid := req.Action == "api_upgrade" || (req.Action == "backup" || req.Action == "db_backup") && req.Snapshot == ""
+	if req.Target != 0 && req.Action != "db_replay" && req.Action != "db_renew" {
 		httpx.ErrorRequest(w, r, 422, "invalid_request")
 		return
 	}
@@ -447,6 +460,8 @@ func (s *HTTP) opsCenter(w http.ResponseWriter, r *http.Request) {
 			switch req.Action {
 			case "db_replay":
 				valid = req.Target >= row.Start && req.Target <= row.End && len(status.Recovery.Instances) < 3
+			case "db_renew":
+				valid = status.Recovery.Renewable && req.RetentionDays > 0 && row.Expires == req.Target && (row.State == "running" || row.State == "exited")
 			case "db_start":
 				valid = row.State == "exited"
 			case "db_stop":

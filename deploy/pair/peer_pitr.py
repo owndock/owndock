@@ -19,6 +19,11 @@ def unpack(stream,folder,engine):
             with open(path,'wb') as dst:shutil.copyfileobj(archive.extractfile(item),dst,131072)
     return names
 
+RENEWALS='/var/lib/owndock-renewals'
+def receipt(cid):
+    if not re.match(r'^[a-f0-9]{64}\Z',cid):raise ValueError('cid')
+    return os.path.join(RENEWALS,cid)
+
 def query(docker,key):
     name='od-recovery-'+key
     ids=docker('ps','-aq','--no-trunc','--filter','name=^/'+name+'$').decode().splitlines()
@@ -28,7 +33,11 @@ def query(docker,key):
     if (obj['Name']!='/'+name or obj['HostConfig']['NetworkMode']!='none' or
         labels.get(LABEL)!=key or labels.get(OWNER) not in ('mysql','postgres','mongo')):
         raise ValueError('identity')
-    return obj['Id'],labels[OWNER],int(labels[TTL]),obj['State']['Status']
+    expiry=int(labels[TTL])
+    path=receipt(obj['Id'])
+    if os.path.exists(path):
+        with open(path) as f:expiry=max(expiry,int(f.read()))
+    return obj['Id'],labels[OWNER],expiry,obj['State']['Status']
 
 def pg_start(docker,cid):
     docker('exec','-u','postgres',cid,'pg_ctl','-D','/var/lib/postgresql/data','-l','/tmp/pg.log','-w','start')
@@ -80,9 +89,24 @@ def operate(meta,src,docker,check):
             return create(meta,src,docker,check)
         if not row:return 'missing'
         cid,engine,expires,state=row
+        if action=='deadline':return dict(state=state,expires=expires)
         if action=='inspect':return state
+        if action=='renew':
+            old,new=meta['previous'],meta['expires']
+            if (type(old)!=int or type(new)!=int or state not in ('running','exited') or
+                expires<=time.time() or expires not in (old,new) or new-old not in (86400,604800,1209600,2592000)):
+                raise ValueError('deadline')
+            path=receipt(cid)
+            if not os.path.isdir(RENEWALS):os.mkdir(RENEWALS,0o700)
+            with open(path+'.tmp','w') as f:
+                f.write(str(new))
+                f.flush()
+                os.fsync(f.fileno())
+            os.rename(path+'.tmp',path)
+            return state
         if action=='delete' or (action=='expire' and expires<=time.time()):
             docker('rm','-fv',cid)
+            if len(cid)==64 and os.path.exists(receipt(cid)):os.unlink(receipt(cid))
             return 'missing'
         if action=='stop' and state=='running':
             if engine=='postgres':docker('exec','-u','postgres',cid,'pg_ctl','-D','/var/lib/postgresql/data','-m','fast','-w','stop')

@@ -25,8 +25,8 @@ def save(data):
     for public,private in zip(windows,data['windows']):
         if private.get('parts'):
             public['state']='synced' if private.get('sent')==private['parts'] and private.get('published')==private.get('pin') and private.get('pin') else 'pending'
-    write(Path('recovery-status.json'),dict(retention_days=[1,7,14,30],windows=windows,errors=data['errors'],
-        instances=[{k:v for k,v in row.items() if k!='cid'} for row in data['instances']]),True)
+    write(Path('recovery-status.json'),dict(renewable=True,retention_days=[1,7,14,30],windows=windows,errors=data['errors'],
+        instances=[{k:v for k,v in row.items() if k not in ('cid','renew_pending')} for row in data['instances']]),True)
 
 def source(name,cfg):
     obj=json.loads(db.docker('inspect','--type','container',cfg['container']))[0]
@@ -90,6 +90,16 @@ def rotate(data,name,cfg,now):
 
 def inspect(row):
     if row.get('node')=='peer':
+        if row.get('renew_pending'):
+            result=dispatch.instance('deadline',row['id'])
+            if isinstance(result,tuple):
+                state,expiry=result
+                if expiry not in (row['expires'],row['renew_pending']):raise ValueError('deadline mismatch')
+                row['expires']=expiry
+                del row['renew_pending']
+                return state
+            if result=='missing':return result
+            raise ValueError('unconfirmed')
         return dispatch.instance('inspect',row['id'])
     obj=json.loads(db.docker('inspect','--type','container',row['cid']))[0]
     if (obj['Id']!=row['cid'] or obj['HostConfig']['NetworkMode']!='none' or
@@ -147,6 +157,22 @@ def manage(data,req):
         else:restore(root)
         return key
     row=next(x for x in data['instances'] if x['id']==ident and x['source']==name)
+    if req['action']=='db_renew':
+        days=req.get('retention_days')
+        if (type(days)!=int or days not in (1,7,14,30) or row['expires']<=now
+            or row['expires']!=req.get('target') or row['state'] not in ('running','exited')):
+            raise ValueError('invalid renewal')
+        deadline=row['expires']+days*TTL
+        if row.get('node')=='peer':
+            row['renew_pending']=deadline
+            row['state']='unknown'
+            save(data)
+            row['state']=dispatch.instance('renew',ident,target=row['expires'],expires=deadline)
+            del row['renew_pending']
+            if row['state'] not in ('running','exited'):raise ValueError('renewal failed')
+        elif inspect(row) not in ('running','exited'):raise ValueError('not ready')
+        row['expires']=deadline
+        return ident
     if row.get('node')=='peer':
         op={'db_stop':'stop','db_start':'start','db_delete':'delete'}[req['action']]
         if op=='start' and row['expires']<=now:raise ValueError('expired')

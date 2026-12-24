@@ -54,6 +54,7 @@ def update():
     if Path('builder-history.json').exists():
         status['delivered']+=read(Path('builder-history.json')).get('delivered',0)
     cloud=read(Path('cloud-jobs.json')).get('jobs',[])
+    if Path('upgrade-state.json').exists():status['upgrade']=read(Path('upgrade-state.json'))
     status['recovery']=read(Path('recovery-status.json'))
     status['databases']=read(Path('database-catalog.json'))
     for job in cloud:

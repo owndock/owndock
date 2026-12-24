@@ -21,7 +21,7 @@ def available():
 
 @contextlib.contextmanager
 def admit(action,engine=None):
-    if action in ('db_delete','db_stop','db_plan'):
+    if action in ('api_upgrade','db_delete','db_stop','db_plan','db_renew'):
         yield
         return
     budget=BUDGET[action]
