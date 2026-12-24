@@ -23,6 +23,7 @@ RestartSec=5
 NoNewPrivileges=yes
 ProtectSystem=full
 ProtectHome=yes
+Environment=GOMEMLIMIT=40MiB GOMAXPROCS=2
 MemoryLimit=96M
 UMask=0077
 [Install]

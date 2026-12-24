@@ -11,6 +11,7 @@ NoNewPrivileges=yes
 ProtectHome=yes
 ProtectSystem=full
 PrivateTmp=yes
+Environment=GOMEMLIMIT=40MiB GOMAXPROCS=2
 MemoryLimit=96M
 UMask=0077
 

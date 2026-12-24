@@ -54,6 +54,7 @@ Requires=docker.service
 ExecStart=/usr/local/bin/od-route route /etc/owndock-pair/{port}.json
 Restart=always
 RestartSec=5
+Environment=GOMEMLIMIT=40MiB GOMAXPROCS=2
 MemoryLimit=80M
 NoNewPrivileges=yes
 ProtectSystem=full

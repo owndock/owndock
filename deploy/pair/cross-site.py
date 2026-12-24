@@ -19,7 +19,7 @@ def run(lab,login,primary,secondary):
         cmd(secondary,'bash site-db.sh '+node+' '+archive)
     def api(phase):
         print(primary,phase,flush=True)
-        cmd(primary,'test $(awk \'/MemAvailable/{print $2}\' /proc/meminfo) -gt 520000;docker run --network none --pull=never --memory=108m --memory-swap=108m --cpus=0.35 --oom-score-adj=900 --name '+node+' --label net.owndock.drill=isolated -e GOMEMLIMIT=42MiB -e GOMAXPROCS=1 -d --entrypoint sleep mongo:7.0.43-jammy infinity >/dev/null')
+        cmd(primary,'test $(awk \'/MemAvailable/{print $2}\' /proc/meminfo) -gt 520000;docker run --network none --pull=never --memory=108m --memory-swap=108m --cpus=0.35 --oom-score-adj=900 --name '+node+' --label net.owndock.drill=isolated --label net.owndock.disposable=true -e GOMEMLIMIT=42MiB -e GOMAXPROCS=1 -d --entrypoint sleep mongo:7.0.43-jammy infinity >/dev/null')
         cmd(primary,'bash site-api.sh '+phase+' '+node)
         destroy(primary)
 

@@ -7,17 +7,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-
+	"io"
 	"log"
 	"net"
 	"net/http"
-	"net/http/httputil"
-	"net/url"
 	"os"
 	"os/exec"
 	"regexp"
 	"strings"
-	"sync/atomic"
 	"time"
 )
 
@@ -65,10 +62,22 @@ func (p *policy) step(local, peer bool) bool {
 	}
 	return p.want
 }
+
+// Bound transient Docker CLI memory independently of concurrent network probes.
+var dockerSlots = make(chan struct{}, 2)
+
 func docker(args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
-	b, e := exec.CommandContext(ctx, "docker", args...).Output()
+	select {
+	case dockerSlots <- struct{}{}:
+		defer func() { <-dockerSlots }()
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+	cmd := exec.CommandContext(ctx, "docker", args...)
+	cmd.Env = append(os.Environ(), "GOMAXPROCS=1", "GOMEMLIMIT=24MiB")
+	b, e := cmd.Output()
 	return strings.TrimSpace(string(b)), e
 }
 
@@ -128,7 +137,7 @@ func (c config) primary() string {
 	return ""
 }
 
-var client = &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+var client = &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{DisableKeepAlives: true, DialContext: (&net.Dialer{Timeout: 3 * time.Second}).DialContext}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
 func (c config) healthy(a string) bool {
 	if a == "" {
@@ -139,6 +148,7 @@ func (c config) healthy(a string) bool {
 		return false
 	}
 	defer r.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, 4096))
 	return r.StatusCode >= 200 && r.StatusCode < 300
 }
 func (c config) address(v info) string {
@@ -187,8 +197,7 @@ func (c config) spareNamed(want bool, name string) (string, error) {
 	return c.address(v), nil
 }
 
-var current atomic.Pointer[state]
-var round atomic.Uint64
+var legacy liveRoute
 
 func (s state) destinations(primary bool) []string {
 	if primary {
@@ -197,7 +206,7 @@ func (s state) destinations(primary bool) []string {
 		}
 		return nil
 	}
-	var out []string
+	out := make([]string, 0, 3)
 	for _, a := range []string{s.Local, s.Peer, s.Spare} {
 		if a != "" {
 			out = append(out, a)
@@ -206,23 +215,13 @@ func (s state) destinations(primary bool) []string {
 	return out
 }
 func handler(primary bool) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		s := current.Load()
-		if s == nil || time.Now().Unix()-s.Updated > 25 || len(s.destinations(primary)) == 0 {
-			http.Error(w, "no healthy replica", 503)
-			return
-		}
-		list := s.destinations(primary)
-		target := list[0]
-		if len(list) > 1 {
-			target = list[(round.Add(1)-1)%uint64(len(list))]
-		}
-		proxy := httputil.NewSingleHostReverseProxy(&url.URL{Scheme: "http", Host: target})
-		proxy.Transport = client.Transport
-		proxy.ServeHTTP(w, r)
-	}
+	return legacy.proxyHandler(primary, 25, false)
 }
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "bridge" {
+		runBridge()
+		return
+	}
 	if len(os.Args) == 4 && os.Args[1] == "fleet" {
 		runFleet(os.Args[2], os.Args[3])
 		return
@@ -269,7 +268,7 @@ func (c config) refresh(p *policy, dir string) {
 		log.Print(e)
 	}
 	s.Updated = time.Now().Unix()
-	current.Store(&s)
+	legacy.snapshot.Store(&s)
 	b, _ := json.Marshal(s)
 	if e = os.WriteFile(dir+"status.tmp", b, 0600); e == nil {
 		e = os.Rename(dir+"status.tmp", dir+"status.json")

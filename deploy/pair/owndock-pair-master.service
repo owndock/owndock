@@ -1,0 +1,16 @@
+[Unit]
+Description=OwnDock private primary SSH transport
+After=network-online.target
+[Service]
+Type=simple
+RuntimeDirectory=owndock-pair-mux
+RuntimeDirectoryMode=0700
+ExecStart=/usr/bin/ssh -MN -S /run/owndock-pair-mux/primary -F /etc/owndock-pair/ssh peer
+Restart=always
+RestartSec=10
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=full
+MemoryLimit=24M
+[Install]
+WantedBy=multi-user.target

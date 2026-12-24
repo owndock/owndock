@@ -1,0 +1,31 @@
+#!/bin/bash
+# Explicitly disposable test resources only. No volumes, system prune or force.
+set -euo pipefail
+case "${1:-}" in --apply|--dry-run) ;; *) exit 2;; esac
+exec 9>/run/owndock-reclaim.lock
+flock -n 9 || exit 0
+cutoff=$(( $(date +%s) - 7*86400 ))
+label=net.owndock.disposable=true
+containers=$(docker ps -aq --no-trunc --filter status=exited --filter label="$label")
+for id in $containers; do
+  meta=$(docker inspect --type container -f '{{.State.Status}} {{.HostConfig.RestartPolicy.Name}} {{.State.FinishedAt}} {{len .Mounts}}' "$id")
+  read -r status policy finished mounts <<< "$meta"
+  [[ $status == exited && $policy == no && $mounts == 0 ]] || continue
+  timestamp=$(date -d "$finished" +%s)
+  ((timestamp>0 && timestamp<cutoff)) || continue
+  echo "expired test container $id"
+  if [[ $1 == --apply ]]; then docker rm "$id"; fi
+done
+images=$(docker image ls --no-trunc --filter label="$label" --format '{{.Repository}}:{{.Tag}} {{.ID}}')
+while read -r ref id; do
+  [[ $ref =~ ^owndock-disposable:qa-[a-z0-9-]+$ ]] || continue
+  meta=$(docker image inspect --format '{{.Id}} {{.Created}} {{len .RepoTags}} {{len .RepoDigests}}' "$ref")
+  read -r current created tags digests <<< "$meta"
+  [[ $current == "$id" && $tags == 1 && $digests == 0 ]] || continue
+  timestamp=$(date -d "$created" +%s)
+  ((timestamp>0 && timestamp<cutoff)) || continue
+  users=$(docker ps -aq --filter ancestor="$id")
+  [[ -z $users ]] || continue
+  echo "expired test image $ref"
+  if [[ $1 == --apply ]]; then docker image rm --no-prune "$id"; fi
+done <<< "$images"

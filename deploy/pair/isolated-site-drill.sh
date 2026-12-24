@@ -16,7 +16,7 @@ if [[ -n ${3:-} ]]; then
 fi
 for phase in "${phases[@]}";do
 node="od-isolated-$phase-$(date +%s)-$RANDOM"
-docker run --network none --pull=never --cpus=0.65 --memory="${DR_MEMORY:-900m}" --memory-swap="${DR_MEMORY:-900m}" -e GOMEMLIMIT=48MiB -e GOMAXPROCS=1 -e NODE_OPTIONS=--max-old-space-size=96 --name "$node" --label net.owndock.drill=isolated -d mongo:7.0.43-jammy mongod --bind_ip 127.0.0.1 --replSet rs0 --wiredTigerEngineConfigString cache_size=64M --setParameter diagnosticDataCollectionEnabled=false >/dev/null
+docker run --network none --pull=never --cpus=0.65 --memory="${DR_MEMORY:-900m}" --memory-swap="${DR_MEMORY:-900m}" -e GOMEMLIMIT=48MiB -e GOMAXPROCS=1 -e NODE_OPTIONS=--max-old-space-size=96 --name "$node" --label net.owndock.drill=isolated --label net.owndock.disposable=true -d mongo:7.0.43-jammy mongod --bind_ip 127.0.0.1 --replSet rs0 --wiredTigerEngineConfigString cache_size=64M --setParameter diagnosticDataCollectionEnabled=false >/dev/null
 
 nodes+=("$node")
 sleep 4

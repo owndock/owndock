@@ -1,0 +1,71 @@
+#!/bin/bash
+# Run locally on one node with the verified candidate. Preserve connected sessions.
+set -euo pipefail
+cd /var/lib/owndock-pair/rc12
+exec 9>/run/od-roll-entry.lock
+flock -n 9
+check(){ curl --noproxy '*' -fsS --max-time 4 -o /dev/null "http://127.0.0.1:$1/"; }
+ready(){ for i in {1..8}; do if check "$1" 2>/dev/null;then return 0;fi;sleep 1;done;return 1; }
+rule(){ iptables -w -t nat "$1" OUTPUT -p tcp -d 127.0.0.1 --dport "$2" -m comment --comment od-entry-rc12 -j REDIRECT --to-ports "$(($2+3))"; }
+bin=/usr/local/bin/owndock-pair
+test -x ./candidate
+test ! -e previous
+systemctl is-active --quiet owndock-pair
+for port in 19580 19581 19582; do check "$port";done
+if ss -lnt |grep -Eq ':1958[34] ';then exit 1;fi
+cp -p "$bin" previous
+systemd-run --unit=od-roll-rc12 --property=MemoryLimit=48M "$PWD/candidate" bridge
+ready 19583 && ready 19584 || { systemctl stop od-roll-rc12;exit 1; }
+# Confirm the replacement through unredirected sockets before removing the bridge.
+restore(){
+ trap - ERR
+ if [[ ${switched:-0} == 1 ]];then
+  install -m755 previous "$bin.rc12"
+  mv -f "$bin.rc12" "$bin"
+  systemctl restart owndock-pair
+  sleep 4
+ fi
+ cleanup
+ exit 1
+}
+cleanup(){
+ if [[ ${second:-0} == 1 ]];then rule -D 19581;fi
+ if [[ ${first:-0} == 1 ]];then rule -D 19580;fi
+ sleep 3
+ for i in {1..60}; do
+  if ! ss -nt state established |awk '{print $3}' |grep -E ':1958[34]$';then systemctl stop od-roll-rc12;return;fi
+  sleep 1
+ done
+ echo "bridge still draining" >&2
+ return 1
+}
+trap restore ERR
+rule -I 19580
+first=1
+rule -I 19581
+second=1
+check 19580
+check 19581
+for i in {1..12}; do
+ if ! ss -nt state established |awk '{print $3}' |grep -E ':1958[01]$';then break;fi
+ sleep 1
+done
+if ss -nt state established |awk '{print $3}' |grep -E ':1958[01]$';then restore;fi
+install -m755 candidate "$bin.rc12"
+mv -f "$bin.rc12" "$bin"
+switched=1
+systemctl restart owndock-pair
+sleep 4
+systemctl is-active --quiet owndock-pair
+ss -lnt |grep '127.0.0.1:19580 '
+ss -lnt |grep '127.0.0.1:19581 '
+check 19583
+check 19584
+rule -D 19581
+second=0
+check 19581
+rule -D 19580
+first=0
+check 19580
+trap - ERR
+cleanup

@@ -11,7 +11,7 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o /tmp/owndock-pair ./
 python3 deploy/pair/install.py /tmp/owndock-pair SOURCE DEST APPLICATION_ID
 ```
 
-安装程序会重启两端专用的 owndock-pair 服务。每端 127.0.0.1:19580 轮询健康后端。19581 只导出本机主副本，19582 通过受限 SSH 命令直达另一端。独立入口不承担公网域名或负载均衡器切换。每次跨机连接需要 SSH 握手，适合低流量验收。正式部署应先做负载测试。
+安装程序会重启两端专用的 owndock-pair 服务。每端 127.0.0.1:19580 轮询健康后端。19581 只导出本机主副本，19582 通过受限 SSH 命令直达另一端。独立入口不承担公网域名或负载均衡器切换。主副本通过专用 SSH 主连接复用会话，连接不可用时仍能独立拨号。不同端口授权的其他转发不共享这个套接字。正式部署应先做负载测试。
 
 连续三次检测不到对端且本机主副本健康时，节点从已缓存镜像启动一个临时副本。对端连续三次恢复后，回收同名且镜像、标签和容器 ID 都匹配的临时副本。网络分区可能导致双方都补建。此模式不适用于单写服务。更新镜像、环境或目标后需要重新核对配置并安装。调度器不会替代 Agent 重启原主副本。
 
@@ -306,3 +306,12 @@ python3 deploy/pair/install_ingress.py /tmp/od-ingress control-host standby-host
 - 备用机按需恢复。将匹配的控制程序、standby-check.sh、isolated-takeover.sh 及由可信构建生成的校验清单 program.sha256 放到 root 专用的 /opt/owndock-standby。先更新备用机 control-store，再更新控制机 control-backup。控制机完成异地备份回读校验后同步 verified.receipt。运行 standby-check.sh 复核程序、加密包、镜像和剩余资源。回执与备份同机，独立恢复前仍需比对离线留存的可信摘要。解密密钥单独保管。隔离演练仅操作断网容器。正式接管需要人工确认原主库已经隔离且无法写入，再决定是否开放新入口。
 
 运行 cloud_bridge.py 时，请将控制端的 SSH 别名作为唯一参数传入。构建节点心跳沿用该别名。
+
+
+## 双节点资源保护
+
+静态和动态入口对没有请求体的 GET 和 HEAD 最多切换一次副本。仅处理收到响应前的传输错误。应用返回的状态码原样传回，写操作和协议升级请求不会自动重放。故障地址在多副本可用时避让 3 秒。代理限制同时执行的 Docker 子进程数量为 2。Go 内存软目标不等于进程常驻内存上限。
+
+双节点安装器启用 od-reclaim.timer，每天按主机时间 04:45 检查。可以用 `/usr/local/bin/od-reclaim --dry-run` 查看候选。清理对象必须有 `net.owndock.disposable=true` 标签。容器须退出超过七天、无挂载且无重启策略。镜像须创建超过七天、无容器引用、无仓库摘要且只有一个 `owndock-disposable:qa-*` 标签。不会删除卷或强制删除资源。带数据卷的演练残留需要人工核对。
+
+升级旧的 19580 入口时，逐台在 root 专用目录 `/var/lib/owndock-pair/rc12` 放置经核对的可执行文件 `candidate`，通过 systemd-run 执行 `roll-entry`。脚本使用临时回环端口 19583 和 19584，依赖 iptables、curl 和 ss。只在上一台的入口检查正常、临时规则已撤销后再操作下一台。旧程序保留为 previous。该脚本不更新其他监听端口或数据库。

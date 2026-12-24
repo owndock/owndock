@@ -1,0 +1,11 @@
+[Unit]
+Description=Reclaim expired opt-in OwnDock test resources
+After=docker.service
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/od-reclaim --apply
+Nice=15
+TimeoutStartSec=120
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=full

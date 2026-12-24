@@ -8,8 +8,6 @@ import (
 	"log"
 	"net"
 	"net/http"
-	"net/http/httputil"
-	"net/url"
 	"os"
 	"sort"
 	"strconv"
@@ -100,53 +98,11 @@ func loop(p int) string { return net.JoinHostPort("127.0.0.1", strconv.Itoa(p)) 
 type liveRoute struct {
 	snapshot atomic.Pointer[state]
 	next     atomic.Uint64
+	cooldown atomic.Pointer[failedReplica]
 }
 
 func (l *liveRoute) serve(primary bool) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		s := l.snapshot.Load()
-		if s == nil || time.Now().Unix()-s.Updated > 20 || len(s.destinations(primary)) == 0 {
-			http.Error(w, "no healthy replica", 503)
-			return
-		}
-		pool := s.destinations(primary)
-		if primary && s.RouteKey != "" {
-			if r.URL.Path == "/"+s.RouteKey+"/.owndock-ready" {
-				w.WriteHeader(204)
-				return
-			}
-			if r.Header.Get("X-OwnDock-Route") != s.RouteKey {
-				http.Error(w, "route mismatch", 503)
-				return
-			}
-		}
-		r.Header.Del("X-OwnDock-Route")
-		if primary && r.URL.Path == "/.owndock-ready" {
-			w.WriteHeader(204)
-			return
-		}
-		i := int((l.next.Add(1) - 1) % uint64(len(pool)))
-		proxy := httputil.NewSingleHostReverseProxy(&url.URL{Scheme: "http", Host: pool[i]})
-		proxy.Transport = client.Transport
-		if !primary && pool[i] == s.Peer && s.RouteKey != "" {
-			r.Header.Set("X-OwnDock-Route", s.RouteKey)
-		}
-		if !primary {
-			w.Header().Set("X-OwnDock-Slot", strconv.Itoa(i))
-		}
-		if len(pool) > 1 && (r.Method == "GET" || r.Method == "HEAD") && r.ContentLength == 0 && r.Header.Get("Upgrade") == "" {
-			proxy.ErrorHandler = func(w http.ResponseWriter, req *http.Request, _ error) {
-				fallback := httputil.NewSingleHostReverseProxy(&url.URL{Scheme: "http", Host: pool[(i+1)%len(pool)]})
-				fallback.Transport = client.Transport
-				r.Header.Del("X-OwnDock-Route")
-				if pool[(i+1)%len(pool)] == s.Peer && s.RouteKey != "" {
-					r.Header.Set("X-OwnDock-Route", s.RouteKey)
-				}
-				fallback.ServeHTTP(w, r)
-			}
-		}
-		proxy.ServeHTTP(w, r)
-	}
+	return l.proxyHandler(primary, 20, true)
 }
 func safeEnv(env []string) bool {
 	for _, v := range env {

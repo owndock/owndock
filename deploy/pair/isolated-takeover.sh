@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "${1:?supply private lab directory}"
 node="od-standby-$(date +%s)"
-docker run --network none --pull=never --memory=900m --name "$node" --label net.owndock.drill=isolated -d mongo:7.0.43-jammy mongod --bind_ip 127.0.0.1 --replSet rs0 --wiredTigerCacheSizeGB 0.25 >/dev/null
+docker run --network none --pull=never --memory=900m --name "$node" --label net.owndock.drill=isolated --label net.owndock.disposable=true -d mongo:7.0.43-jammy mongod --bind_ip 127.0.0.1 --replSet rs0 --wiredTigerCacheSizeGB 0.25 >/dev/null
 trap 'docker rm --force --volumes "$node" >/dev/null' EXIT
 sleep 4
 docker exec "$node" mongosh --quiet --eval 'rs.initiate({_id:"rs0",members:[{_id:0,host:"127.0.0.1:27017"}]})' >/dev/null

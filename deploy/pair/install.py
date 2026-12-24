@@ -89,6 +89,9 @@ test -e /etc/owndock-pair/peer || ssh-keygen -q -t ed25519 -N '' -f /etc/owndock
         for unit in BASE.glob('owndock-pair*.*'):
             if unit.suffix in ['.service','.socket'] and 'backup' not in unit.name and 'stage' not in unit.name:
                 install(host,'/etc/systemd/system/'+unit.name,unit.read_bytes(),'644')
-        print(host,remote(host,'systemctl daemon-reload && systemctl enable owndock-pair && systemctl restart owndock-pair && systemctl is-active owndock-pair'),flush=True)
+        install(host,'/usr/local/bin/od-reclaim',(BASE/'od-reclaim').read_bytes(),'755')
+        for unit in ('od-reclaim.service','od-reclaim.timer'):
+            install(host,'/etc/systemd/system/'+unit,(BASE/unit).read_bytes(),'644')
+        print(host,remote(host,'systemctl daemon-reload && systemctl enable --now od-reclaim.timer owndock-pair-master.service && systemctl enable owndock-pair && systemctl restart owndock-pair && systemctl is-active owndock-pair'),flush=True)
 
 if __name__=='__main__':main(*sys.argv[1:])

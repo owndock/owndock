@@ -1,7 +1,7 @@
 [Unit]
 Description=OwnDock bounded SSH connection to peer primary
 [Service]
-ExecStart=/usr/bin/ssh -T -F /etc/owndock-pair/ssh peer
+ExecStart=/usr/bin/ssh -T -S /run/owndock-pair-mux/primary -F /etc/owndock-pair/ssh peer
 StandardInput=socket
 StandardOutput=socket
 StandardError=journal

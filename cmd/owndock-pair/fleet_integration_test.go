@@ -91,7 +91,7 @@ esac`), 0700); err != nil {
 	r.Peer = 21004
 	r.AllowSpare = true
 	c.refresh(&policy{}, d+"/")
-	if current.Load().Local == "" || current.Load().Peer == "" {
+	if legacy.snapshot.Load().Local == "" || legacy.snapshot.Load().Peer == "" {
 		t.Fatal("static health")
 	}
 	if s := r.refreshRoute(&liveRoute{}, &policy{}, state{}, d+"/"); s.Local == "" || s.Peer == "" {
@@ -124,19 +124,19 @@ esac`), 0700); err != nil {
 	l := p.live[21001]
 	for _, s := range []*state{nil, {Local: "bad"}, {Local: "bad", Peer: "peer", RouteKey: k, Updated: time.Now().Unix()}} {
 		l.snapshot.Store(s)
-		current.Store(s)
-		for index, h := range []http.HandlerFunc{handler(false), l.serve(false)} {
+		legacy.snapshot.Store(s)
+		for _, h := range []http.HandlerFunc{handler(false), l.serve(false)} {
 			w := httptest.NewRecorder()
 			h(w, httptest.NewRequest("GET", "/", nil))
 			if (s == nil || s.Updated == 0) && w.Code != 503 {
 				t.Fatal(w.Code)
 			}
-			if s != nil && s.Updated != 0 && w.Code != []int{502, 200}[index] {
+			if s != nil && s.Updated != 0 && w.Code != 200 {
 				t.Fatal(w.Code)
 			}
 		}
 	}
-	current.Store(nil)
+	legacy.snapshot.Store(nil)
 	for _, spare := range []string{"", "main", "foreign"} {
 		t.Setenv("SPARE", spare)
 		addr, err := c.spare(true)
