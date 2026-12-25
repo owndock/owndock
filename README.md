@@ -11,7 +11,7 @@ Self-hosted delivery and operations for Docker. Connect a Git repository, build 
 
 ![Operations overview and service topology](docs/assets/overview.png)
 
-**UI 2.4** keeps environment and time filters when switching workspace sections. Review the last 20 matching builds, then select a pipeline stage to inspect its logs.
+**UI 2.5** opens failed deployments and instances needing review from the application workspace. Follow build logs, scroll up to pause, and filter container issues on the current page.
 
 *All screenshots show the actual console with synthetic data.*
 
