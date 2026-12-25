@@ -138,8 +138,15 @@ wait_for_version 1.0.0
     fail "Ingress Compose file mode is not restricted"
 
 for public_port in 80 443; do
-    docker run --detach --name "$port_blocker" \
+    docker create --name "$port_blocker" \
         --publish "$public_port:80/tcp" "$fixture_image" >/dev/null
+    # Docker may still be releasing a partial mapping from the previous case.
+    attempts=0
+    until docker start "$port_blocker" >/dev/null; do
+        attempts=$((attempts+1))
+        [ "$attempts" -lt 5 ] || fail "could not reserve test port $public_port"
+        sleep 1
+    done
     if systemctl start owndock-ingress.service; then
         fail "managed Ingress unexpectedly started while TCP port $public_port was occupied"
     fi

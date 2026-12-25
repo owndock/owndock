@@ -105,6 +105,23 @@ func TestMongoPrimaryFailoverIntegration(t *testing.T) {
 		dialer.addresses[net.JoinHostPort(alias, "27017")] = net.JoinHostPort(host, port.Port())
 	}
 
+	// A published Docker port can accept TCP before mongod is serving.
+	// Wait for all members to answer a direct ping before asking for quorum.
+	for _, alias := range aliases {
+		member, err := drivermongo.Connect(options.Client().
+			ApplyURI("mongodb://" + alias + ":27017/?directConnection=true").
+			SetDialer(dialer).
+			SetServerSelectionTimeout(30 * time.Second))
+		if err != nil {
+			t.Fatalf("connect to %s before replica initialization: %v", alias, err)
+		}
+		pingErr := member.Ping(ctx, readpref.Nearest())
+		closeErr := member.Disconnect(ctx)
+		if pingErr != nil || closeErr != nil {
+			t.Fatalf("member %s readiness: ping=%v disconnect=%v", alias, pingErr, closeErr)
+		}
+	}
+
 	bootstrapClient, err := drivermongo.Connect(options.Client().
 		ApplyURI("mongodb://mongo1:27017/?directConnection=true").
 		SetDialer(dialer).
