@@ -29,12 +29,14 @@ def idle():
 def bridge_budget():
     # Only the HTTP-only bridge may use the smaller profile. Include 16 MiB
     # for the handoff scripts, independent of the host reserve.
-    if os.getenv('OWNDOCK_COMPACT_HANDOFF')!='1':
+    profile=os.getenv('OWNDOCK_COMPACT_HANDOFF')
+    if profile not in ('1','small'):
         return 180
     maximum=subprocess.check_output(['systemctl','show','od-api-bridge','-p','MemoryMax','--value'],timeout=5)
-    if int(maximum)!=112*1024**2:
+    cap=88 if profile=='small' else 112
+    if int(maximum)!=cap*1024**2:
         raise ValueError('bridge memory limit')
-    return 128
+    return cap+16
 
 def run(digest):
     import guard

@@ -82,6 +82,7 @@ func inventoryBatch(ids []string) []info {
 
 func (p *pool) inventory() map[string]identity {
 	nodes := map[string]identity{}
+	images := make(map[string]imageDefaults)
 	raw, e := docker("ps", "-q", "--no-trunc", "--filter", "label=net.owndock.organization_id="+p.org)
 	if e != nil {
 		return nodes
@@ -96,7 +97,7 @@ func (p *pool) inventory() map[string]identity {
 				continue
 			}
 			get := func(k string) string { return v.Config.Labels["net.owndock."+k+"_id"] }
-			x := identity{get("project"), get("application"), get("environment"), get("runtime_target"), eligible(v)}
+			x := identity{get("project"), get("application"), get("environment"), get("runtime_target"), eligibleWithDefaults(v, images)}
 			if !id.MatchString(x.Project) || !id.MatchString(x.Application) || !id.MatchString(x.Environment) || !id.MatchString(x.Target) {
 				continue
 			}
@@ -112,17 +113,35 @@ func (p *pool) inventory() map[string]identity {
 	}
 	return nodes
 }
-func eligible(v info) bool {
+
+type imageDefaults struct {
+	Cmd, Entrypoint  []string
+	User, WorkingDir string
+}
+
+func eligible(v info) bool { return eligibleWithDefaults(v, nil) }
+
+// Image defaults are immutable for a digest. Scope the cache to one inventory
+// pass and keep checking mounts, privileges and runtime overrides per container.
+func eligibleWithDefaults(v info, images map[string]imageDefaults) bool {
 	if len(v.Mounts) != 0 || len(v.Config.Volumes) != 0 || !safeEnv(v.Config.Env) || len(v.NetworkSettings.Networks) != 1 || v.NetworkSettings.IPAddress == "" || v.HostConfig.Privileged || v.HostConfig.NetworkMode != "bridge" {
 		return false
 	}
-	raw, e := docker("image", "inspect", "--format", "{{json .Config}}", v.Image)
-	var c struct {
-		Cmd, Entrypoint  []string
-		User, WorkingDir string
+	c, ok := images[v.Image]
+	if !ok {
+		raw, e := docker("image", "inspect", "--format", "{{json .Config}}", v.Image)
+		if e != nil || json.Unmarshal([]byte(raw), &c) != nil {
+			return false
+		}
+		if images != nil && digest.MatchString(v.Image) && len(images) < 64 && len(raw) <= 8192 {
+			images[v.Image] = c
+		}
 	}
-	return e == nil && json.Unmarshal([]byte(raw), &c) == nil && strings.Join(c.Cmd, "\x00") == strings.Join(v.Config.Cmd, "\x00") && strings.Join(c.Entrypoint, "\x00") == strings.Join(v.Config.Entrypoint, "\x00") && c.User == v.Config.User && c.WorkingDir == v.Config.WorkingDir
+	return strings.Join(c.Cmd, "\x00") == strings.Join(v.Config.Cmd, "\x00") && strings.Join(c.Entrypoint, "\x00") == strings.Join(v.Config.Entrypoint, "\x00") && c.User == v.Config.User && c.WorkingDir == v.Config.WorkingDir
 }
+
+var validHealthPath = regexp.MustCompile("^/[a-zA-Z0-9_/.-]{0,120}$")
+
 func (p *pool) apply(rules map[string]rule, nodes map[string]identity) survey {
 	result := survey{nodes, map[string]bool{}, map[string]bool{}}
 	used := map[int]bool{}
@@ -132,7 +151,7 @@ func (p *pool) apply(rules map[string]rule, nodes map[string]identity) survey {
 	for k, r := range rules {
 		x, ok := nodes[k]
 		l := p.live[r.Listen]
-		if !r.Enabled || !id.MatchString(k) || (ok && (!id.MatchString(x.Target) || keyFor(p.org, x) != k)) || r.Key != k || used[r.Listen] || r.Port < 1 || r.Port > 65535 || !regexp.MustCompile("^/[a-zA-Z0-9_/.-]{0,120}$").MatchString(r.Health) {
+		if !r.Enabled || !id.MatchString(k) || (ok && (!id.MatchString(x.Target) || keyFor(p.org, x) != k)) || r.Key != k || used[r.Listen] || r.Port < 1 || r.Port > 65535 || !validHealthPath.MatchString(r.Health) {
 			continue
 		}
 		if l == nil {

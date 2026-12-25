@@ -87,3 +87,13 @@ class BridgeAdmission(unittest.TestCase):
             self.assertEqual(online.bridge_budget(),128)
             with self.assertRaises(g.Denied):g.check(511*g.MIB,g.DISK,online.bridge_budget())
             g.check(512*g.MIB,g.DISK,online.bridge_budget())
+
+    def test_small_handoff_requires_88_mib_limit(self):
+        import online
+        with patch.dict(os.environ,OWNDOCK_COMPACT_HANDOFF='small'),patch.object(online.subprocess,'check_output') as limit:
+            limit.return_value=b'117440512'
+            with self.assertRaises(ValueError):online.bridge_budget()
+            limit.return_value=b'92274688'
+            self.assertEqual(online.bridge_budget(),104)
+            with self.assertRaises(g.Denied):g.check(487*g.MIB,g.DISK,online.bridge_budget())
+            g.check(488*g.MIB,g.DISK,online.bridge_budget())

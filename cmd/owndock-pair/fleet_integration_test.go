@@ -59,6 +59,20 @@ esac`), 0700); err != nil {
 		t.Fatal("unexpected container")
 	}
 	t.Setenv("SPARE", "")
+	cache := make(map[string]imageDefaults)
+	if !eligibleWithDefaults(v, cache) || len(cache) != 1 {
+		t.Fatal("missing image defaults")
+	}
+	t.Setenv("FAIL_COMMAND", "image")
+	if !eligibleWithDefaults(v, cache) || eligible(v) {
+		t.Fatal("unexpected cache scope")
+	}
+	override := v
+	override.Config.User = "different"
+	if eligibleWithDefaults(override, cache) {
+		t.Fatal("runtime override accepted")
+	}
+	t.Setenv("FAIL_COMMAND", "")
 	old, transport := client, http.DefaultTransport
 	defer func() { client = old; http.DefaultTransport = transport }()
 	peer := x

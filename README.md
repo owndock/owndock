@@ -11,7 +11,7 @@ Self-hosted delivery and operations for Docker. Connect a Git repository, build 
 
 ![Operations overview and service topology](docs/assets/overview.png)
 
-**UI 2.3** brings repositories, pipelines, builds and images together under CI/CD. Inspect running instances and recent deployments by environment. Host inventory loads one tab at a time.
+**UI 2.4** keeps environment and time filters when switching workspace sections. Review the last 20 matching builds, then select a pipeline stage to inspect its logs.
 
 *All screenshots show the actual console with synthetic data.*
 

@@ -349,3 +349,11 @@ transport and gateway failures allow one more read within the request
 deadline. No build or deployment is resubmitted. System checks expect
 anonymous requests to be rejected. They do not verify repository access.
 Both forwards still require the build host.
+
+On constrained hosts the optional small HTTP handoff uses
+`OWNDOCK_COMPACT_HANDOFF=small`, MemoryMax=88M, MemoryLimit=88M and
+GOMEMLIMIT=48MiB for the temporary bridge only. This requires 488 MiB
+available including 384 MiB for the host and 16 MiB for helpers. The
+running cgroup must enforce 92274688 bytes. Keep normal admission checks,
+health probes and rollback instructions above. Do not use this profile
+for high concurrency or if the bridge cannot stay within its limit.
