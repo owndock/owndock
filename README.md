@@ -50,7 +50,7 @@ flowchart LR
 
 ### Quick Git deployment
 
-On the Pipelines page, maintainers select an application, connected Git repository, branch, Dockerfile, image repository and ready Agent target. Confirm to save the pipeline and start a build. Each successful build updates the selected development environment.
+On the Pipelines page, maintainers select an application, connected Git repository, branch, Dockerfile, image repository and one or two distinct ready Agent hosts. Confirm to save the pipeline and start a build. Each successful build updates the selected development environment. Organization owners can review node capacity and failures under System checks.
 
 ![Quick Git deployment wizard](docs/assets/quick.png)
 

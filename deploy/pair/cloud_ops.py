@@ -29,6 +29,17 @@ def capacity_checks(hosts):
     return {'Memory reserve':0 if len(fresh)>=2 and all(h.get('memory_bytes',0)>=guard.RESERVE*guard.MIB for h in fresh) else 3,
             'Disk reserve':0 if len(fresh)>=2 and all(h.get('disk_bytes',0)>=guard.DISK for h in fresh) else 3}
 
+def storage_checks(path):
+    # Filesystems can exhaust inodes even with plenty of free bytes.
+    try:
+        fs=os.statvfs(path)
+    except OSError:
+        return {'Control storage':3}
+    result={'Control storage':0 if fs.f_bavail*fs.f_frsize>=2*1024**3 else 3}
+    if fs.f_files:
+        result['Free inodes']=0 if fs.f_favail*100>=5*fs.f_files else 3
+    return result
+
 def drill_rows(cloud,manual):
     rows=[j for j in cloud if j['action'] in ('db_restore','db_replay','restore')]
     return sorted(rows+manual,key=lambda r:r.get('finished') or r['started'],reverse=True)[:200]
@@ -109,6 +120,7 @@ def update():
         probes['Approvals']=0 if fresh_sample(notify['updated'],120) else 3
         status['pending']+=notify['pending']
         status['delivered']+=notify['delivered']
+    probes.update(storage_checks('.'))
     usage=shutil.disk_usage('.')
     disks=worker.get('disks',{}) if fresh else {}
     disks['Control']=round(100*usage.used/usage.total)

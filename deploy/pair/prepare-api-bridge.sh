@@ -2,7 +2,12 @@
 set -euo pipefail
 cd /opt/owndock-control
 test "$(stat -c %U server.pitr-stage)" = root
-test "$(awk '/MemAvailable/{print $2}' /proc/meminfo)" -gt 570000
+required=577536
+if [[ ${OWNDOCK_COMPACT_HANDOFF:-0} == 1 ]];then
+ test "$(systemctl show od-api-bridge -p MemoryMax --value)" = 117440512
+ required=524288
+fi
+test "$(awk '/MemAvailable/{print $2}' /proc/meminfo)" -ge "$required"
 test "$(systemctl is-active owndock-control)" = active
 test ! -e /run/od-api-roll
 test -z "$(ss -Hltn 'sport = :18081')"
@@ -25,6 +30,15 @@ for i in {1..30};do
  if curl -fsS --max-time 1 http://127.0.0.1:18081/readyz 2>/dev/null;then
    curl -fsS http://127.0.0.1:18081/api/v1/meta/version
    echo
+   if [[ ${OWNDOCK_COMPACT_HANDOFF:-0} == 1 ]];then
+     group=$(systemctl show od-api-bridge -p ControlGroup --value)
+     limit=/sys/fs/cgroup/memory$group/memory.limit_in_bytes
+     if [[ ! -r "$limit" ]];then limit=/sys/fs/cgroup$group/memory.max;fi
+     if [[ -z "$group" || $(cat "$limit") != 117440512 ]];then
+       systemctl stop od-api-bridge
+       exit 1
+     fi
+   fi
    systemctl show od-api-bridge -p MainPID -p MemoryCurrent
    exit 0
  fi

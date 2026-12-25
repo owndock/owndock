@@ -59,3 +59,31 @@ class CapacityEvents(unittest.TestCase):
                     raise g.Denied('busy')
             self.assertEqual(enter.call_count,2)
             pause.assert_called_once_with(12)
+
+class StorageInspection(unittest.TestCase):
+    def test_inodes_and_capacity(self):
+        import cloud_ops
+        from types import SimpleNamespace
+        fs=SimpleNamespace(f_bavail=524288,f_frsize=4096,f_files=100,f_favail=5)
+        with patch.object(cloud_ops.os,'statvfs',return_value=fs):
+            self.assertEqual(cloud_ops.storage_checks('.'),{'Control storage':0,'Free inodes':0})
+            fs.f_favail=4
+            self.assertEqual(cloud_ops.storage_checks('.')['Free inodes'],3)
+            fs.f_bavail-=1
+            fs.f_files=0
+            self.assertEqual(cloud_ops.storage_checks('.'),{'Control storage':3})
+        with patch.object(cloud_ops.os,'statvfs',side_effect=OSError):
+            self.assertEqual(cloud_ops.storage_checks('.'),{'Control storage':3})
+
+class BridgeAdmission(unittest.TestCase):
+    def test_compact_budget_requires_hard_cap(self):
+        import online
+        with patch.dict(os.environ,OWNDOCK_COMPACT_HANDOFF='0'):
+            self.assertEqual(online.bridge_budget(),180)
+        with patch.dict(os.environ,OWNDOCK_COMPACT_HANDOFF='1'),patch.object(online.subprocess,'check_output') as limit:
+            limit.return_value=b'171966464'
+            with self.assertRaises(ValueError):online.bridge_budget()
+            limit.return_value=b'117440512'
+            self.assertEqual(online.bridge_budget(),128)
+            with self.assertRaises(g.Denied):g.check(511*g.MIB,g.DISK,online.bridge_budget())
+            g.check(512*g.MIB,g.DISK,online.bridge_budget())

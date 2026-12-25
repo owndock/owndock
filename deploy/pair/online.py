@@ -26,13 +26,23 @@ def idle():
     if subprocess.check_output([str(BASE/'event-reader'),'idle','','0'],timeout=16).strip()!=b'true':
         raise ValueError('busy')
 
+def bridge_budget():
+    # Only the HTTP-only bridge may use the smaller profile. Include 16 MiB
+    # for the handoff scripts, independent of the host reserve.
+    if os.getenv('OWNDOCK_COMPACT_HANDOFF')!='1':
+        return 180
+    maximum=subprocess.check_output(['systemctl','show','od-api-bridge','-p','MemoryMax','--value'],timeout=5)
+    if int(maximum)!=112*1024**2:
+        raise ValueError('bridge memory limit')
+    return 128
+
 def run(digest):
     import guard
     state=json.loads(STATE.read_text())
     if state['state']!='ready' or state['digest']!=digest or verify()!=digest:raise ValueError('candidate')
     for attempt in range(5):
         try:
-            guard.check(guard.available(),shutil.disk_usage('.').free,180)
+            guard.check(guard.available(),shutil.disk_usage('.').free,bridge_budget())
             break
         except guard.Denied as err:
             if str(err)!='low_memory' or attempt==4:raise

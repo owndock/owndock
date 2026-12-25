@@ -317,3 +317,15 @@ python3 deploy/pair/install_ingress.py /tmp/od-ingress control-host standby-host
 升级旧的 19580 入口时，逐台在 root 专用目录 `/var/lib/owndock-pair/rc12` 放置经核对的可执行文件 `candidate`，通过 systemd-run 执行 `roll-entry`。脚本使用临时回环端口 19583 和 19584，依赖 iptables、curl 和 ss。只在上一台的入口检查正常、临时规则已撤销后再操作下一台。旧程序保留为 previous。该脚本不更新其他监听端口或数据库。
 
 每天每台主机最多处理 20 个候选资源。环境变量 OWNDOCK_RECLAIM_LIMIT 可设为 1 到 100。预览使用相同上限，候选数不代表成功删除的数量。
+
+### Optional compact API handoff
+
+On a memory-constrained control host, use a temporary systemd drop-in for
+od-api-bridge.service with MemoryMax=112M (MemoryLimit=112M on legacy
+systems) and Environment=GOMEMLIMIT=60MiB under [Service]. Reload systemd
+and set OWNDOCK_COMPACT_HANDOFF=1 for both online.py and the bridge helper.
+Check MemoryMax is 117440512 bytes before proceeding. The helper also checks
+the running cgroup limit. This reserves 128 MiB including overhead in addition
+to the normal host reserve. Keep the default budget if the limit cannot be
+enforced. Wait for an idle window and verify both listeners before switching.
+Remove the temporary drop-in after the bridge stops and reload systemd.
