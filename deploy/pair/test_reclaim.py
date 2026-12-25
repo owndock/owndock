@@ -70,3 +70,35 @@ esac''',
                                check=True,capture_output=True)
                 self.assertEqual([p.exists() for p in files],[flag=='--dry-run']*2+[True,True])
                 self.assertTrue((base/'server').exists())
+
+    def test_staged_duplicates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            script = Path(__file__).with_name('od-reclaim').read_text()
+            script = script.replace('/run/owndock-reclaim.lock',str(base/'lock')).replace('/opt/owndock-control',tmp)
+            for name, body in {'docker':'exit 0','flock':'exit 0',
+                               'stat':"""case "$2" in
+                               %u) echo 0;;
+                               %u:%a) echo 0:700;;
+                               *) echo "0 1 1 3";;
+                               esac"""}.items():
+                f=base/name
+                f.write_text('#!/bin/bash\n'+body)
+                f.chmod(0o700)
+            (base/'server').touch()
+            backup=base/'server.before-20260101T000000Z-1'
+            backup.write_text('old')
+            backup.chmod(0o700)
+            stages=[]
+            for n in (8,9,10,11,12):
+                f=base/('rc%d-stage'%n)/'server'
+                f.parent.mkdir()
+                f.write_text('new' if n==9 else 'old')
+                f.chmod(0o700)
+                stages.append(f)
+            for flag in ('--dry-run','--apply'):
+                result=subprocess.run(['bash','-c',script,'reclaim',flag],cwd=tmp,
+                    env=dict(os.environ,PATH=tmp+':'+os.environ['PATH']),capture_output=True,check=True)
+                self.assertIn(b'candidate_bytes=3',result.stdout)
+                self.assertEqual(stages[0].exists(),flag=='--dry-run')
+                self.assertTrue(all(p.exists() for p in stages[1:]+[backup]))

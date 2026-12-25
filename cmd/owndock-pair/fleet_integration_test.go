@@ -73,7 +73,8 @@ esac`), 0700); err != nil {
 		t.Fatal("runtime override accepted")
 	}
 	t.Setenv("FAIL_COMMAND", "")
-	old, transport := client, http.DefaultTransport
+	old, transport, probes := client, http.DefaultTransport, peerProbes
+	defer func() { peerProbes = probes }()
 	defer func() { client = old; http.DefaultTransport = transport }()
 	peer := x
 	peer.Target = strings.Repeat("b", 32)
@@ -92,6 +93,7 @@ esac`), 0700); err != nil {
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
 	})
 	client = &http.Client{Transport: rt}
+	peerProbes = client
 	http.DefaultTransport = rt
 	p := pool{org: a, dir: d, live: map[int]*liveRoute{21001: {}}, policies: map[string]*policy{}, previous: map[string]identity{}}
 	for _, auth := range []string{"wrong", "fixture"} {
@@ -103,6 +105,21 @@ esac`), 0700); err != nil {
 			t.Fatal("sync authorization", w.Code)
 		}
 	}
+	p.inventory()
+	t.Setenv("FAIL_COMMAND", "image")
+	if !p.inventory()[k].Safe {
+		t.Fatal("lost immutable defaults")
+	}
+	t.Setenv("NODES", "")
+	p.inventory()
+	if len(p.defaults) != 0 {
+		t.Fatal("retained unused image")
+	}
+	t.Setenv("NODES", "missing main main")
+	if p.inventory()[k].Safe {
+		t.Fatal("missing defaults must fail closed")
+	}
+	t.Setenv("FAIL_COMMAND", "")
 	if p.inventory()[k] != x || c.primary() != "10.0.0.1:8080" {
 		t.Fatal("discovery")
 	}
@@ -274,5 +291,44 @@ func TestRelayDuplex(t *testing.T) {
 	b, _ := os.ReadFile(output.Name())
 	if !strings.HasPrefix(string(b), "reply") {
 		t.Fatal(string(b))
+	}
+}
+
+func TestPeerProbeReuse(t *testing.T) {
+	requests := make(chan string, 3)
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests <- r.RemoteAddr
+		if r.URL.Path != "/route/.owndock-ready" {
+			w.WriteHeader(503)
+			return
+		}
+		w.WriteHeader(204)
+	}))
+	defer s.Close()
+	host := s.Listener.Addr().String()
+	if !peerReady(host+"/route") || !peerReady(host+"/route") || peerReady(host+"/other") {
+		t.Fatal("probe result")
+	}
+	if <-requests != <-requests {
+		t.Fatal("peer probe connection not reused")
+	}
+	if peerProbes.Transport == client.Transport {
+		t.Fatal("shared application transport")
+	}
+}
+
+func TestPeerSkipsOnlyRecentPush(t *testing.T) {
+	p := pool{dir: root, lastPush: time.Now()}
+	// A skipped refresh must leave the existing listener snapshot alone.
+	p.policies = map[string]*policy{"marker": {}}
+	p.syncRules(nil)
+	if len(p.policies) != 1 {
+		t.Fatal("duplicate refresh")
+	}
+	p.lastPush = time.Now().Add(-5 * time.Second)
+	t.Setenv("PATH", t.TempDir())
+	p.syncRules(nil)
+	if len(p.policies) != 0 {
+		t.Fatal("lost peer fallback")
 	}
 }

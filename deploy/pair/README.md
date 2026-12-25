@@ -357,3 +357,11 @@ available including 384 MiB for the host and 16 MiB for helpers. The
 running cgroup must enforce 92274688 bytes. Keep normal admission checks,
 health probes and rollback instructions above. Do not use this profile
 for high concurrency or if the bridge cannot stay within its limit.
+
+### 小内存节点调优
+
+先用 `vmstat 5 12` 对比磁盘读取、CPU 等待和空闲内存。如果主机有较多空闲页，文件缓存却不断缩小，且透明大页整理策略为 `defer`，可在维护窗口短时对比 `/sys/kernel/mm/transparent_hugepage/defrag` 的 `madvise` 模式。该设置影响宿主机上的所有进程。记录原值，确认数据库和业务延迟后再决定是否保留。安装程序不会自动修改内核设置。
+
+规则同步端口 20990 使用独立的 SSH 主连接。应用入口和动态入口 20992 保留独立连接，避免并发请求耗尽单个 SSH 会话配额。跨机就绪探测有独立的 HTTP 连接池，最多保留 8 条空闲连接，14 秒回收。业务请求不使用这个连接池。
+
+清理预览的 `candidate_bytes` 统计候选镜像和文件的逻辑大小，实际释放量受共享层影响。保留最近三个 RC 暂存目录中的服务程序。更早的程序仅在超过七天、没有硬链接、与保留的回退文件逐字节相同且没有正在进行的升级时才可清理。不会移除整个暂存目录。

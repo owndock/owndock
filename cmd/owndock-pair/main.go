@@ -139,11 +139,26 @@ func (c config) primary() string {
 
 var client = &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{DisableKeepAlives: true, DialContext: (&net.Dialer{Timeout: 3 * time.Second}).DialContext}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
+// Pool only synthetic peer probes. Application requests and container
+// health checks must never inherit an idle socket after a target changes.
+var peerProbes = &http.Client{
+	Timeout: client.Timeout, CheckRedirect: client.CheckRedirect,
+	Transport: &http.Transport{MaxIdleConns: 8, MaxIdleConnsPerHost: 4, IdleConnTimeout: 14 * time.Second, DisableCompression: true},
+}
+
+func peerReady(address string) bool {
+	return healthCheck(peerProbes, "http://"+address+"/.owndock-ready")
+}
+
 func (c config) healthy(a string) bool {
 	if a == "" {
 		return false
 	}
-	r, e := client.Get("http://" + a + c.Health)
+	return healthCheck(client, "http://"+a+c.Health)
+}
+
+func healthCheck(probe *http.Client, url string) bool {
+	r, e := probe.Get(url)
 	if e != nil {
 		return false
 	}

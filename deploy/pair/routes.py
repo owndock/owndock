@@ -3,10 +3,14 @@ from install import install,remote,replace_peer_key
 from pathlib import Path
 import sys,json,re
 
+# Dedicated low-concurrency links only. The shared dynamic ingress can
+# exceed sshd MaxSessions and must keep separate transports.
+POOLED_EXPORTS = (3100,9090,19610,20990)
+
 def link_options(export):
     if not isinstance(export,int) or not 1 <= export <= 65535:
         raise ValueError('invalid port')
-    if export not in (3100,9090,19610):
+    if export not in POOLED_EXPORTS:
         return '\n'
     return f'''
  ControlMaster no
@@ -26,7 +30,7 @@ cut -d' ' -f1,2 {key}.pub""")
     conf=remote(src,"sed 's|IdentityFile /etc/owndock-pair/peer|IdentityFile "+key+"|' /etc/owndock-pair/ssh")
     # Never reuse another port's forced command or key.
     install(src,key+'.conf',(conf+link_options(export)).encode())
-    if export in (3100,9090,19610):
+    if export in POOLED_EXPORTS:
         master='od-link-master@.service'
         install(src,'/etc/systemd/system/'+master,Path(__file__).with_name(master).read_bytes(),'644')
         remote(src,f'systemctl daemon-reload && systemctl enable --now od-link-master@{export}.service')

@@ -6,7 +6,8 @@ case "${1:-}" in --apply|--dry-run) ;; *) exit 2;; esac
 limit=${OWNDOCK_RECLAIM_LIMIT:-20}
 [[ $limit =~ ^([1-9]|[1-9][0-9]|100)$ ]] || exit 2
 count=0
-summary() { echo "candidates=$count limit=$limit mode=$1"; }
+bytes=0
+summary() { echo "candidates=$count limit=$limit mode=$1 candidate_bytes=$bytes"; }
 trap 'summary "$1"' EXIT
 exec 9>/run/owndock-reclaim.lock
 flock -n 9 || exit 0
@@ -27,14 +28,15 @@ done
 images=$(docker image ls --no-trunc --filter label="$label" --format '{{.Repository}}:{{.Tag}} {{.ID}}')
 while read -r ref id; do
   [[ $ref =~ ^owndock-disposable:qa-[a-z0-9-]+$ ]] || continue
-  meta=$(docker image inspect --format '{{.Id}} {{.Created}} {{len .RepoTags}} {{len .RepoDigests}}' "$ref")
-  read -r current created tags digests <<< "$meta"
+  meta=$(docker image inspect --format '{{.Id}} {{.Created}} {{len .RepoTags}} {{len .RepoDigests}} {{.Size}}' "$ref")
+  read -r current created tags digests size <<< "$meta"
   [[ $current == "$id" && $tags == 1 && $digests == 0 ]] || continue
   timestamp=$(date -d "$created" +%s)
   ((timestamp>0 && timestamp<cutoff)) || continue
   users=$(docker ps -aq --filter ancestor="$id")
   [[ -z $users ]] || continue
   count=$((count+1))
+  if [[ $size =~ ^[0-9]{1,17}$ ]]; then bytes=$((bytes+size)); fi
   echo "expired test image $ref"
   if [[ $1 == --apply ]]; then docker image rm --no-prune "$id"; fi
   if ((count>=limit)); then break; fi
@@ -56,8 +58,42 @@ if [[ -d $base && -f $base/server && ! -e /run/od-api-roll ]]; then
     [[ -f $file && ! -L $file && -x $file && ! $file -ef $base/server ]] || continue
     read -r uid links modified <<<"$(stat -c '%u %h %Z' "$file")"
     [[ $uid == 0 && $links == 1 ]] && ((modified<cutoff)) || continue
+    size=$(stat -c %s "$file")
+    if [[ $size =~ ^[0-9]{1,17}$ ]]; then bytes=$((bytes+size)); fi
     echo "expired API rollback ${file##*/}"
     count=$((count+1))
     if [[ $1 == --apply ]]; then rm -- "$file"; fi
   done
+fi
+
+# Old staging copies can duplicate a retained rollback. Only remove an
+# identical regular binary when a different inode is retained outside staging.
+if [[ -d $base && -f $base/server && ! -e /run/od-api-roll && ! -e $base/server.pitr-stage ]]; then
+  stages=()
+  for dir in "$base"/rc[0-9]*-stage; do
+    [[ ${dir##*/} =~ ^rc[1-9][0-9]{0,5}-stage$ && -d $dir && ! -L $dir ]] || continue
+    [[ $(stat -c '%u:%a' "$dir") =~ ^0:7[05][05]$ ]] || continue
+    stages+=("$dir")
+  done
+  if ((${#stages[@]}>3)); then
+    sorted=()
+    while IFS= read -r dir; do sorted+=("$dir"); done < <(printf '%s\n' "${stages[@]}" | sort -V)
+    ((${#sorted[@]}==${#stages[@]})) || exit 1
+    stages=("${sorted[@]}")
+    for ((i=0;i+3<${#stages[@]} && count<limit;i++)); do
+      file=${stages[i]}/server
+      [[ -f $file && ! -L $file && -x $file && ! $file -ef $base/server ]] || continue
+      read -r uid links changed size <<<"$(stat -c '%u %h %Z %s' "$file")"
+      [[ $uid == 0 && $links == 1 && $size =~ ^[1-9][0-9]{0,16}$ ]] && ((changed<cutoff)) || continue
+      for backup in "${backups[@]}"; do
+        [[ -f $backup && ! -L $backup && ! $file -ef $backup ]] || continue
+        cmp -s "$file" "$backup" || continue
+        echo "duplicate staged API ${stages[i]##*/}"
+        bytes=$((bytes+size))
+        count=$((count+1))
+        if [[ $1 == --apply ]]; then rm -- "$file"; fi
+        break
+      done
+    done
+  fi
 fi

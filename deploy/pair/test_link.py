@@ -9,6 +9,10 @@ import routes
 class Link(unittest.TestCase):
     def test_isolation(self):
         self.assertNotEqual(routes.link_options(3100), routes.link_options(9090))
+        for port in (20990,19610):
+            self.assertIn('/run/od-link-%d.sock'%port, routes.link_options(port))
+        self.assertFalse(routes.link_options(20701).strip())
+        self.assertFalse(routes.link_options(20992).strip())
         with self.assertRaises(ValueError):
             routes.link_options('3100\n')
 

@@ -120,7 +120,7 @@ func runRoute(file string) error {
 	}
 	var l liveRoute
 	for port, primary := range map[int]bool{r.Listen: false, r.Export: true} {
-		server := &http.Server{Addr: loop(port), Handler: l.serve(primary), ReadHeaderTimeout: 4 * time.Second, WriteTimeout: 55 * time.Second}
+		server := &http.Server{Addr: loop(port), Handler: l.serve(primary), IdleTimeout: 16 * time.Second, ReadHeaderTimeout: 4 * time.Second, WriteTimeout: 55 * time.Second}
 		go func() { log.Fatal(server.ListenAndServe()) }()
 	}
 	var p policy
@@ -155,7 +155,7 @@ func relayIO(port string, input io.Reader, output io.Writer) error {
 func (r route) refreshRoute(l *liveRoute, p *policy, last state, dir string) state {
 	a, v := r.discover()
 	s := state{Local: a}
-	if (config{Health: "/.owndock-ready"}).healthy(loop(r.Peer)) {
+	if peerReady(loop(r.Peer)) {
 		s.Peer = loop(r.Peer)
 	}
 	if r.AllowSpare && a != "" && len(v.Mounts) == 0 && len(v.Config.Volumes) == 0 && safeEnv(v.Config.Env) && len(v.NetworkSettings.Networks) == 1 && v.NetworkSettings.IPAddress != "" {

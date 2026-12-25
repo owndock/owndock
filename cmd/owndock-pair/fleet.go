@@ -47,6 +47,8 @@ type survey struct {
 }
 type pool struct {
 	org, dir  string
+	lastPush  time.Time
+	defaults  map[string]imageDefaults
 	lock      sync.Mutex
 	exports   sync.Map
 	listeners map[int]net.Listener
@@ -82,6 +84,8 @@ func inventoryBatch(ids []string) []info {
 
 func (p *pool) inventory() map[string]identity {
 	nodes := map[string]identity{}
+	// Keep only immutable image metadata seen in the previous successful pass.
+	// inventory is serialized by pool.lock. Never retain container info or env.
 	images := make(map[string]imageDefaults)
 	raw, e := docker("ps", "-q", "--no-trunc", "--filter", "label=net.owndock.organization_id="+p.org)
 	if e != nil {
@@ -97,6 +101,9 @@ func (p *pool) inventory() map[string]identity {
 				continue
 			}
 			get := func(k string) string { return v.Config.Labels["net.owndock."+k+"_id"] }
+			if c, ok := p.defaults[v.Image]; ok && len(images) < 64 {
+				images[v.Image] = c
+			}
 			x := identity{get("project"), get("application"), get("environment"), get("runtime_target"), eligibleWithDefaults(v, images)}
 			if !id.MatchString(x.Project) || !id.MatchString(x.Application) || !id.MatchString(x.Environment) || !id.MatchString(x.Target) {
 				continue
@@ -111,6 +118,7 @@ func (p *pool) inventory() map[string]identity {
 			nodes[k] = x
 		}
 	}
+	p.defaults = images
 	return nodes
 }
 
@@ -121,8 +129,8 @@ type imageDefaults struct {
 
 func eligible(v info) bool { return eligibleWithDefaults(v, nil) }
 
-// Image defaults are immutable for a digest. Scope the cache to one inventory
-// pass and keep checking mounts, privileges and runtime overrides per container.
+// Image defaults are immutable for a digest. Always recheck mounts, privileges
+// and runtime overrides per container, even on cache hits.
 func eligibleWithDefaults(v info, images map[string]imageDefaults) bool {
 	if len(v.Mounts) != 0 || len(v.Config.Volumes) != 0 || !safeEnv(v.Config.Env) || len(v.NetworkSettings.Networks) != 1 || v.NetworkSettings.IPAddress == "" || v.HostConfig.Privileged || v.HostConfig.NetworkMode != "bridge" {
 		return false
@@ -181,7 +189,7 @@ func (p *pool) apply(rules map[string]rule, nodes map[string]identity) survey {
 				a, v = c.discover()
 			}
 			s := state{Local: a}
-			if (config{Health: "/.owndock-ready"}).healthy(loop(peer) + "/" + k) {
+			if peerReady(loop(peer) + "/" + k) {
 				s.Peer = loop(peer)
 			}
 			want := pol.step(a != "", s.Peer != "")
@@ -285,6 +293,11 @@ func (p *pool) tick() {
 func (p *pool) syncRules(key func() string) {
 	p.lock.Lock()
 	defer p.lock.Unlock()
+	// A successful push has already refreshed the peer. Keep the independent
+	// fallback loop for lost connections and never suppress controller polls.
+	if p.dir == root && time.Since(p.lastPush) < 4*time.Second {
+		return
+	}
 	nodes := p.inventory()
 	rules := readRules(p.dir + "/pair-rules.json")
 	if p.dir == root {
@@ -343,19 +356,19 @@ func runFleet(org, dir string) {
 	}
 	p := pool{org: org, dir: dir, listeners: map[int]net.Listener{}, live: map[int]*liveRoute{}, policies: map[string]*policy{}, previous: map[string]identity{}}
 	go func() {
-		srv := &http.Server{Addr: loop(20992), Handler: http.HandlerFunc(p.dispatch), ReadHeaderTimeout: 4 * time.Second, WriteTimeout: 50 * time.Second}
+		srv := &http.Server{Addr: loop(20992), Handler: http.HandlerFunc(p.dispatch), IdleTimeout: 16 * time.Second, ReadHeaderTimeout: 4 * time.Second, WriteTimeout: 50 * time.Second}
 		log.Fatal(srv.ListenAndServe())
 	}()
 	for i := 20800; i <= 20809; i += 3 {
 		l := &liveRoute{}
 		p.live[i] = l
 		for port, primary := range map[int]bool{i: false, i + 1: true} {
-			s := &http.Server{Addr: loop(port), Handler: l.serve(primary), ReadHeaderTimeout: 4 * time.Second, WriteTimeout: 50 * time.Second}
+			s := &http.Server{Addr: loop(port), Handler: l.serve(primary), IdleTimeout: 16 * time.Second, ReadHeaderTimeout: 4 * time.Second, WriteTimeout: 50 * time.Second}
 			go func() { log.Fatal(s.ListenAndServe()) }()
 		}
 	}
 	if dir == root {
-		s := &http.Server{Addr: loop(20990), ReadTimeout: 5 * time.Second, WriteTimeout: 20 * time.Second, Handler: http.HandlerFunc(p.syncHandler(syncKey))}
+		s := &http.Server{Addr: loop(20990), IdleTimeout: 16 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 20 * time.Second, Handler: http.HandlerFunc(p.syncHandler(syncKey))}
 		go func() { log.Fatal(s.ListenAndServe()) }()
 	}
 	for {
@@ -375,7 +388,13 @@ func (p *pool) syncHandler(key func() string) http.HandlerFunc {
 		}
 		p.lock.Lock()
 		defer p.lock.Unlock()
-		writeFile(filepath.Join(p.dir, "pair-rules.json"), rules)
-		json.NewEncoder(w).Encode(p.apply(rules, p.inventory()))
+		path := filepath.Join(p.dir, "pair-rules.json")
+		data, _ := json.Marshal(rules)
+		if old, err := os.ReadFile(path); err != nil || !bytes.Equal(old, data) {
+			writeFile(path, rules)
+		}
+		result := p.apply(rules, p.inventory())
+		p.lastPush = time.Now()
+		json.NewEncoder(w).Encode(result)
 	}
 }
