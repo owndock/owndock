@@ -157,8 +157,30 @@ for public_port in 80 443; do
         -f /opt/owndock-agent/current/owndock-ingress.compose.yaml down
     docker rm -f -v "$port_blocker" >/dev/null
     systemctl reset-failed owndock-ingress.service
+    # The failed gateway can briefly retain the *other* mapping. Verify both
+    # sockets are available before the next case or the unblocked start.
+    python3 - <<'PROBE'
+import socket, time
+
+deadline = time.monotonic() + 12
+while True:
+    try:
+        with socket.socket() as http, socket.socket() as https:
+            for sock, port in ((http, 80), (https, 443)):
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                sock.bind(('0.0.0.0', port))
+                sock.listen()
+        break
+    except OSError:
+        if time.monotonic() >= deadline:
+            raise
+        time.sleep(0.25)
+PROBE
 done
-systemctl enable --now owndock-ingress.service
+systemctl enable --now owndock-ingress.service || {
+    journalctl -u owndock-ingress.service --no-pager -n 25
+    fail "managed Ingress could not start after conflict tests"
+}
 assert_ingress_active
 printf '%s\n' preserved-ingress-state > /var/lib/owndock-ingress/data/systemd-preserved-state
 chown owndock-ingress:owndock-agent /var/lib/owndock-ingress/data/systemd-preserved-state
