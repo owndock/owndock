@@ -65,6 +65,15 @@ func keyFor(org string, x identity) string {
 // Inspect bounded batches to avoid starting a Docker CLI per container.
 // A disappearing container may yield partial output. Keep only requested IDs.
 func inventoryBatch(ids []string) []info {
+	if localEngine != nil {
+		var result []info
+		for _, cid := range ids {
+			if v, err := inspect(cid); err == nil && v.State.Running {
+				result = append(result, v)
+			}
+		}
+		return result
+	}
 	args := []string{"inspect", "--type", "container", "--format", "{{json .}}"}
 	raw, _ := docker(append(args, ids...)...)
 	allowed := make(map[string]bool, len(ids))
@@ -87,7 +96,7 @@ func (p *pool) inventory() map[string]identity {
 	// Keep only immutable image metadata seen in the previous successful pass.
 	// inventory is serialized by pool.lock. Never retain container info or env.
 	images := make(map[string]imageDefaults)
-	raw, e := docker("ps", "-q", "--no-trunc", "--filter", "label=net.owndock.organization_id="+p.org)
+	raw, e := runningIDs([]string{"net.owndock.organization_id=" + p.org})
 	if e != nil {
 		return nodes
 	}
@@ -137,7 +146,7 @@ func eligibleWithDefaults(v info, images map[string]imageDefaults) bool {
 	}
 	c, ok := images[v.Image]
 	if !ok {
-		raw, e := docker("image", "inspect", "--format", "{{json .Config}}", v.Image)
+		raw, e := imageConfig(v.Image)
 		if e != nil || json.Unmarshal([]byte(raw), &c) != nil {
 			return false
 		}
@@ -348,7 +357,23 @@ func (p *pool) syncRules(key func() string) {
 		}
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].Key < items[j].Key })
-	writeFile(p.dir+"/pair-catalog.json", map[string]any{"organization": p.org, "updated": time.Now().Unix(), "items": items})
+	p.publish(items, time.Now().Unix())
+}
+
+// A changed health report is published immediately. Refresh unchanged reports
+// every 12 seconds, well inside the 45-second consumer freshness window.
+func (p *pool) publish(items []report, now int64) {
+	path := filepath.Join(p.dir, "pair-catalog.json")
+	catalog := map[string]any{"organization": p.org, "items": items}
+	var previous struct{ Updated int64 }
+	if data, err := os.ReadFile(path); err == nil && json.Unmarshal(data, &previous) == nil && previous.Updated > 0 && previous.Updated <= now && now-previous.Updated < 12 {
+		catalog["updated"] = previous.Updated
+		if raw, err := json.Marshal(catalog); err == nil && bytes.Equal(raw, data) {
+			return
+		}
+	}
+	catalog["updated"] = now
+	writeFile(path, catalog)
 }
 func runFleet(org, dir string) {
 	if !id.MatchString(org) {

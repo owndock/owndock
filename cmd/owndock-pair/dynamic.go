@@ -43,11 +43,7 @@ func (r route) matches(v info) bool {
 	return true
 }
 func (r route) discover() (string, info) {
-	args := []string{"ps", "-q", "--no-trunc"}
-	for _, l := range r.labels() {
-		args = append(args, "--filter", "label="+l)
-	}
-	raw, err := docker(args...)
+	raw, err := runningIDs(r.labels())
 	if err != nil {
 		return "", info{}
 	}

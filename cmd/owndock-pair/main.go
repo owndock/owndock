@@ -107,6 +107,18 @@ type info struct {
 
 func inspect(cid string) (info, error) {
 	var v info
+	if localEngine != nil {
+		if !containerID.MatchString(cid) && !(strings.HasPrefix(cid, "od-web-") && id.MatchString(strings.TrimPrefix(cid, "od-web-"))) {
+			return v, errors.New("invalid container reference")
+		}
+		if err := localEngine.get("containers/"+cid+"/json", &v); err != nil {
+			return info{}, err
+		}
+		if !containerID.MatchString(v.ID) || (containerID.MatchString(cid) && cid != v.ID) {
+			return info{}, errors.New("unexpected container ID")
+		}
+		return v, nil
+	}
 	raw, e := docker("inspect", "--type", "container", "--format", "{{json .}}", cid)
 	if e != nil {
 		return v, e
@@ -118,11 +130,7 @@ func (c config) labels() []string {
 	return []string{"net.owndock.project_id=" + c.Project, "net.owndock.application_id=" + c.Application, "net.owndock.environment_id=" + c.Environment, "net.owndock.runtime_target_id=" + c.Target}
 }
 func (c config) primary() string {
-	args := []string{"ps", "-q", "--no-trunc"}
-	for _, l := range c.labels() {
-		args = append(args, "--filter", "label="+l)
-	}
-	raw, e := docker(args...)
+	raw, e := runningIDs(c.labels())
 	if e != nil {
 		return ""
 	}
@@ -182,7 +190,7 @@ func (c config) spare(want bool) (string, error) {
 }
 func (c config) spareNamed(want bool, name string) (string, error) {
 	const label = "net.owndock.pair"
-	cid, e := docker("ps", "-aq", "--no-trunc", "--filter", "name=^/"+name+"$")
+	cid, e := spareID(name)
 	if e != nil {
 		return "", e
 	}
@@ -238,10 +246,12 @@ func main() {
 		return
 	}
 	if len(os.Args) == 4 && os.Args[1] == "fleet" {
+		initEngine()
 		runFleet(os.Args[2], os.Args[3])
 		return
 	}
 	if len(os.Args) == 3 && os.Args[1] == "route" {
+		initEngine()
 		log.Fatal(runRoute(os.Args[2]))
 	}
 	if len(os.Args) == 3 && os.Args[1] == "relay" {
@@ -261,6 +271,7 @@ func main() {
 	if e != nil || json.Unmarshal(b, &c) != nil || !c.valid() {
 		log.Fatal("invalid pair config")
 	}
+	initEngine()
 	for port, primary := range map[int]bool{19580: false, 19581: true} {
 		server := &http.Server{Addr: fmt.Sprintf("127.0.0.1:%d", port), Handler: handler(primary), ReadHeaderTimeout: 4 * time.Second, WriteTimeout: 55 * time.Second}
 		go func() { log.Fatal(server.ListenAndServe()) }()
