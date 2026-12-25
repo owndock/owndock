@@ -20,7 +20,7 @@ OwnDock 的 BSON 存储契约由自身领域模型决定：资源 `_id` 使用�
 
 ## 配置
 
-MongoDB 默认关闭。启用配置示例：
+社区版新安装采用每个服务进程最多 32 个池连接、空闲 90 秒回收的配置。已有安装保留原值。以下为配置示例。
 
 ```yaml
 database:
@@ -31,9 +31,9 @@ database:
     database: owndock
     connect_timeout: 10s
     operation_timeout: 5s
-    max_idle_time: 5m
+    max_idle_time: 90s
     min_pool_size: 0
-    max_pool_size: 100
+    max_pool_size: 32
 ```
 
 连接串从 `uri_env` 指定的环境变量，或从 `uri_file` 指定的绝对路径二选一读取；同时配置或都不配置会拒绝启动。文件必须是最多 8 KiB 的普通文件，不能是符号链接或允许 group/world 写入，且只能包含一个非空行。连接串不写入配置模板、日志或版本库；回归测试还会分别制造连接串解析失败、错误密码、错误 CA 和目标不可达，确保向上传递的启动错误不包含完整 URI、用户名或密码。Compose 基线使用文件型 Secret，并分离 root 初始化身份、仅可读写 `owndock` 数据库的应用身份，以及只挂载到 Mongo 容器的 `backup`/`restore` 操作身份。生产连接必须校验服务端证书并要求 TLS；证书和 CA 的签发、轮换与挂载仍由部署环境负责。生产环境还需要经过容量与故障转移验证的 Replica Set。

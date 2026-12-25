@@ -683,3 +683,18 @@ func inventoryChunkResources(chunks []transport.Chunk) int {
 	}
 	return total
 }
+
+func TestInventoryRetryBackoffAndCancellation(t *testing.T) {
+	delay := defaultAgentInventoryRetryDelay
+	for _, ms := range []time.Duration{200, 400, 500, 500} {
+		delay = nextInventoryDelay(delay)
+		if delay != ms*time.Millisecond {
+			t.Fatalf("retry delay: %s", delay)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if waitForInventoryRetry(ctx, delay) {
+		t.Fatal("retried after cancellation")
+	}
+}

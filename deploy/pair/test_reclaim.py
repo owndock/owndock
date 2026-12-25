@@ -33,6 +33,14 @@ esac''',
                 path = base/name
                 path.write_text('#!/bin/bash\n'+content)
                 path.chmod(0o700)
+            for limit, code in [('1', 0), ('0', 2), ('101', 2), ('-1', 2)]:
+                run = subprocess.run(['bash','-c',script,'reclaim','--dry-run'], cwd=tmp,
+                                     env=dict(os.environ, PATH=tmp+':'+os.environ['PATH'],
+                                              OWNDOCK_RECLAIM_LIMIT=limit), capture_output=True)
+                self.assertEqual(run.returncode,code)
+                if not code:
+                    self.assertIn(b'candidates=1 limit=1',run.stdout)
+                    self.assertNotIn(b'expired test image',run.stdout)
             for flag in ('--dry-run', '--apply'):
                 subprocess.run(['bash','-c',script,'reclaim',flag], cwd=tmp,
                                env=dict(os.environ, PATH=tmp+':'+os.environ['PATH']),

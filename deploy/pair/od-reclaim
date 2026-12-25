@@ -2,6 +2,12 @@
 # Explicitly disposable test resources only. No volumes, system prune or force.
 set -euo pipefail
 case "${1:-}" in --apply|--dry-run) ;; *) exit 2;; esac
+# Bound work per nightly run on small nodes. The same limit applies to previews.
+limit=${OWNDOCK_RECLAIM_LIMIT:-20}
+[[ $limit =~ ^([1-9]|[1-9][0-9]|100)$ ]] || exit 2
+count=0
+summary() { echo "candidates=$count limit=$limit mode=$1"; }
+trap 'summary "$1"' EXIT
 exec 9>/run/owndock-reclaim.lock
 flock -n 9 || exit 0
 cutoff=$(( $(date +%s) - 7*86400 ))
@@ -13,8 +19,10 @@ for id in $containers; do
   [[ $status == exited && $policy == no && $mounts == 0 ]] || continue
   timestamp=$(date -d "$finished" +%s)
   ((timestamp>0 && timestamp<cutoff)) || continue
+  count=$((count+1))
   echo "expired test container $id"
   if [[ $1 == --apply ]]; then docker rm "$id"; fi
+  if ((count>=limit)); then exit 0; fi
 done
 images=$(docker image ls --no-trunc --filter label="$label" --format '{{.Repository}}:{{.Tag}} {{.ID}}')
 while read -r ref id; do
@@ -26,6 +34,8 @@ while read -r ref id; do
   ((timestamp>0 && timestamp<cutoff)) || continue
   users=$(docker ps -aq --filter ancestor="$id")
   [[ -z $users ]] || continue
+  count=$((count+1))
   echo "expired test image $ref"
   if [[ $1 == --apply ]]; then docker image rm --no-prune "$id"; fi
+  if ((count>=limit)); then break; fi
 done <<< "$images"

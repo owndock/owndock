@@ -11,7 +11,7 @@ Self-hosted delivery and operations for Docker. Connect a Git repository, build 
 
 ![Operations overview and service topology](docs/assets/overview.png)
 
-**UI 2.2** shows ready targets, active deployments and running containers on the overview. With dual-node routing enabled, organization owners can open an application workspace for the selected environment directly from the topology.
+**UI 2.3** brings repositories, pipelines, builds and images together under CI/CD. Inspect running instances and recent deployments by environment. Host inventory loads one tab at a time.
 
 *All screenshots show the actual console with synthetic data.*
 
@@ -46,7 +46,13 @@ flowchart LR
 ```
 
 <details>
-<summary>Explore the console · 7 screenshots</summary>
+<summary>Explore the console · 8 screenshots</summary>
+
+### Quick Git deployment
+
+On the Pipelines page, maintainers select an application, connected Git repository, branch, Dockerfile, image repository and ready Agent target. Confirm to save the pipeline and start a build. Each successful build updates the selected development environment.
+
+![Quick Git deployment wizard](docs/assets/quick.png)
 
 ### Pipelines
 
@@ -56,7 +62,7 @@ Review the Git ref, checks, image repository and automatic deployment targets.
 
 ### Build details
 
-Select a stage to filter its logs and investigate a failed check.
+Track stage progress and jump to the active or failed stage to filter its logs.
 
 ![Build details](docs/assets/delivery.png)
 
@@ -68,7 +74,7 @@ Switch environments to check the latest deployment update, compare latency with 
 
 ### Containers
 
-Filter by running, unhealthy or exited containers. Open the last hour of metrics on demand or enable a 30-second refresh.
+Filter containers by state, then narrow the current page by name, ID or image. Open the last hour of metrics on demand or enable a 30-second refresh.
 
 ![Container health](docs/assets/containers.png)
 

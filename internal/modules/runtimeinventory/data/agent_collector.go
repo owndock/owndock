@@ -224,6 +224,7 @@ func (c *AgentCollector) dispatch(
 	}
 	dispatchContext, cancel := context.WithTimeout(ctx, c.commandTimeout)
 	defer cancel()
+	delay := c.retryDelay
 	for {
 		commandID, err := c.newID()
 		if err != nil {
@@ -243,7 +244,8 @@ func (c *AgentCollector) dispatch(
 		)
 		if err != nil {
 			if transientInventoryDispatchError(err) &&
-				waitForInventoryRetry(dispatchContext, c.retryDelay) {
+				waitForInventoryRetry(dispatchContext, delay) {
+				delay = nextInventoryDelay(delay)
 				continue
 			}
 			return agentprotocol.AgentCommandResult{},
@@ -269,6 +271,12 @@ func transientInventoryDispatchError(err error) bool {
 	return errors.Is(err, biz.ErrAgentNotConnected) ||
 		errors.Is(err, biz.ErrAgentDisconnected) ||
 		errors.Is(err, biz.ErrAgentBackpressure)
+}
+
+// Limit dispatch pressure during outages. Each new command starts at the
+// original delay and remains bounded by the same cancellation deadline.
+func nextInventoryDelay(delay time.Duration) time.Duration {
+	return min(2*delay, 500*time.Millisecond)
 }
 
 func waitForInventoryRetry(ctx context.Context, delay time.Duration) bool {

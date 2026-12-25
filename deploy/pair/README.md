@@ -315,3 +315,5 @@ python3 deploy/pair/install_ingress.py /tmp/od-ingress control-host standby-host
 双节点安装器启用 od-reclaim.timer，每天按主机时间 04:45 检查。可以用 `/usr/local/bin/od-reclaim --dry-run` 查看候选。清理对象必须有 `net.owndock.disposable=true` 标签。容器须退出超过七天、无挂载且无重启策略。镜像须创建超过七天、无容器引用、无仓库摘要且只有一个 `owndock-disposable:qa-*` 标签。不会删除卷或强制删除资源。带数据卷的演练残留需要人工核对。
 
 升级旧的 19580 入口时，逐台在 root 专用目录 `/var/lib/owndock-pair/rc12` 放置经核对的可执行文件 `candidate`，通过 systemd-run 执行 `roll-entry`。脚本使用临时回环端口 19583 和 19584，依赖 iptables、curl 和 ss。只在上一台的入口检查正常、临时规则已撤销后再操作下一台。旧程序保留为 previous。该脚本不更新其他监听端口或数据库。
+
+每天每台主机最多处理 20 个候选资源。环境变量 OWNDOCK_RECLAIM_LIMIT 可设为 1 到 100。预览使用相同上限，候选数不代表成功删除的数量。
