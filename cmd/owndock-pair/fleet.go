@@ -59,30 +59,56 @@ func keyFor(org string, x identity) string {
 	h := sha256.Sum256([]byte(org + x.Project + x.Application + x.Environment))
 	return fmt.Sprintf("%x", h[:16])
 }
+
+// Inspect bounded batches to avoid starting a Docker CLI per container.
+// A disappearing container may yield partial output. Keep only requested IDs.
+func inventoryBatch(ids []string) []info {
+	args := []string{"inspect", "--type", "container", "--format", "{{json .}}"}
+	raw, _ := docker(append(args, ids...)...)
+	allowed := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		allowed[id] = true
+	}
+	var result []info
+	for _, line := range strings.Split(raw, "\n") {
+		var v info
+		if json.Unmarshal([]byte(line), &v) == nil && allowed[v.ID] {
+			result = append(result, v)
+			delete(allowed, v.ID)
+		}
+	}
+	return result
+}
+
 func (p *pool) inventory() map[string]identity {
 	nodes := map[string]identity{}
 	raw, e := docker("ps", "-q", "--no-trunc", "--filter", "label=net.owndock.organization_id="+p.org)
 	if e != nil {
 		return nodes
 	}
-	for _, cid := range strings.Fields(raw) {
-		v, e := inspect(cid)
-		if e != nil {
-			continue
-		}
-		get := func(k string) string { return v.Config.Labels["net.owndock."+k+"_id"] }
-		x := identity{get("project"), get("application"), get("environment"), get("runtime_target"), eligible(v)}
-		if !id.MatchString(x.Project) || !id.MatchString(x.Application) || !id.MatchString(x.Environment) || !id.MatchString(x.Target) {
-			continue
-		}
-		k := keyFor(p.org, x)
-		if prev, ok := nodes[k]; ok {
-			if prev.Target != x.Target {
-				x.Target = ""
+	ids := strings.Fields(raw)
+	for len(ids) > 0 {
+		n := min(len(ids), 12)
+		batch := inventoryBatch(ids[:n])
+		ids = ids[n:]
+		for _, v := range batch {
+			if v.Config.Labels["net.owndock.organization_id"] != p.org {
+				continue
 			}
-			x.Safe = x.Safe && prev.Safe
+			get := func(k string) string { return v.Config.Labels["net.owndock."+k+"_id"] }
+			x := identity{get("project"), get("application"), get("environment"), get("runtime_target"), eligible(v)}
+			if !id.MatchString(x.Project) || !id.MatchString(x.Application) || !id.MatchString(x.Environment) || !id.MatchString(x.Target) {
+				continue
+			}
+			k := keyFor(p.org, x)
+			if prev, ok := nodes[k]; ok {
+				if prev.Target != x.Target {
+					x.Target = ""
+				}
+				x.Safe = x.Safe && prev.Safe
+			}
+			nodes[k] = x
 		}
-		nodes[k] = x
 	}
 	return nodes
 }

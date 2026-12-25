@@ -1,0 +1,9 @@
+[Unit]
+Description=Release failed OwnDock socket instance metadata
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/od-link-gc --apply
+Nice=15
+NoNewPrivileges=yes
+ProtectSystem=full
+ProtectHome=yes

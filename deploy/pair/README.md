@@ -329,3 +329,23 @@ the running cgroup limit. This reserves 128 MiB including overhead in addition
 to the normal host reserve. Keep the default budget if the limit cannot be
 enforced. Wait for an idle window and verify both listeners before switching.
 Remove the temporary drop-in after the bridge stops and reload systemd.
+
+### Link recovery and resource limits
+
+Each high-frequency export (3100, 9090, 19610) uses its own supervised
+SSH control socket. Other exports retain direct connections. The hourly
+od-link-gc timer releases failed per-connection systemd state without
+deleting journal records or restarting active units. Preview with
+`od-link-gc --dry-run`. The nightly od-reclaim job also retains the two
+latest eligible API rollback binaries and skips files changed within seven
+days, hard links and active upgrades. Preview with `od-reclaim --dry-run`.
+
+For Git redundancy, supervise a second SSH process on the build host
+with the same verified host and `-R 127.0.0.1:19847:127.0.0.1:19846`.
+Use BatchMode, ExitOnForwardFailure and server heartbeats on both links.
+After verifying both forwards, set `OWNDOCK_WORKER_REF_STANDBY=1` in the
+protected refs.env and reload the API via a rolling upgrade. Transient
+transport and gateway failures allow one more read within the request
+deadline. No build or deployment is resubmitted. System checks expect
+anonymous requests to be rejected. They do not verify repository access.
+Both forwards still require the build host.

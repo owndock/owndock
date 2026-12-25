@@ -41,7 +41,7 @@ func TestFleetLifecycle(t *testing.T) {
 if [ "$1" = "$FAIL_COMMAND" ]; then exit 1; fi
 case "$1" in
 ps) if [ "$2" = "-aq" ]; then echo "$SPARE"; else echo "$NODES"; fi;;
-inspect) if [ "$6" = missing ]; then exit 1; fi; cat "$FIX/info";;
+inspect) shift 5; status=0; for id in "$@"; do if [ "$id" = missing ]; then status=1; else cat "$FIX/info"; echo; fi; done; exit "$status";;
 image) echo '{}';;
 run) echo main;;
 rm) echo "$@" >> "$FIX/removed";;
@@ -52,6 +52,12 @@ esac`), 0700); err != nil {
 	t.Setenv("PATH", d+":"+os.Getenv("PATH"))
 	t.Setenv("FIX", d)
 	t.Setenv("NODES", "missing main main")
+	if got := inventoryBatch([]string{"missing", "main", "main"}); len(got) != 1 || got[0].ID != "main" {
+		t.Fatal("partial batch")
+	}
+	if len(inventoryBatch([]string{"foreign"})) != 0 {
+		t.Fatal("unexpected container")
+	}
 	t.Setenv("SPARE", "")
 	old, transport := client, http.DefaultTransport
 	defer func() { client = old; http.DefaultTransport = transport }()

@@ -1,0 +1,18 @@
+#!/bin/bash
+# Drop only completed, failed, socket-activated SSH instances. Keep journal evidence.
+set -euo pipefail
+case ${1:-} in --apply|--dry-run) ;; *) exit 2;; esac
+export LC_ALL=C
+failed=$(systemctl list-units --no-legend --no-pager --plain --full --state=failed --type=service)
+units=()
+while read -r unit load active rest; do
+  [[ $unit =~ ^(od-link-[0-9]{1,5}|owndock-pair-link|od-cloud-agent)@[0-9]+-127\.0\.0\.1:[0-9]+-127\.0\.0\.1:[0-9]+\.service$ ]] || continue
+  [[ $load == loaded && $active == failed ]] || continue
+  units+=("$unit")
+done <<<"$failed"
+echo "expired link instances: ${#units[@]}"
+if [[ $1 == --apply ]]; then
+  for ((i=0;i<${#units[@]};i+=64)); do
+    systemctl reset-failed "${units[@]:i:64}"
+  done
+fi

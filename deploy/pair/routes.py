@@ -3,6 +3,16 @@ from install import install,remote,replace_peer_key
 from pathlib import Path
 import sys,json,re
 
+def link_options(export):
+    if not isinstance(export,int) or not 1 <= export <= 65535:
+        raise ValueError('invalid port')
+    if export not in (3100,9090,19610):
+        return '\n'
+    return f'''
+ ControlMaster no
+ ControlPath /run/od-link-{export}.sock
+'''
+
 def link(src,dst,local,export):
     if not all(re.fullmatch('[a-zA-Z0-9.-]+',x) for x in (src,dst)) or src==dst:raise ValueError('invalid peers')
     key=f'/etc/owndock-pair/link-{export}'
@@ -14,7 +24,12 @@ cut -d' ' -f1,2 {key}.pub""")
     data=replace_peer_key(previous,f'/usr/local/bin/od-route relay {export}',pub)
     install(dst,auth,data,'644')
     conf=remote(src,"sed 's|IdentityFile /etc/owndock-pair/peer|IdentityFile "+key+"|' /etc/owndock-pair/ssh")
-    install(src,key+'.conf',(conf+'\n').encode())
+    # Never reuse another port's forced command or key.
+    install(src,key+'.conf',(conf+link_options(export)).encode())
+    if export in (3100,9090,19610):
+        master='od-link-master@.service'
+        install(src,'/etc/systemd/system/'+master,Path(__file__).with_name(master).read_bytes(),'644')
+        remote(src,f'systemctl daemon-reload && systemctl enable --now od-link-master@{export}.service')
     unit=f'od-link-{local}'
     base='/etc/systemd/system/'+unit
     install(src,base+'.socket',f"""[Socket]

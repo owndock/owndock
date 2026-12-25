@@ -39,3 +39,25 @@ while read -r ref id; do
   if [[ $1 == --apply ]]; then docker image rm --no-prune "$id"; fi
   if ((count>=limit)); then break; fi
 done <<< "$images"
+
+# Keep at least two prior API binaries. Only prune old, root-owned, regular
+# single-link rollback files created by roll-api.sh, never the live executable.
+base=/opt/owndock-control
+if [[ -d $base && -f $base/server && ! -e /run/od-api-roll ]]; then
+  shopt -s nullglob
+  backups=()
+  for candidate in "$base"/server.before-????????T??????Z-*; do
+    [[ ${candidate##*/} =~ ^server\.before-[0-9]{8}T[0-9]{6}Z-[0-9]+$ && -f $candidate && ! -L $candidate && -x $candidate && ! $candidate -ef $base/server ]] || continue
+    [[ $(stat -c %u "$candidate") == 0 ]] && backups+=("$candidate")
+  done
+  for ((i=0;i+2<${#backups[@]} && count<limit;i++)); do
+    file=${backups[i]}
+    [[ ${file##*/} =~ ^server\.before-[0-9]{8}T[0-9]{6}Z-[0-9]+$ ]] || continue
+    [[ -f $file && ! -L $file && -x $file && ! $file -ef $base/server ]] || continue
+    read -r uid links modified <<<"$(stat -c '%u %h %Z' "$file")"
+    [[ $uid == 0 && $links == 1 ]] && ((modified<cutoff)) || continue
+    echo "expired API rollback ${file##*/}"
+    count=$((count+1))
+    if [[ $1 == --apply ]]; then rm -- "$file"; fi
+  done
+fi

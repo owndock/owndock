@@ -39,3 +39,34 @@ func TestWorkerRefValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestRefRecovery(t *testing.T) {
+	old := http.DefaultTransport
+	defer func() { http.DefaultTransport = old }()
+	t.Setenv("OWNDOCK_WORKER_REF_STANDBY", "1")
+	for _, code := range []int{0, 502, 503, 504, 403, 404, 429, 200} {
+		count := 0
+		http.DefaultTransport = refTransport(func(r *http.Request) (*http.Response, error) {
+			count++
+			if r.URL.Port() != []string{"19846", "19847"}[count-1] {
+				t.Fatal("wrong port")
+			}
+			status := code
+			if count == 2 {
+				status = 200
+			}
+			if status == 0 {
+				return nil, io.EOF
+			}
+			return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader("ok"))}, nil
+		})
+		_, status := readWorkerRef(t.Context(), "refs/heads/main", "test")
+		if code == 0 || code >= 502 {
+			if status != 200 || count != 2 {
+				t.Fatal(code)
+			}
+		} else if status != code || count != 1 {
+			t.Fatal(code)
+		}
+	}
+}

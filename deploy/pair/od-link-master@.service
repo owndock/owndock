@@ -1,0 +1,14 @@
+[Unit]
+Description=OwnDock private SSH connection for export %i
+After=network-online.target
+[Service]
+ExecStartPre=/usr/bin/rm -f /run/od-link-%i.sock
+ExecStart=/usr/bin/ssh -MN -o ControlPersist=no -S /run/od-link-%i.sock -F /etc/owndock-pair/link-%i.conf peer
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=full
+MemoryLimit=24M
+[Install]
+WantedBy=multi-user.target

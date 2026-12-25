@@ -56,6 +56,23 @@ def lifecycle(rows):
             events.append(dict(common,action='drill_finished',started=row['started']+round(row['duration_ms']/1000),state=row['state']))
     return events
 
+def ref_checks():
+    # No credentials or outbound GitHub requests. A functioning resolver denies
+    # anonymous requests on each configured loopback socket.
+    env=Path('refs.env')
+    if not env.is_file():
+        return {}
+    try:
+        flags=env.read_text().splitlines()
+    except (OSError,UnicodeError):
+        return {}
+    result={}
+    if any(line.startswith('OWNDOCK_WORKER_SOURCE_ID=') for line in flags):
+        result['Git primary']=(19846,'/ref',403)
+        if 'OWNDOCK_WORKER_REF_STANDBY=1' in flags:
+            result['Git standby']=(19847,'/ref',403)
+    return result
+
 def update():
     now=int(time.time())
     prior=read(root/'status.json')
@@ -88,7 +105,7 @@ def update():
             not (i.get('rule') or {}).get('enabled') or i['local'] or i['peer'] for i in catalog.get('items',[])) else 3
     if Path('cloud-audit.json').exists():
         probes.pop('审计归档',None)
-    for name,args in checks.items():
+    for name,args in {**checks,**ref_checks()}.items():
         probes[name]=0 if probe(*args) else prior.get('probes',{}).get(name,0)+1
     last=read(Path('verified-backup.json'))
     probes['Offsite backup']=0 if fresh_sample(last.get('verified',0),93600) else 3

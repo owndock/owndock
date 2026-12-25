@@ -1,0 +1,50 @@
+import os
+from pathlib import Path
+import tempfile
+import unittest
+import subprocess
+import routes
+
+
+class Link(unittest.TestCase):
+    def test_isolation(self):
+        self.assertNotEqual(routes.link_options(3100), routes.link_options(9090))
+        with self.assertRaises(ValueError):
+            routes.link_options('3100\n')
+
+    def test_cleanup_selection(self):
+        with tempfile.TemporaryDirectory() as d:
+            ctl = Path(d)/'systemctl'
+            ctl.write_text("""#!/bin/bash
+if [[ $1 == list-units ]]; then
+  for unit in od-link-19090 od-cloud-agent owndock-pair-link other; do
+    echo "$unit@4-127.0.0.1:19090-127.0.0.1:40000.service loaded failed failed"
+  done
+  echo 'od-link-1@1-127.0.0.1:1-127.0.0.1:1.service loaded active running'
+  echo 'owndock-control.service loaded failed failed'
+else
+  echo "$@" >>calls
+fi
+""")
+            ctl.chmod(0o700)
+            for flag in ('--dry-run','--apply'):
+                subprocess.run(['bash',str(Path(__file__).resolve().with_name('od-link-gc')),flag],
+                               env=dict(os.environ,PATH=d+':'+os.environ['PATH']),cwd=d,check=True)
+                if flag=='--dry-run':
+                    self.assertFalse((Path(d)/'calls').exists())
+            args=(Path(d)/'calls').read_text().split()
+            self.assertEqual([a.split('@')[0] for a in args],
+                             ['reset-failed','od-link-19090','od-cloud-agent','owndock-pair-link'])
+
+    def test_git_probes(self):
+        from unittest.mock import patch
+        import cloud_ops
+        with patch.object(cloud_ops,'Path') as path:
+            env=path.return_value
+            env.is_file.return_value=False
+            self.assertEqual(cloud_ops.ref_checks(),{})
+            env.is_file.return_value=True
+            env.read_text.return_value='OWNDOCK_WORKER_SOURCE_ID=r'
+            self.assertEqual(cloud_ops.ref_checks(),{'Git primary':(19846,'/ref',403)})
+            env.read_text.return_value+='\nOWNDOCK_WORKER_REF_STANDBY=1'
+            self.assertEqual(cloud_ops.ref_checks()['Git standby'],(19847,'/ref',403))
