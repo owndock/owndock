@@ -158,6 +158,12 @@ func peerReady(address string) bool {
 	return healthCheck(peerProbes, "http://"+address+"/.owndock-ready")
 }
 
+// Reuse only the restricted hop. The peer still checks its current primary
+// on a fresh connection for every request, including after a deployment.
+func (c config) peerHealthy(address string) bool {
+	return healthCheck(peerProbes, "http://"+address+c.Health)
+}
+
 func (c config) healthy(a string) bool {
 	if a == "" {
 		return false
@@ -273,7 +279,7 @@ func main() {
 	}
 	initEngine()
 	for port, primary := range map[int]bool{19580: false, 19581: true} {
-		server := &http.Server{Addr: fmt.Sprintf("127.0.0.1:%d", port), Handler: handler(primary), ReadHeaderTimeout: 4 * time.Second, WriteTimeout: 55 * time.Second}
+		server := &http.Server{Addr: fmt.Sprintf("127.0.0.1:%d", port), Handler: handler(primary), IdleTimeout: 16 * time.Second, ReadHeaderTimeout: 4 * time.Second, WriteTimeout: 55 * time.Second}
 		go func() { log.Fatal(server.ListenAndServe()) }()
 	}
 	var p policy
@@ -285,7 +291,7 @@ func main() {
 
 func (c config) refresh(p *policy, dir string) {
 	s := state{Local: c.primary()}
-	if c.healthy("127.0.0.1:19582") {
+	if c.peerHealthy("127.0.0.1:19582") {
 		s.Peer = "127.0.0.1:19582"
 	}
 	var e error
