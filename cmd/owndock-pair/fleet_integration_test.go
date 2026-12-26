@@ -332,3 +332,30 @@ func TestPeerSkipsOnlyRecentPush(t *testing.T) {
 		t.Fatal("lost peer fallback")
 	}
 }
+
+func TestDynamicIdleDrain(t *testing.T) {
+	s := dynamicServer(&liveRoute{})
+	if s.IdleTimeout != 16*time.Second || s.WriteTimeout != 50*time.Second {
+		t.Fatal("dynamic handoff limits")
+	}
+	s.IdleTimeout = 100 * time.Millisecond
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go s.Serve(l)
+	defer s.Close()
+	c, err := net.DialTimeout("tcp", l.Addr().String(), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(3 * time.Second))
+	if _, err = io.WriteString(c, "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := io.ReadAll(c)
+	if err != nil || !strings.HasPrefix(string(raw), "HTTP/1.1 503") {
+		t.Fatal("idle connection was not drained", err)
+	}
+}

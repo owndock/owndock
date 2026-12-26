@@ -22,6 +22,12 @@ func (p *pool) dispatch(w http.ResponseWriter, r *http.Request) {
 	http.Error(w, "no route", http.StatusServiceUnavailable)
 }
 
+// Match the fixed-port pool so idle forwarded clients cannot pin a listener
+// indefinitely during a rolling handoff.
+func dynamicServer(l *liveRoute) *http.Server {
+	return &http.Server{Handler: l.serve(false), IdleTimeout: 16 * time.Second, ReadHeaderTimeout: 4 * time.Second, WriteTimeout: 50 * time.Second}
+}
+
 func (p *pool) allocate(port int) *liveRoute {
 	if port < 21000 || port > 21063 {
 		return nil
@@ -34,7 +40,7 @@ func (p *pool) allocate(port int) *liveRoute {
 		return nil
 	}
 	l := &liveRoute{}
-	srv := &http.Server{Handler: l.serve(false), ReadHeaderTimeout: 4 * time.Second, WriteTimeout: 50 * time.Second}
+	srv := dynamicServer(l)
 	p.live[port] = l
 	p.listeners[port] = ln
 	go srv.Serve(ln)
