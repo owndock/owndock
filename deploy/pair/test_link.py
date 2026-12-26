@@ -52,3 +52,18 @@ fi
             self.assertEqual(cloud_ops.ref_checks(),{'Git primary':(19846,'/ref',403)})
             env.read_text.return_value+='\nOWNDOCK_WORKER_REF_STANDBY=1'
             self.assertEqual(cloud_ops.ref_checks()['Git standby'],(19847,'/ref',403))
+
+class CapacityLink(unittest.TestCase):
+    def test_read_only_fallback(self):
+        from unittest.mock import patch
+        import sys
+        with patch.object(sys,"path",[str(Path(__file__).resolve().parent.parent)]+sys.path):
+            import cloud_capacity
+        for exc in (subprocess.TimeoutExpired('ssh',4),subprocess.CalledProcessError(255,'ssh')):
+            with patch.object(subprocess,'check_output',side_effect=[exc,b'ok']) as call:
+                self.assertEqual(cloud_capacity.read_capacity(),b'ok')
+                first,second=[c[0][0] for c in call.call_args_list]
+                self.assertEqual(first[2],'/run/od-capacity-link/peer')
+                self.assertEqual(second[2],'none')
+                self.assertEqual(first[3:],second[3:])
+                self.assertEqual(first[-1],'capacity')

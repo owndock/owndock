@@ -8,6 +8,9 @@ tmp=$(mktemp -d /var/lib/owndock-control/backup.XXXXXXXX)
 trap 'rm -rf -- "$tmp"' EXIT
 export RESTIC_PASSWORD_FILE=/etc/owndock-pair/control-recovery.key
 export RESTIC_REPOSITORY=$tmp/repo
+if [[ ${OWNDOCK_COMPACT_BACKUP:-0} == 1 ]]; then
+ export GOMAXPROCS=1 GOMEMLIMIT=52MiB RESTIC_READ_CONCURRENCY=1 RESTIC_PACK_SIZE=4 RESTIC_COMPRESSION=off
+fi
 r(){ /usr/local/bin/owndock-restic --no-cache "$@"; }
 peer(){ ssh -T -F /etc/owndock-pair/control-backup.conf peer "$@"; }
 if [[ ${1:-} == stream-db ]]; then

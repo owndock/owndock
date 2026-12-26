@@ -3,12 +3,21 @@ import json,os,subprocess,time,grp
 from pathlib import Path
 from capacity import sample
 
+def read_capacity():
+    # Use the export identity only. Retry a broken multiplexed connection
+    # once over a fresh transport for this read-only command.
+    args=['-o','BatchMode=yes','-i','/etc/owndock-pair/export','-F','/etc/owndock-pair/ssh','-T','peer','capacity']
+    try:
+        return subprocess.check_output(['ssh','-S','/run/od-capacity-link/peer']+args,timeout=4)
+    except (subprocess.TimeoutExpired,subprocess.CalledProcessError):
+        return subprocess.check_output(['ssh','-S','none']+args,timeout=5)
+
 def collect():
     local = Path('/proc/meminfo').read_text()+Path('/proc/stat').read_text()
     fs = os.statvfs('/var/lib/docker')
     local += 'disk %d\n'%(fs.f_bavail*fs.f_frsize)
     yield 'control',local
-    peer=subprocess.check_output(['ssh','-i','/etc/owndock-pair/export','-F','/etc/owndock-pair/ssh','-T','peer','capacity'],timeout=7)
+    peer=read_capacity()
     yield 'peer',peer.decode()
 
 def main():

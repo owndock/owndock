@@ -35,6 +35,9 @@ def archive(org):
 
 def capacity_events(worker,status):
     for key,label in (('Memory reserve','主机可用内存低于 384 MiB 或采样过期'),
+                      ('Scheduled backup','控制平面定时备份异常，请查看任务中心和可用内存'),
+                      ('Control storage','控制盘剩余空间不足'),
+                      ('Free inodes','控制盘可用文件索引不足 5%'),
                       ('Disk reserve','主机剩余空间低于 2 GiB 或采样过期'),
                       ('Replica redundancy','双节点副本冗余'),
                       ('Alternate ingress','备用私网入口')):

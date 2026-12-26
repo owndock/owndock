@@ -26,6 +26,7 @@ UMask=0077
 [Install]
 WantedBy=multi-user.target
 ''','644')
+    install(src,'/etc/systemd/system/od-capacity-link.service',(BASE/'od-capacity-link.service').read_bytes(),'644')
     install(src,'/etc/systemd/system/od-cloud-capacity.timer',(BASE/'od-cloud-capacity.timer').read_bytes(),'644')
-    remote(src,'systemctl daemon-reload && systemctl disable --now od-cloud-capacity.service && systemctl enable --now od-cloud-capacity.timer && systemctl restart od-cloud-ops')
+    remote(src,'systemctl daemon-reload && systemctl disable --now od-cloud-capacity.service && systemctl enable --now od-capacity-link.service od-cloud-capacity.timer && systemctl restart od-cloud-ops')
 if __name__=='__main__':setup(*sys.argv[1:])

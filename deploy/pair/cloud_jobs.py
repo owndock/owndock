@@ -180,6 +180,17 @@ def recover_interrupted(jobs):
     if changed:
         save(jobs)
 
+def publish_catalog(catalog):
+    target=Path('database-catalog.json')
+    try:
+        if target.read_text()==catalog:return
+    except FileNotFoundError:pass
+    tmp=target.with_suffix('.tmp')
+    tmp.write_text(catalog)
+    os.chown(str(tmp),-1,grp.getgrnam('od-control').gr_gid)
+    tmp.chmod(0o640)
+    tmp.replace(target)
+
 if __name__ == '__main__':
     import sys, fcntl
     os.umask(0o077)
@@ -193,11 +204,8 @@ if __name__ == '__main__':
     except (OSError,ValueError,KeyError,TypeError):
         databases={}
         print('Invalid database registry',flush=True)
-    tmp=Path('database-catalog.tmp')
-    tmp.write_text(json.dumps({k:dict(continuous=v.get("continuous",False),engine=v['engine'],database=v['database'],container=v['container'],user=v.get('user','backup'),version=v.get('version',0),hour=v.get('hour',4),days=v.get('days',14),scheduled=v.get('scheduled') is True) for k,v in databases.items()}))
-    os.chown(str(tmp),-1,grp.getgrnam('od-control').gr_gid)
-    tmp.chmod(0o640)
-    tmp.replace('database-catalog.json')
+    catalog=json.dumps({k:dict(continuous=v.get("continuous",False),engine=v['engine'],database=v['database'],container=v['container'],user=v.get('user','backup'),version=v.get('version',0),hour=v.get('hour',4),days=v.get('days',14),scheduled=v.get('scheduled') is True) for k,v in databases.items()})
+    publish_catalog(catalog)
     if 'timer' in sys.argv:
         execute(jobs, dict(action='backup',actor='timer'))
         failed=jobs[0]['state']!='ok'
@@ -208,7 +216,9 @@ if __name__ == '__main__':
     if Path('ops/request.json').exists() or Path('cloud-claim').exists():
         poll(jobs, org)
     elif retry:
-        execute(jobs,dict(action='backup',actor='timer'))
+        # The service takes cloud-jobs.lock itself. Never wait for it here.
+        subprocess.run(['systemctl','start','--no-block','od-control-backup.service'],
+                       timeout=10,check=True)
     else:
         for name,cfg in databases.items():
             if db_plan.due(name,cfg,jobs,int(time.time())):
@@ -221,4 +231,3 @@ if __name__ == '__main__':
                 task=resilience.due(jobs,databases,int(time.time()))
                 if task:
                     execute(jobs,dict(task,organization_id=org))
-    save(jobs)

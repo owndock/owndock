@@ -82,7 +82,13 @@ store)
  digest=$(sha256sum "$tmp" |cut -d' ' -f1)
  mv "$tmp" "$date.tar"
  printf '%s %s\n' "$date" "$digest"
- find . -maxdepth 1 -name '????????T??????Z.tar' -type f -mtime +14 -delete
+ # A newly received upload has not yet passed remote restore verification.
+ # Keep the last verified copy even during a prolonged verification outage.
+ if [[ -f verified.receipt ]] && read -r pinned checksum <verified.receipt &&
+    [[ $pinned =~ ^[0-9]{8}T[0-9]{6}Z$ && $checksum =~ ^[0-9a-f]{64}$ && -s $pinned.tar ]]; then
+   find . -maxdepth 1 -type f -name '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z.tar' \
+     ! -name "$pinned.tar" -mtime +14 -delete
+ fi
  ;;
 fetch-*)
  file=${SSH_ORIGINAL_COMMAND#fetch-}

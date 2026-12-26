@@ -97,3 +97,65 @@ class BridgeAdmission(unittest.TestCase):
             self.assertEqual(online.bridge_budget(),104)
             with self.assertRaises(g.Denied):g.check(487*g.MIB,g.DISK,online.bridge_budget())
             g.check(488*g.MIB,g.DISK,online.bridge_budget())
+
+class Compact(unittest.TestCase):
+    def test_requires_kernel_limit(self):
+        from pathlib import Path
+        unit='/system.slice/od-control-backup.service'
+        with patch.dict(os.environ,OWNDOCK_COMPACT_BACKUP='1'):
+            for group,cap,expected in [('0::'+unit,'max',False),('0::'+unit,str(129*g.MIB),False),
+                                        ('0::'+unit,str(128*g.MIB),True),('3:memory:'+unit,str(128*g.MIB),True),
+                                        ('0::/other','1',False),('invalid','1',False)]:
+                with patch.object(Path,'read_text',side_effect=[group,cap]):
+                    self.assertEqual(g.compact_backup(),expected)
+        with patch.dict(os.environ,OWNDOCK_COMPACT_BACKUP='0'):
+            self.assertFalse(g.compact_backup())
+
+    def test_backup_alarm_and_recovery(self):
+        import cloud_ops
+        def alarm(*states):
+            return cloud_ops.backup_checks([dict(action='backup',actor='timer',state=s) for s in states])['Scheduled backup']
+        self.assertEqual(alarm('blocked_low_memory','ok'),0)
+        self.assertEqual(alarm('running','blocked_busy','blocked_low_memory'),3)
+        self.assertEqual(alarm('failed'),3)
+        self.assertEqual(alarm('ok','failed'),0)
+
+    def test_unchanged_catalog(self):
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            old=os.getcwd()
+            try:
+                os.chdir(d)
+                with patch.object(cloud_jobs.os,'chown') as owner,patch.object(cloud_jobs.grp,'getgrnam'):
+                    cloud_jobs.publish_catalog('{}')
+                    cloud_jobs.publish_catalog('{}')
+                    self.assertEqual(owner.call_count,1)
+                    cloud_jobs.publish_catalog('{"a":1}')
+                    self.assertEqual(Path('database-catalog.json').read_text(),'{"a":1}')
+            finally:os.chdir(old)
+
+    def test_dnf_window(self):
+        with patch('guard.Path.exists',return_value=True),patch('guard.time.monotonic',return_value=100):
+            for calls,busy in [([b'activating active'],True),([b'inactive inactive'],False),
+                               ([b'inactive active',b't 4600000000'],True),
+                               ([b'inactive active',b't 4601000000',b't 0'],False),
+                               ([b'inactive active',b't 0',b't 1'],True),
+                               ([OSError()],True)]:
+                with patch('guard.subprocess.check_output',side_effect=calls):
+                    self.assertEqual(g.package_window(),busy)
+
+    def test_backup_budget(self):
+        with tempfile.TemporaryDirectory() as d:
+            old=os.getcwd()
+            try:
+                os.chdir(d)
+                with patch.object(g,'package_window',return_value=False),patch.object(g,'compact_backup',return_value=True):
+                    with patch.object(g,'available',return_value=576*g.MIB):
+                        with g.admit('backup'):pass
+                    with patch.object(g,'available',return_value=575*g.MIB):
+                        with self.assertRaisesRegex(g.Denied,'low_memory'):
+                            with g.admit('backup'):self.fail()
+                with patch.object(g,'package_window',return_value=True):
+                    with self.assertRaisesRegex(g.Denied,'busy'):
+                        with g.admit('backup'):self.fail()
+            finally:os.chdir(old)

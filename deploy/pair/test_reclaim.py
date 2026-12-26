@@ -102,3 +102,23 @@ esac''',
                 self.assertIn(b'candidate_bytes=3',result.stdout)
                 self.assertEqual(stages[0].exists(),flag=='--dry-run')
                 self.assertTrue(all(p.exists() for p in stages[1:]+[backup]))
+
+class LastVerified(unittest.TestCase):
+    def test_expired_verified_copy_survives_store(self):
+        import io,tarfile
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            script=Path(__file__).with_name('control-store').read_text().replace('/var/lib/owndock-vault',tmp)
+            script=script.replace('flock -w 90 9',':').replace('sha256sum','shasum -a 256')
+            stamp='20200101T000000Z'
+            keep=root/(stamp+'.tar')
+            old=root/'20200102T000000Z.tar'
+            for f in (keep,old):
+                f.write_bytes(b'old')
+                os.utime(f,(1,1))
+            (root/'verified.receipt').write_text(stamp+' '+'a'*64+'\n')
+            data=io.BytesIO()
+            with tarfile.open(fileobj=data,mode='w') as t:t.addfile(tarfile.TarInfo('repo/config'))
+            subprocess.run(['bash','-c',script],input=data.getvalue(),env=dict(os.environ,SSH_ORIGINAL_COMMAND='store'),check=True,capture_output=True)
+            self.assertTrue(keep.exists())
+            self.assertFalse(old.exists())

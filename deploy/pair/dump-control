@@ -1,4 +1,4 @@
 #!/bin/bash
 set -euo pipefail
 cd /var/lib/owndock-control
-{ printf 'uri: "mongodb://odAdmin:'; tr -d '\n' <db.pass; printf '@127.0.0.1:27137/?authSource=admin&directConnection=true"\n'; } |docker exec -i od-cloud-db sh -ec 'umask 077; f=$(mktemp /dev/shm/dump.XXXXXXXX); trap "rm -f -- $f" EXIT; cat >"$f"; mongodump --config="$f" --oplog --archive --gzip --quiet'
+{ printf 'uri: "mongodb://odAdmin:'; tr -d '\n' <db.pass; printf '@127.0.0.1:27137/?authSource=admin&directConnection=true"\n'; } |docker exec -i od-cloud-db sh -ec 'umask 077; f=$(mktemp /dev/shm/dump.XXXXXXXX); trap "rm -f -- $f" EXIT; cat >"$f"; GOMAXPROCS=1 GOMEMLIMIT=24MiB mongodump --numParallelCollections=1 --config="$f" --oplog --archive --gzip --quiet'

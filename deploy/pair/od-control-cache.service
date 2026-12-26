@@ -1,0 +1,14 @@
+[Unit]
+Description=OwnDock small control database cache
+After=docker.service
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/flock -n -E 75 /var/lib/owndock-control/maintenance.lock /opt/owndock-control/control-cache
+SuccessExitStatus=75
+Environment=GOMAXPROCS=1 GOMEMLIMIT=24MiB
+MemoryLimit=48M
+TimeoutStartSec=15
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=full
+PrivateTmp=yes

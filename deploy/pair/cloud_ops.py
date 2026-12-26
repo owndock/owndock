@@ -73,6 +73,19 @@ def ref_checks():
             result['Git standby']=(19847,'/ref',403)
     return result
 
+def backup_checks(jobs):
+    # Do not clear a previous failure while the next run is still in progress.
+    attempts=[]
+    for job in jobs:
+        if job.get('action')!='backup' or job.get('actor')!='timer':continue
+        state=job.get('state')
+        if state=='running':continue
+        if state=='ok':break
+        attempts.append(state)
+        if len(attempts)==2:break
+    return {'Scheduled backup':3 if len(attempts)>=2 or any(
+        s in ('failed','interrupted') for s in attempts) else 0}
+
 def update():
     now=int(time.time())
     prior=read(root/'status.json')
@@ -108,6 +121,7 @@ def update():
     for name,args in {**checks,**ref_checks()}.items():
         probes[name]=0 if probe(*args) else prior.get('probes',{}).get(name,0)+1
     last=read(Path('verified-backup.json'))
+    probes.update(backup_checks(cloud))
     probes['Offsite backup']=0 if fresh_sample(last.get('verified',0),93600) else 3
     enabled=[x.get('rule') or {} for x in catalog.get('items',[]) if (x.get('rule') or {}).get('enabled')]
     if enabled:

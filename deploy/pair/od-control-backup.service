@@ -1,0 +1,16 @@
+[Unit]
+After=docker.service
+[Service]
+Type=oneshot
+WorkingDirectory=/var/lib/owndock-control
+Nice=15
+MemoryMax=128M
+MemoryLimit=128M
+Environment=OWNDOCK_COMPACT_BACKUP=1
+CPUQuota=60%
+TasksMax=96
+OOMScoreAdjust=800
+Environment=GOMAXPROCS=1 GOMEMLIMIT=80MiB
+IOSchedulingClass=idle
+ExecStart=/usr/bin/python3 /opt/owndock-control/cloud_jobs.py timer
+TimeoutStartSec=75min

@@ -15,6 +15,7 @@ def setup(src,dst):
         install(dst,'/usr/local/bin/od-control-store',(BASE/'control-store').read_text().replace('/usr/bin/python ',py+' ').encode(),'755')
     else:
         install(dst,'/usr/local/bin/od-control-store',(BASE/'control-store').read_bytes(),'755')
+    install(src,'/usr/local/bin/od-dump-control',(BASE/'dump-control').read_bytes(),'700')
     install(src,'/usr/local/bin/od-control-backup',(BASE/'control-backup').read_bytes(),'700')
     for name in ('roll-api.sh','api-probe.py','monitored-switch.sh','prepare-api-bridge.sh'):
         install(src,'/opt/owndock-control/'+name,(BASE/name).read_bytes(),'700')
@@ -23,7 +24,7 @@ def setup(src,dst):
         install(src,'/opt/owndock-control/'+name,(BASE/name).read_bytes(),'644')
     for name in ('od-cloud-ops.service','od-cloud-ops.timer','od-recovery.service','od-recovery.timer','od-cloud-jobs.service','od-cloud-jobs.timer'):
         install(src,'/etc/systemd/system/'+name,(BASE/name).read_bytes(),'644')
-    service=(BASE/'od-cloud-jobs.service').read_text().replace('cloud_jobs.py','cloud_jobs.py timer')
+    service=(BASE/'od-control-backup.service').read_text()
     install(src,'/etc/systemd/system/od-control-backup.service',service.encode(),'644')
     remote(src,'systemctl daemon-reload && systemctl disable --now od-cloud-ops.service && systemctl enable --now od-cloud-ops.timer && systemctl enable --now od-cloud-jobs.timer od-recovery.timer')
 

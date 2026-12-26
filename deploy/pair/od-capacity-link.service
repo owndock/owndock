@@ -1,0 +1,16 @@
+[Unit]
+Description=OwnDock read-only capacity SSH connection
+After=network-online.target
+[Service]
+RuntimeDirectory=od-capacity-link
+RuntimeDirectoryMode=0700
+ExecStart=/usr/bin/ssh -MN -o BatchMode=yes -o ControlPersist=no -S /run/od-capacity-link/peer -i /etc/owndock-pair/export -F /etc/owndock-pair/ssh peer
+Restart=always
+RestartSec=10
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=full
+MemoryLimit=24M
+OOMScoreAdjust=600
+[Install]
+WantedBy=multi-user.target
