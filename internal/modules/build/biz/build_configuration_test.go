@@ -106,6 +106,7 @@ func TestBuildConfigurationRejectsUnsafeInputs(t *testing.T) {
 	}{
 		{name: "dockerfile traversal", mutate: func(c *BuildConfiguration) { c.DockerfilePath = "../Dockerfile" }},
 		{name: "dockerfile outside context", mutate: func(c *BuildConfiguration) { c.DockerfilePath = "Dockerfile" }},
+		{name: "dockerfile equals directory", mutate: func(c *BuildConfiguration) { c.DockerfilePath = c.ContextPath }},
 		{name: "absolute context", mutate: func(c *BuildConfiguration) { c.ContextPath = "/workspace" }},
 		{name: "branch shorthand", mutate: func(c *BuildConfiguration) { c.AllowedRefs = []string{"main"} }},
 		{name: "remote wildcard", mutate: func(c *BuildConfiguration) { c.AllowedRefs = []string{"refs/heads/*"} }},

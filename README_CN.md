@@ -50,6 +50,8 @@ flowchart LR
 
 ### Git 快速部署
 
+多服务仓库可填写 `services/api/Dockerfile`，并选择 `services/api` 作为构建目录。如果 COPY 需要读取公共文件，请保留根目录 `.`。构建前请核对分支和部署目标。
+
 维护者在流水线页选择应用，指定已接入的 Git 仓库、分支、Dockerfile、镜像地址和一台或两台不同的就绪 Agent 主机。确认后保存流水线并立即构建。之后该流水线每次构建成功都会更新所选开发环境。组织所有者可在「系统巡检」查看节点余量和异常项。
 
 ![Git 快速部署向导](docs/assets/quick.png)

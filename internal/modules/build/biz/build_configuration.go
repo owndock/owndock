@@ -440,7 +440,7 @@ func safeRepositoryPath(value string, allowRoot bool) (string, bool) {
 }
 
 func pathWithinContext(contextPath, filePath string) bool {
-	return contextPath == "." || filePath == contextPath || strings.HasPrefix(filePath, contextPath+"/")
+	return contextPath == "." || strings.HasPrefix(filePath, contextPath+"/")
 }
 
 func normalizeAllowedRefs(values []string) ([]string, bool) {

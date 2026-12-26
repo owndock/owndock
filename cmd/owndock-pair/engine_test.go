@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-func testEngine(t *testing.T, h http.HandlerFunc) *engine {
+func testEngine(t testing.TB, h http.HandlerFunc) *engine {
 	t.Helper()
 	dir, err := os.MkdirTemp("", "od")
 	if err != nil {
@@ -213,4 +213,39 @@ func TestRunningListAtCapacity(t *testing.T) {
 	e.lists["1"] = idList{}
 	check(2)
 	check(2)
+}
+
+func BenchmarkRunningCacheHit(b *testing.B) {
+	e := testEngine(b, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "[]") })
+	e.reset(true)
+	labels := []string{"owndock.application=portal", "owndock.environment=production"}
+	if _, err := e.running(labels); err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := e.running(labels); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func TestLabelCacheBoundaries(t *testing.T) {
+	var reads atomic.Int32
+	e := testEngine(t, func(w http.ResponseWriter, r *http.Request) { reads.Add(1); fmt.Fprint(w, "[]") })
+	e.reset(true)
+	for _, labels := range [][]string{nil, {}, {"a", "b"}, {"b", "a"}, {"a", "b"}} {
+		if _, err := e.running(labels); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, bad := range []string{"", "a\x00b"} {
+		if _, err := e.running([]string{bad}); err == nil {
+			t.Fatal("invalid label accepted")
+		}
+	}
+	if reads.Load() != 4 {
+		t.Fatal(reads.Load())
+	}
 }

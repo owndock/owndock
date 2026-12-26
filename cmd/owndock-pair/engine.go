@@ -170,8 +170,16 @@ func runningIDs(labels []string) (string, error) {
 	return localEngine.running(labels)
 }
 func (e *engine) running(labels []string) (string, error) {
-	filters, _ := json.Marshal(map[string][]string{"label": labels})
-	key := string(filters)
+	// Docker labels cannot contain NUL. Defer wire encoding until a cache miss.
+	for _, label := range labels {
+		if label == "" || strings.IndexByte(label, 0) >= 0 {
+			return "", errors.New("invalid container label")
+		}
+	}
+	key := strings.Join(labels, "\x00")
+	if labels == nil {
+		key = "\x00"
+	}
 	e.mu.Lock()
 	hit, gen := e.lists[key], e.generation
 	e.mu.Unlock()
@@ -179,7 +187,8 @@ func (e *engine) running(labels []string) (string, error) {
 		return hit.ids, nil
 	}
 	var rows []struct{ ID string }
-	if err := e.get("containers/json?filters="+url.QueryEscape(key), &rows); err != nil {
+	filters, _ := json.Marshal(map[string][]string{"label": labels})
+	if err := e.get("containers/json?filters="+url.QueryEscape(string(filters)), &rows); err != nil {
 		return "", err
 	}
 	if rows == nil {

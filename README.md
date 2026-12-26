@@ -50,6 +50,8 @@ flowchart LR
 
 ### Quick Git deployment
 
+For a monorepo, enter a path such as `services/api/Dockerfile`. Use `services/api` as the build context, or keep `.` if COPY needs shared files. Review the branch and destinations before starting.
+
 On the Pipelines page, maintainers select an application, connected Git repository, branch, Dockerfile, image repository and one or two distinct ready Agent hosts. Confirm to save the pipeline and start a build. Each successful build updates the selected development environment. Organization owners can review node capacity and failures under System checks.
 
 ![Quick Git deployment wizard](docs/assets/quick.png)
