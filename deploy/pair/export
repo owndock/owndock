@@ -4,8 +4,18 @@ if [[ ${SSH_ORIGINAL_COMMAND:-} == volume-set ]]; then
  exec cat /var/lib/owndock-pair/staged-set.tar
 fi
 if [[ ${SSH_ORIGINAL_COMMAND:-} == capacity ]]; then
- cat /proc/meminfo /proc/stat
- df -Pk /var/lib/docker | tail -1 | awk '{printf "disk %.0f\n",$4*1024}'
+ # Keep the existing text protocol. Never transfer interrupt or process counters.
+ while read -r key value unit; do
+  if [[ $key == MemAvailable: ]]; then echo "$key $value $unit"; break; fi
+ done </proc/meminfo
+ while read -r key counters; do
+  [[ $key =~ ^cpu[0-9]*$ ]] || break
+  echo "$key $counters"
+ done </proc/stat
+ blocks=$(stat -f -c '%a %S' /var/lib/docker)
+ read -r free size <<<"$blocks"
+ [[ $free =~ ^[0-9]+$ && $size =~ ^[0-9]+$ ]]
+ echo "disk $((free*size))"
  exit
 fi
 if [[ ${SSH_ORIGINAL_COMMAND:-} == mirror-list ]]; then

@@ -50,6 +50,21 @@ def check(memory,disk,budget):
     if memory < (RESERVE+budget)*MIB:raise Denied('low_memory')
     if disk < DISK:raise Denied('low_disk')
 
+def maintenance_capacity():
+    # A short-lived drop between the last scheduler sample and admission
+    # must not be hidden by a subsequent bounce in MemAvailable.
+    live=available()
+    try:
+        import json
+        cached=json.loads(Path('capacity-sample.json').read_text())
+        cfg=json.loads(Path('/etc/owndock-pair/capacity.json').read_text())
+        prior=cached['hosts'][cfg['control']]
+        if 0<=time.time()-prior['updated']<=16 and prior['online'] is True:
+            return min(live,int(prior['memory_bytes']))
+    except (ValueError,TypeError,KeyError,OSError):
+        pass
+    return live
+
 def available():
     for line in Path('/proc/meminfo').read_text().splitlines():
         if line.startswith('MemAvailable:'):return int(line.split()[1])*1024
@@ -87,6 +102,6 @@ def admit(action,engine=None):
         except BlockingIOError:raise Denied('busy')
         try:
             free=min(shutil.disk_usage(str(path)).free for path in (Path('.'),Path('/var/lib/docker')) if path.exists())
-            check(available(),free,budget)
+            check(maintenance_capacity(),free,budget)
         except (OSError,IndexError,ValueError):raise Denied('no_sample')
         yield

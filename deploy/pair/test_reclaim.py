@@ -96,12 +96,16 @@ esac''',
                 f.write_text('new' if n==9 else 'old')
                 f.chmod(0o700)
                 stages.append(f)
+            retained=stages[-1].parent/'server-before'
+            retained.write_text('new')
+            retained.chmod(0o700)
             for flag in ('--dry-run','--apply'):
                 result=subprocess.run(['bash','-c',script,'reclaim',flag],cwd=tmp,
                     env=dict(os.environ,PATH=tmp+':'+os.environ['PATH']),capture_output=True,check=True)
-                self.assertIn(b'candidate_bytes=3',result.stdout)
+                self.assertIn(b'candidate_bytes=6',result.stdout)
                 self.assertEqual(stages[0].exists(),flag=='--dry-run')
-                self.assertTrue(all(p.exists() for p in stages[1:]+[backup]))
+                self.assertEqual(stages[1].exists(),flag=='--dry-run')
+                self.assertTrue(all(p.exists() for p in stages[2:]+[backup,retained]))
 
 class LastVerified(unittest.TestCase):
     def test_expired_verified_copy_survives_store(self):

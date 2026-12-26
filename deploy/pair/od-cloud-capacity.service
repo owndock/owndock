@@ -1,0 +1,21 @@
+[Unit]
+Description=OwnDock node capacity sampler
+After=docker.service od-capacity-link.service
+Wants=od-capacity-link.service
+[Service]
+WorkingDirectory=/var/lib/owndock-control
+ExecStart=/usr/bin/python3 -B /opt/owndock-control/cloud_capacity.py --watch
+Restart=always
+RestartSec=4
+WatchdogSec=18
+LimitCORE=0
+NotifyAccess=main
+OOMScoreAdjust=600
+MemoryMax=48M
+MemoryLimit=48M
+NoNewPrivileges=yes
+ProtectSystem=full
+ProtectHome=yes
+UMask=0077
+[Install]
+WantedBy=multi-user.target

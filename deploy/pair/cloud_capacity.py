@@ -1,5 +1,5 @@
 """Collect both hosts through the existing read-only peer key."""
-import json,os,subprocess,time,grp
+import json,os,subprocess,time,grp,socket,sys
 from pathlib import Path
 from capacity import sample
 
@@ -26,20 +26,23 @@ def main():
     try:
         state=json.loads(cache.read_text())
         previous=state['previous']
-        hosts=state['hosts']
-    except (FileNotFoundError,ValueError,KeyError):
+        if not isinstance(previous,dict):previous={}
+    except (FileNotFoundError,ValueError,KeyError,TypeError):
         previous={}
-        hosts={}
-    hosts={k:v for k,v in hosts.items() if k in (cfg['control'],cfg['peer']) and 0<=time.time()-v['updated']<=30}
+    hosts={}
     try:
         for name,text in collect():
-            values,clock=sample(text,previous.get(name))
-            if name in previous:
+            try:
+                values,clock=sample(text,previous.get(name))
+            except (TypeError,IndexError,ValueError):
+                previous.pop(name,None)
+                continue
+            if name in previous and clock[0]>previous[name][0]:
                 values.update(online=True,updated=int(time.time()))
                 hosts[cfg[name]]=values
             previous[name]=clock
     except (OSError,ValueError,TypeError,subprocess.SubprocessError):
-        previous.pop('peer',None)
+        pass
     tmp=Path('cloud-capacity.tmp')
     tmp.write_text(json.dumps(dict(organization_id=cfg['org'],hosts=hosts)))
     os.chown(str(tmp),-1,grp.getgrnam('od-control').gr_gid)
@@ -49,5 +52,23 @@ def main():
     tmp.write_text(json.dumps(dict(previous=previous,hosts=hosts)))
     tmp.replace(cache)
 
+def heartbeat():
+    address=os.getenv('NOTIFY_SOCKET')
+    if address:
+        if address.startswith('@'):
+            address='\0'+address[1:]
+        with socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM) as sock:
+            sock.sendto(b'WATCHDOG=1',address)
+
+def watch():
+    while True:
+        start=time.monotonic()
+        main()
+        heartbeat()
+        time.sleep(max(1,8-(time.monotonic()-start)))
+
 if __name__=='__main__':
-    main()
+    if sys.argv[1:]==['--watch']:
+        watch()
+    else:
+        main()

@@ -280,7 +280,7 @@ python3 deploy/pair/install_ingress.py /tmp/od-ingress control-host standby-host
 - 优先选择 30 秒内上报容量的同组织备用机。内存偏低时再等 12 秒复查一次。控制机解密预留 192 MiB 任务空间，备用机预留 PostgreSQL 288 MiB、其他引擎 576 MiB，另保留系统 384 MiB 和磁盘 2 GiB。备用机接收上限为 1 GiB，按实际大小额外预留三倍空间。高压缩比数据可能需要更多磁盘。
 - 备用机不可选时，本机仍须通过准入检查。提交后失败或响应丢失不会在其他节点自动重放。恢复容器无外网、无宿主机目录挂载。快照验证完成后立即删除容器及匿名卷，时间点恢复实例则保留至到期或手动删除。连接中断后再次执行前先核对任务及隔离容器状态。
 - 时间点恢复要求备用机执行镜像 ID 与基线一致。PostgreSQL 物理恢复不使用逻辑备份的跨发行版映射。MySQL 在控制机使用 /usr/local/bin/mysqlbinlog 按 UTC 截断，备用机只加载已校验的基线和增量 SQL。MongoDB 使用 oplogLimit 停在目标秒之前。
-- 采集定时器为 od-cloud-ops.timer 和 od-cloud-capacity.timer。两次采样之间对应服务处于 inactive 属正常情况。
+- od-cloud-ops.timer 定时刷新运行状态。od-cloud-capacity.service 常驻，每 8 秒采样，18 秒未完成采样时由 systemd 重启。升级时先更新对端 export，再停用旧的 od-cloud-capacity.timer，启用常驻服务。
 - 灾备中心显示最近 200 次结果。接管仍须人工确认。隔离演练脚本自动记录结果，计时包含准备、恢复和清理。旧记录没有计时就不计入平均值。控制 API 升级前可在控制机工作目录创建 legacy-drill-events 标记以启用秒级兼容事件。新版 API 直接读取 drills 字段，升级后可移除标记。
 
 ### 恢复实例保留期限
@@ -381,3 +381,7 @@ for high concurrency or if the bridge cannot stay within its limit.
 可选的 od-control-cache.timer 用于专用小内存控制库。将 cmd/owndock-control-cache 编译为目标平台的 /opt/owndock-control/control-cache（root 所有，0700），安装同名 service 与 timer 后启用 timer。仅对本机 27137 端口且缓存为 256 MiB 的 WiredTiger 调整至 128 MiB，保留更小的设置，遇到其他自定义值则退出。128 MiB 配置会启用 MongoDB 7 的 tcmallocAggressiveMemoryDecommit 以便及时归还空闲内存。卸载前停用 timer 并恢复原内存归还参数，在线恢复原缓存值或在下次计划重启时恢复启动配置。
 
 容量采集单独使用 od-capacity-link.service 的 SSH 控制连接。连接失效时只重试一次只读容量查询，备份写入和业务转发不使用此连接。
+
+容量采集只传可用内存、CPU 计数与 Docker 所在盘的可用字节。对端失联时移出当前调度报告，下一次有效采样后重新评估。维护任务取实时可用内存与最近 16 秒本机样本的较小值，再扣除任务预算，保留 384 MiB。缺少近期样本时仍检查实时内存。
+
+清理预览使用 `od-reclaim --dry-run`。最近三个版本的暂存目录受保护。更早目录中的 server 只有在超过七天且与保留的回退文件或后续版本的 server-before 逐字节一致时才列入清理。不会删除 server-before。

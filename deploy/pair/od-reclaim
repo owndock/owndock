@@ -85,7 +85,15 @@ if [[ -d $base && -f $base/server && ! -e /run/od-api-roll && ! -e $base/server.
       [[ -f $file && ! -L $file && -x $file && ! $file -ef $base/server ]] || continue
       read -r uid links changed size <<<"$(stat -c '%u %h %Z %s' "$file")"
       [[ $uid == 0 && $links == 1 && $size =~ ^[1-9][0-9]{0,16}$ ]] && ((changed<cutoff)) || continue
-      for backup in "${backups[@]}"; do
+      # A later upgrade also preserves the previous server separately.
+      # These copies are never themselves removed by this job.
+      retained=("${backups[@]}")
+      for ((j=i+1;j<${#stages[@]};j++)); do
+        copy=${stages[j]}/server-before
+        [[ -f $copy && ! -L $copy && -x $copy ]] || continue
+        [[ $(stat -c %u "$copy") == 0 ]] && retained+=("$copy")
+      done
+      for backup in "${retained[@]}"; do
         [[ -f $backup && ! -L $backup && ! $file -ef $backup ]] || continue
         cmp -s "$file" "$backup" || continue
         echo "duplicate staged API ${stages[i]##*/}"
