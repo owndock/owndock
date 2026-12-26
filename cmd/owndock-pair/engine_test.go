@@ -192,3 +192,25 @@ func TestCatalogHeartbeat(t *testing.T) {
 	check(113, 113)
 	check(95, 95)
 }
+
+func TestRunningListAtCapacity(t *testing.T) {
+	var reads atomic.Int32
+	e := testEngine(t, func(w http.ResponseWriter, r *http.Request) {
+		reads.Add(1)
+		fmt.Fprint(w, "[]")
+	})
+	e.reset(true)
+	for i := range 64 {
+		e.lists[fmt.Sprint(i)] = idList{until: time.Now().Add(time.Minute)}
+	}
+	check := func(n int32) {
+		t.Helper()
+		if _, err := e.running([]string{"app=test"}); err != nil || reads.Load() != n || len(e.lists) != 64 {
+			t.Fatal(err, reads.Load(), len(e.lists))
+		}
+	}
+	check(1)
+	e.lists["1"] = idList{}
+	check(2)
+	check(2)
+}

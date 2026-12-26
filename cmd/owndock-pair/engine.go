@@ -77,15 +77,53 @@ func (e *engine) get(path string, out any) error {
 		return err
 	}
 	defer body.Close()
-	const limit = 2 << 20
-	data, err := io.ReadAll(io.LimitReader(body, limit+1))
-	if err != nil {
-		return err
+	return decodeResponse(body, out)
+}
+
+// Reuse a bounded scratch area per Docker slot. Clear all received bytes
+// (including partial reads) before making the storage available again.
+const responseLimit = 2 << 20
+
+var scratch = make(chan []byte, cap(dockerSlots))
+
+func decodeResponse(body io.Reader, out any) error {
+	var data []byte
+	select {
+	case data = <-scratch:
+	default:
+		data = make([]byte, 0, 16<<10)
 	}
-	if len(data) > limit {
-		return errors.New("Docker response exceeds limit")
+	defer func() {
+		clear(data)
+		if cap(data) <= 64<<10 {
+			select {
+			case scratch <- data[:0]:
+			default:
+			}
+		}
+	}()
+	for {
+		if len(data) == cap(data) {
+			next := make([]byte, len(data), min(2*cap(data), responseLimit+1))
+			copy(next, data)
+			clear(data)
+			data = next
+		}
+		n, err := body.Read(data[len(data):cap(data)])
+		data = data[:len(data)+n]
+		if len(data) > responseLimit {
+			return errors.New("Docker response exceeds limit")
+		}
+		if err == io.EOF {
+			return json.Unmarshal(data, out)
+		}
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return io.ErrNoProgress
+		}
 	}
-	return json.Unmarshal(data, out)
 }
 func (e *engine) reset(connected bool) {
 	e.mu.Lock()
@@ -157,7 +195,19 @@ func (e *engine) running(labels []string) (string, error) {
 	result := strings.Join(ids, "\n")
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if gen == e.generation && e.lists != nil && len(e.lists) < 64 && len(ids) <= 256 {
+	if gen == e.generation && e.lists != nil && len(ids) <= 256 {
+		// At capacity, expired entries must not disable caching until the next event.
+		if len(e.lists) >= 64 {
+			now := time.Now()
+			for filter, entry := range e.lists {
+				if !now.Before(entry.until) {
+					delete(e.lists, filter)
+				}
+			}
+			if len(e.lists) >= 64 {
+				return result, nil
+			}
+		}
 		e.lists[key] = idList{result, time.Now().Add(15 * time.Second)}
 	}
 	return result, nil
