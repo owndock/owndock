@@ -246,6 +246,41 @@ func (s state) destinations(primary bool) []string {
 func handler(primary bool) http.HandlerFunc {
 	return legacy.proxyHandler(primary, 25, false)
 }
+
+func fixedEntries() []*http.Server {
+	var entries []*http.Server
+	for port, primary := range map[int]bool{19580: false, 19581: true} {
+		entries = append(entries, &http.Server{
+			Addr: loop(port), Handler: handler(primary), IdleTimeout: 16 * time.Second,
+			ReadHeaderTimeout: 4 * time.Second, WriteTimeout: 55 * time.Second,
+		})
+	}
+	return entries
+}
+
+// Bind both sockets before exposing either route.
+func startFixed(entries []*http.Server) error {
+	listeners := make([]net.Listener, 0, len(entries))
+	for _, server := range entries {
+		ln, err := net.Listen("tcp", server.Addr)
+		if err != nil {
+			for _, prev := range listeners {
+				prev.Close()
+			}
+			return err
+		}
+		listeners = append(listeners, ln)
+	}
+	for i, server := range entries {
+		go func() {
+			if err := server.Serve(listeners[i]); err != http.ErrServerClosed {
+				log.Fatal(err)
+			}
+		}()
+	}
+	return nil
+}
+
 func main() {
 	if len(os.Args) == 2 && os.Args[1] == "bridge" {
 		runBridge()
@@ -278,9 +313,8 @@ func main() {
 		log.Fatal("invalid pair config")
 	}
 	initEngine()
-	for port, primary := range map[int]bool{19580: false, 19581: true} {
-		server := &http.Server{Addr: fmt.Sprintf("127.0.0.1:%d", port), Handler: handler(primary), IdleTimeout: 16 * time.Second, ReadHeaderTimeout: 4 * time.Second, WriteTimeout: 55 * time.Second}
-		go func() { log.Fatal(server.ListenAndServe()) }()
+	if err := startFixed(fixedEntries()); err != nil {
+		log.Fatal(err)
 	}
 	var p policy
 	for {
