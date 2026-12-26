@@ -58,3 +58,26 @@ func TestFailClosed(t *testing.T) {
 		t.Fatal("cancelled operation")
 	}
 }
+func TestReleaseIdle(t *testing.T) {
+	for _, size := range []int64{0, 64, 128, 256} {
+		n := 0
+		err := releaseIdle(func(cmd bson.D, out *status) error {
+			if out != nil {
+				out.Engine.Name = "wiredTiger"
+				out.Wired.Cache.Max = size << 20
+				return nil
+			}
+			if cmd[1].Key != "tcmallocAggressiveMemoryDecommit" || cmd[1].Value != 1 {
+				t.Fatal(cmd)
+			}
+			n++
+			return nil
+		})
+		if err != nil || (n == 1) != (size == 128) {
+			t.Fatal(size, n)
+		}
+	}
+	if releaseIdle(func(bson.D, *status) error { return errors.New("offline") }) == nil {
+		t.Fatal("offline")
+	}
+}

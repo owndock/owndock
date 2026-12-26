@@ -53,6 +53,18 @@ func tune(run func(bson.D, *status) error) error {
 	return nil
 }
 
+// Opt in only for the dedicated 128 MiB profile. Leave other custom sizes alone.
+func releaseIdle(run func(bson.D, *status) error) error {
+	var s status
+	if err := run(bson.D{{Key: "serverStatus", Value: 1}}, &s); err != nil {
+		return err
+	}
+	if s.Engine.Name != "wiredTiger" || s.Wired.Cache.Max != 128<<20 {
+		return nil
+	}
+	return run(bson.D{{Key: "setParameter", Value: 1}, {Key: "tcmallocAggressiveMemoryDecommit", Value: 1}}, nil)
+}
+
 func apply(ctx context.Context, file string) error {
 	pass, err := os.ReadFile(file)
 	if err != nil {
@@ -65,13 +77,17 @@ func apply(ctx context.Context, file string) error {
 		return err
 	}
 	defer c.Disconnect(ctx)
-	return tune(func(cmd bson.D, out *status) error {
+	run := func(cmd bson.D, out *status) error {
 		res := c.Database("admin").RunCommand(ctx, cmd)
 		if out == nil {
 			return res.Err()
 		}
 		return res.Decode(out)
-	})
+	}
+	if err := tune(run); err != nil {
+		return err
+	}
+	return releaseIdle(run)
 }
 func main() {
 	if apply(context.Background(), "/var/lib/owndock-control/db.pass") != nil {

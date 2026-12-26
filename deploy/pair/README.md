@@ -378,6 +378,6 @@ for high concurrency or if the bridge cannot stay within its limit.
 
 定时备份单独报告连续两次未获准入或最近一次执行失败。异地副本新鲜度单独检查。清理过期包时保留最近已校验的回执所指向的文件。未验证的包不能用于确认接管。
 
-可选的 od-control-cache.timer 用于专用小内存控制库。将 cmd/owndock-control-cache 编译为目标平台的 /opt/owndock-control/control-cache（root 所有，0700），安装同名 service 与 timer 后启用 timer。仅对本机 27137 端口且缓存为 256 MiB 的 WiredTiger 调整至 128 MiB，保留更小的设置，遇到其他自定义值则退出。卸载前停用 timer，在线恢复原缓存值或在下次计划重启时恢复启动配置。
+可选的 od-control-cache.timer 用于专用小内存控制库。将 cmd/owndock-control-cache 编译为目标平台的 /opt/owndock-control/control-cache（root 所有，0700），安装同名 service 与 timer 后启用 timer。仅对本机 27137 端口且缓存为 256 MiB 的 WiredTiger 调整至 128 MiB，保留更小的设置，遇到其他自定义值则退出。128 MiB 配置会启用 MongoDB 7 的 tcmallocAggressiveMemoryDecommit 以便及时归还空闲内存。卸载前停用 timer 并恢复原内存归还参数，在线恢复原缓存值或在下次计划重启时恢复启动配置。
 
 容量采集单独使用 od-capacity-link.service 的 SSH 控制连接。连接失效时只重试一次只读容量查询，备份写入和业务转发不使用此连接。
